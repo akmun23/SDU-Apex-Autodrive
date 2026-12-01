@@ -40,6 +40,13 @@ required for the full [runtime](architecture.md); the CPU subset cannot run it.
 
 ## Closed-loop development
 
+[The disturbance bench](../f1tenth_mpc/util/README.md#competition-disturbance-bench)
+drives the exact competition plant from a frozen standing start. Its seeded
+cases exercise sensor transport, timestamp phase, map-pose innovations,
+command scheduling and bounded solver work. Use the four-core frozen
+solver benchmark for wall-clock timing and the disturbance bench for
+paired cornering and weight comparisons.
+
 [Trials](trials.md) describes the runner, lap evidence and CPU isolation.
 From the repository root, set `run_dir` to the printed trial output directory
 and `sweep_spec` to a prepared sweep JSON, then use:
@@ -97,7 +104,10 @@ logs the configured reserve separately and publishes only horizons that pass
 the configured checks, including any far-stage wall tolerance.
 It counts rejected horizons separately from contact; the live supervisor aborts
 on rejection. Fresh source state arrives each cycle, so it does not model ROS
-gaps or epoch-gated continuation. Pin/isolate workers for timing comparisons.
+DDS gaps or bridge schedule execution. Pin/isolate workers for timing comparisons.
+The live startup solve holds the stationary observation fixed through
+convergence and schedules the validated result afterward. The drive replay
+begins with its captured seed and exercises the budgeted racing cycle.
 
 | Variable | Benchmark control |
 |---|---|
@@ -131,6 +141,31 @@ collision/rejection. It separates post-abort waits and reports callback/sync tim
 Recorder receipt and controller callback entry are different events; callback
 analysis needs recorded per-message callback-entry timestamps.
 
+## State-error replay
+
+Build the `unity_source_plant_eval` CMake target in the MPC build directory.
+The competition bags use Unity position and twist as the offline reference.
+The rigid world-to-map transform below is fitted to LiDAR endpoints against
+the competition map.
+
+```bash
+python3 tools/analysis/mpc_state_error.py live_runs/rev_batch_{1..16} \
+  --trajectory f1tenth_planning/trajectories/competition/raceline.csv \
+  --map f1tenth_planning/maps/competition.yaml \
+  --world-to-map -.79334 -3.15776 -.000624 \
+  --gain .2 \
+  --plant-library "$mpc_build/libunity_source_plant_eval.so" \
+  --output "$run_dir/state-error.json" --details "$run_dir/state-cycles"
+```
+
+The report includes matched packet counts, half-metre state-error profiles,
+per-pass statistics, and footprint clearance measured on the map. To score
+an odometry candidate, export packets with `export_odometry_replay.py`, run
+`odometry_replay packets.csv --state-csv RUN.csv`, then pass the directory
+containing the state files to `--replay-dir`. Replay transports the recorded
+scan corrections and advances the vehicle plant under the logged requests.
+It measures changes on the observed trajectory with the scan matches held fixed.
+
 ## Tests and CI
 
 After building and sourcing the ROS workspace, run C++ suites and the actuator test:
@@ -144,7 +179,8 @@ python3 tools/verify_runtime_topic_policy.py
 
 The C++ suites cover packet/epoch assembly, odometry and command histories,
 observer/plant behavior, MPC state synchronization, trajectory parsing,
-control timing, QP/SQP and publication bounds. The Python actuator test requires
+control timing, QP/SQP and recovery from a gap, repeat and corridor excursion.
+The Python tool tests exercise bridge stage selection and expiration. The actuator test requires
 `rclpy` and built `sdu_apex_msgs`. For host tools and optimizer suites, use a
 Python environment with the optimizer dependencies and pytest installed:
 

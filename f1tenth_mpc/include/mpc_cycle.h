@@ -154,6 +154,7 @@ typedef struct
 {
     double objective;
     float minimum_corridor_slack_m;
+    int executable_control_count;
 } MpcCyclePlanMetrics_t;
 
 typedef enum
@@ -220,6 +221,7 @@ typedef struct
     double max_cycle_time_us;
     double absolute_deadline_monotonic_us;
     int sqp_iterations;
+    int solve_to_stationarity;  // First command from the stationary source state.
     float sqp_violation_penalty;
     // Accepted prediction error of a racing step as a fraction of its starting
     // cost; it sets how far the trust region may grow (see source_sqp::Options).
@@ -243,6 +245,7 @@ typedef struct
 } MpcCycleConfiguration_t;
 
 enum { MPC_CYCLE_SOURCE_TRACE_CAPACITY = 16 };
+enum { MPC_CYCLE_MAX_SQP_ITERATIONS = 120 };
 
 /* Scalar diagnostics describe the iteration-start controls and exact trial. */
 typedef struct {
@@ -339,6 +342,7 @@ typedef struct
     int sqp_restarted;
     /* SeedFailure of the solve that could not score its seed plan (0 = none). */
     int sqp_seed_failure;
+    int sqp_radius_collapsed;
     int source_exact_nlp_accepted_iterations;
     int source_exact_nlp_source_trial_evaluations;
     int source_exact_nlp_deadline_exhausted;
@@ -416,16 +420,6 @@ int mpc_cycle_build_nominal_same_epoch(
     int horizon,
     const MpcSolverConfiguration_t *configuration,
     MpcCycleNominal_t *nominal,
-    MpcCycleReference_t references[PREDICTION_HORIZON + 1]);
-
-/* Recover the exact same stage references as a freshly integrated
- * same-epoch nominal, without repeating the full PhysX/source rollout.
- * Call only for an independently source-integrated, validated nominal. */
-int mpc_cycle_references_from_exact_nominal(
-    const MpcCycleNominal_t *nominal,
-    const MpcTrajectorySample_t *trajectory,
-    size_t trajectory_count, double lap_length,
-    const MpcSolverConfiguration_t *model,
     MpcCycleReference_t references[PREDICTION_HORIZON + 1]);
 
 /* Exact-source scorer with the same physical footprint planes exported

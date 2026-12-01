@@ -19,6 +19,10 @@ Lateral and heading weights use
 `1 + g_y |kappa|` and `1 + g_psi |kappa|`, controlled by
 `lateral_curvature_gain_m` and `heading_curvature_gain_m`; zero gives uniform weight.
 Eight corridor inequalities check the four body corners against both walls.
+The preview limits take the minimum raw width at the window endpoints and
+at the enclosed trajectory knots. Their one-sided derivatives use the
+left- and right-width slopes of the active segments and the zero slopes of
+interior knots. The two sides share the same periodic segment lookup.
 Other constraints bound commands and publication speed, including the permitted
 brief reverse motion during braking.
 
@@ -26,7 +30,10 @@ Both [practice](../f1tenth_mpc/config/mpc_practice.yaml) and
 [competition](../f1tenth_mpc/config/mpc_competition.yaml) profiles allow 16 SQP
 iterations, use `derivative_force_substeps: 1` and a 22 ms cycle budget.
 The iteration limit is a ceiling; deadlines can stop a solve earlier.
-State estimation is described in [localization](localization.md).
+The MPC projects the synchronized map pose onto the raceline to obtain
+progress and lateral and heading error. AMCL checks whether the scan supports
+a substantial along-track correction before delivering that pose to the
+controller. See [localization](localization.md).
 
 ## Grip and slip cost
 
@@ -61,18 +68,19 @@ hairpin-entry overspeed of +0.5 m/s.
 
 `mpc_cycle_solve` in [mpc_cycle.cpp](../f1tenth_mpc/src/mpc_cycle.cpp) does the following:
 
-1. It shifts the issued plan by the elapsed command stages and integrates from the synchronized state.
-2. It calls `source_sqp::solve`, which computes stage sensitivities in parallel, builds a local model, solves a convex QP and checks the candidate with an exact rollout. It repeats until the iteration limit or request-window deadline.
-3. The same solve tries to restore an infeasible starting horizon while accounting for racing cost. If the starting plan violates physical bounds, it also tries a seed that retains steering and uses minimum positive throttle.
-4. It integrates and validates the publication candidate independently. If the horizon fails, it issues no candidate and restores the issued solver memory.
+1. It shifts the optimizer seed by the elapsed command stages when the accepted plan and incoming observation are sensor-corrected, however many cycles lie between them. A gap that leaves the horizon starts a new seed from the reference.
+2. It calls `source_sqp::solve`, which computes stage sensitivities in parallel, builds a local model, solves a convex QP and checks the candidate with an exact rollout. A racing solve stops at local model convergence, the iteration limit or the compute deadline.
+3. The solve tries to restore an infeasible starting horizon while accounting for racing cost. In a racing solve with time remaining, a candidate that fails publication bounds can start from a seed that retains steering and uses minimum positive throttle.
+4. It integrates and validates the publication candidate independently. An accepted publication commits the optimizer memory.
 
 [mpc_source_sqp.cpp](../f1tenth_mpc/src/mpc_source_sqp.cpp) keeps the best exactly
 verified iterate. Its local model uses adjoint-weighted stage Hessians in
 seven core coordinates.
 It reuses them across cycles and refreshes the first stage and invalid stages.
-Wheel-slip costs use convex epigraphs of first-order residuals so the QP can see
-a crossed slip limit before acceptance. The solver adds elastic grip rows as
-needed, starting with reach 0.05. First-order rows cover all corners and speed bounds.
+Wheel-slip costs use convex epigraphs anchored at the exact rollout's grip
+loss. A row whose slope cannot reach its grip limit anywhere in the trust
+box contributes zero. The solver eliminates those rows and adds other
+elastic grip rows as needed. First-order rows cover all corners and speed bounds.
 [mpc_source_qp.cpp](../f1tenth_mpc/src/mpc_source_qp.cpp) uses exact L1 penalties
 for violated wall/speed rows so restoration remains feasible in the QP.
 The solver adds rows and resolves until every omitted row is satisfied.
@@ -87,6 +95,8 @@ uses measured cost error to add a rank-one curvature correction
 (`add_measurement`). If a wall is closer than the linear model predicts, it adds
 a secant row. It tries two corrections before shrinking the radius. The next radius is
 `step * sqrt(0.5 * tolerance / error)`, capped at fourfold growth.
+If the search reaches its minimum radius without an exact decrease, it probes
+larger, untested radii within the same trust box limit and compute deadline.
 
 If rounds or time expire without an accurate step, the best exact decrease can
 be accepted with `accurate = false`. The trial summary counts these fallbacks.
@@ -99,6 +109,8 @@ meet 5% in 58% of cases and have p99 error 36%.
 
 Restoration uses racing cost plus the configured exact L1 constraint penalty;
 a small gain in reserve cannot offset a large increase in tracking or slip cost.
+Each restoration round probes the carried radius multiplied by 8, 2, ½
+and ⅛, with the same radius bounds as racing rounds.
 Once restoration reaches physical feasibility, it rejects steps that lose it.
 If no trial in the first round is feasible, it takes the best verified merit decrease.
 
@@ -110,7 +122,7 @@ makes 3–4 more of the 12 infeasible-start cases feasible. Restoration that
 accounts for racing cost reaches feasibility in two iterations in this comparison;
 minimum-norm restoration needs twelve.
 
-If the resulting plan still fails publication bounds, the solve restarts once
+If the resulting racing plan still fails publication bounds, the solve restarts once
 from a floor-throttle warm plan with an empty curvature cache. The seed is
 integrated even at deadline expiry and can itself supply a publishable plan.
 A plan missing only the clearance reserve can publish without that restart.
@@ -124,24 +136,37 @@ the bound evaluation uses its continuous value without adding an extra slope.
 ## Publication and state gaps
 
 The competition solve targets a 0.05 m reserve; practice targets 0.02 m.
-Publication independently checks all 30 stages against zero reserve,
-speed bounds and the command box.
-Competition permits a far-stage wall tolerance ramp: zero through stage 12,
-then linearly up to `publication_far_tolerance_m: 0.10` at stage 30.
-The tolerance allows a predicted wall violation at distant stages; it does not
-add physical space. Subsequent cycles replan before executing those stages.
-In the reported set of 26 failing runs, the first violations occur at stage 15+
-in 20 runs and stage 20+ in 16 runs, by 4–6 cm. Repeated rejection grows heading
-error from 0.02 to 0.3 rad within ten cycles. A comparison with the tolerance
-completes 4/6 eleven-lap runs versus 2/5 without it; the sample is small.
+Publication independently checks the rollout against the physical corridor, speed
+bounds and the command box. When the initial footprint overlaps a corridor side,
+the exact L1 wall penalty drives re-entry. Publication permits an initial overlap
+on that side only while the footprint returns. The rollout must regain physical
+clearance within the horizon, and the standard wall bounds apply after re-entry.
 
-Publication waits for confirmation of the preceding bridge request. A missed
-window defers publication within the 22 ms budget; the solver uses the window
-deadline when it is earlier. During a state gap, the controller advances through
-the issued plan only at confirmed epochs. It never repeats a consumed stage or
-extends the validated horizon, and it applies the same publication checks.
-After the stale-state grace period expires, it requires fresh state. The latency
-measured for continuation does not replace the solve/publication latency estimate.
+Competition uses a far-stage wall tolerance of zero through stage 12, rising to
+0.10 m at stage 30. The controller publishes the executable prefix, ending before
+the first stage that needs this tolerance. The full horizon remains available to
+the optimizer.
+
+The first plan uses one stationary odometry and plant snapshot. SQP runs
+without a wall-clock deadline and differentiates the plant's full substep
+schedule. It releases a feasible plan at local model convergence or when a
+verified minimum-radius trial and its model both differ from the incumbent
+cost by at most 0.1%. The minimum radius bounds changes to 0.15 mrad of
+steering and 0.00025 of throttle. A stalled startup search verifies
+stationarity at half that radius. The node assigns the first plan to the live
+request phase after solving, with fresh localization, and preserves its first
+stage when scheduling the next plan.
+
+During driving the target command epoch comes from the latest bridge request
+phase and the compute and transport budget. The predictor integrates from the paired
+odometry and plant-state stamp to that epoch, using actual issued requests
+and the scheduled inputs between the latest request and the target. The
+controller publishes the time-stamped plan within the 22 ms callback deadline.
+The bridge sends the stage for each 25 ms request, including when a solve misses
+its deadline or the state is late, missing or prediction-only. An expired
+schedule selects straight steering and Unity brakes. Prediction-only state
+can seed the first plan at startup. Subsequent plans require a sensor-corrected
+state at the same epoch as the plant snapshot.
 
 ## Derivative cost and convergence
 
@@ -174,19 +199,13 @@ single- and double-precision derivative lanes agree within `3e-5` relative
 cost/control error on 29/30 frozen problems. One problem follows different
 acceptance decisions and ends with 1% higher cost.
 
-The reported KKT convergence count is 0/22,600 cycles. With a four-iteration
-limit, 70% of racing cycles and 15% of hairpin cycles stop at the deadline;
-the others reach the iteration cap. On 30 frozen cycles, four iterations leave
-a median cost excess of 2.5% relative to 60 iterations. The first steering
-command differs by a median 0.13 mrad (p90 2.7 mrad); hard starts reach
-7.7× cost and a 13–39 mrad difference. Radii of 4–35 mm grow about 7% per
-iteration, with 2% model error and an exact/predicted reduction ratio of 0.8–0.99.
-
-Using tolerance 0.4 reduces the worst cost excess to 1.6× but does not correct
-the worst command. Hairpin iterations 5–7 each remove about 1% of starting cost;
-four iterations leave about 10 ms of budget. The reported Unity comparisons
-at 4, 6 and 8 iterations average 4.84 s laps, with completion differences
-within measurement noise.
+In seven frozen competition problems spanning progress 52–59 m, unbudgeted
+replays at the captured radius stop after 15–42 iterations. The radius
+collapses before the strict local model convergence flag. At progress 56.92 m,
+the cost goes from 226.15 to 219.01 in seven iterations and to 217.86 in 23.
+Measured pre-hairpin racing solves in the GUI and batch captures reach their
+compute deadline. Small differences in available compute can therefore
+change the line even when a feasible command arrives on time.
 
 ## Timing and measured limits
 
@@ -198,12 +217,23 @@ commands follow a finished solve with a callback delay of 3–7 ms.
 Real-time thread priority is untested. [Development](development.md) covers build
 timing and [trials](trials.md) covers CPU isolation and measured lap results.
 
-With uncapped derivatives and a four-iteration limit, the reported corner
-profile averages 1.6–2.1 iterations and stops at the deadline in 75% of cycles.
-A 6 ms iteration spends 65% of its time on linearization, 12% on a cold-started
-60-variable interior-point QP and 8% on serial model assembly; rollouts take
-the remainder. Those fractions imply an overall speedup of 1.14× if QP time
-is eliminated, or 1.95× if linearization becomes four times faster.
+Phase timings on 30 frozen competition problems identify the initial stage
+derivatives and the later speculative QP and rollout rounds as the largest
+costs. The QP equilibrates and factors its lower-triangular Newton matrix in
+place. The affine and centering directions share the factorization and reuse
+their work buffers across Newton iterations. The SQP keeps the current model
+and trial buffers across iterations and retains verified rollouts by swapping
+buffers.
+
+The SQP stage passes, QP iterations and rollout trials use one absolute
+deadline. SQP admits a derivative and model pass when its measured duration
+fits in the remaining time. Each pass checks the time at its work boundaries, and completed
+trials remain eligible when another trial reaches the deadline. The cycle
+reserves 3.5 ms for independent validation and publication. On 15 frozen
+approach problems repeated five times with an 18.5 ms solver budget, the
+mean is 1.61 verified steps per solve and 65 of 75 plans pass the publication
+check. The first speculative round averages 5.45 ms in the captured failure
+window, compared with 1.35 ms on the clean approach.
 
 The closed competition raceline is 42.843 m long. The vehicle footprint
 is 0.273 m wide, extends 0.430 m ahead of the rear axle and has a rear overhang
@@ -230,9 +260,17 @@ grip or rack-lag correction. All 2,800 logged plans reach tire usage 1, and
 predicted clearance into contact. One reported single-packet native closure
 error of 49 mm remains unexplained.
 
+The batch hairpin failure at lap position 19.087 m reports a stage-17
+publication rejection. At 17.6–18.3 m, a 120-iteration replay changes the
+published steering by at most 0.51 mrad, and both plans predict roughly
+72–86 mm of clearance. One-stage yaw-rate RMS error is 0.272 rad/s for the
+applied plan and 0.0034 rad/s when the same source plant starts from measured
+motion. The approach contains varying sensor acquisition intervals at nearly
+fixed host request cadence. The [odometry pipeline](localization.md#source-derived-odometry)
+shares the bridge request epoch with the command-time predictor.
+
 The runtime has no hard timing guarantee. Reported simulator/bridge stalls of
-about 100 ms affect all streams and can end in rejection. Continuing the issued
-plan cannot recover missing measurements.
+about 100 ms affect all streams and can end in rejection. The bridge executes the issued prefix during a stall and brakes when the schedule expires.
 An inward tracking error of 4–5 cm can consume the inner-wall margin at the
 practice hairpin or competition chicane (33–38 m). The plant retains its
 piecewise source equations without smoothing. Finite trials do not establish

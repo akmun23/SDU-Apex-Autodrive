@@ -924,16 +924,13 @@ void AmclNode::map_callback(const nav_msgs::msg::OccupancyGrid::SharedPtr msg) {
     mm_cfg.alpha3 = get_parameter("alpha3").as_double();
     mm_cfg.alpha4 = get_parameter("alpha4").as_double();
 
-    SensorModel::Config sm_cfg;
+    auto& sm_cfg = scan_model_;
     sm_cfg.max_beams       = get_parameter("max_beams").as_int();
     sm_cfg.z_hit           = get_parameter("z_hit").as_double();
     sm_cfg.z_rand          = get_parameter("z_rand").as_double();
     sm_cfg.sigma_hit       = get_parameter("sigma_hit").as_double();
     sm_cfg.laser_min_range = get_parameter("laser_min_range").as_double();
     sm_cfg.laser_max_range = get_parameter("laser_max_range").as_double();
-    max_beams_ = sm_cfg.max_beams;
-    laser_min_range_m_ = sm_cfg.laser_min_range;
-    laser_max_range_m_ = sm_cfg.laser_max_range;
     sm_cfg.laser_offset_x  = get_parameter("laser_offset_x").as_double();
     sm_cfg.laser_offset_y  = get_parameter("laser_offset_y").as_double();
     sm_cfg.normalize_likelihood_by_beams =
@@ -1316,7 +1313,8 @@ void AmclNode::scan_callback(const sensor_msgs::msg::LaserScan::SharedPtr msg) {
         last_processed_scan_stamp_ = scan_time;
 
     const auto scan_range_counts = scan_validity::count_sampled_valid_ranges(
-        msg->ranges, max_beams_, laser_min_range_m_, laser_max_range_m_);
+        msg->ranges, scan_model_.max_beams, scan_model_.laser_min_range,
+        scan_model_.laser_max_range);
     if (scan_range_counts.valid == 0) {
         // With no usable returns, the sensor model assigns every particle the
         // same weight. Running clustering/resampling after that prediction can
@@ -1748,12 +1746,20 @@ void AmclNode::scan_callback(const sensor_msgs::msg::LaserScan::SharedPtr msg) {
             // update well below it. Apply the association and raceline gates
             // below, then clamp only the applied local correction.
             if (!local_scan_correction_rejected) {
-                // A confirmed global recovery is already a full map-frame
-                // pose. Do not attenuate it back toward the failed odometry
-                // prediction; the locked-pose gate below still requires
-                // multiple consistent scans for a large jump.
                 const double xy_gain = local_tracking_recovery_confirmed ?
                     1.0 : local_scan_correction_xy_gain_;
+                const double yaw_gain = local_tracking_recovery_confirmed ?
+                    1.0 : local_scan_correction_yaw_gain_;
+                est.theta = math_utils::normalize_angle(odom_prediction.theta +
+                    yaw_gain * math_utils::angle_diff(est.theta, odom_prediction.theta));
+                if (!local_tracking_recovery_confirmed && correction_yaw_limit > 0.0) {
+                    const double applied_yaw = math_utils::angle_diff(
+                        est.theta, odom_prediction.theta);
+                    if (std::abs(applied_yaw) > correction_yaw_limit) {
+                        est.theta = math_utils::normalize_angle(odom_prediction.theta +
+                            std::copysign(correction_yaw_limit, applied_yaw));
+                    }
+                }
                 double correction_x = est.x - odom_prediction.x;
                 double correction_y = est.y - odom_prediction.y;
                 if (!global_heading_points_.empty()) {
@@ -1776,12 +1782,28 @@ void AmclNode::scan_callback(const sensor_msgs::msg::LaserScan::SharedPtr msg) {
                     // a valid cluster is not proof of tangent observability.
                     const double scan_speed_mps = dt > 0.001 && dt < 1.0 ?
                         dist_moved / dt : 0.0;
-                    const double along_gain =
+                    double along_gain =
                         scan_validity::along_track_correction_gain(
                             local_scan_correction_cross_track_only_, scan_speed_mps,
                             local_scan_correction_fast_speed_threshold_mps_,
                             local_scan_correction_along_track_gain_,
                             local_scan_correction_fast_along_track_gain_);
+                    const double nominal_along = along_gain * along_error;
+                    if (!local_tracking_recovery_confirmed &&
+                        !local_scan_correction_cross_track_only_ &&
+                        (correction_distance_limit <= 0.0 ||
+                         xy_gain * correction_distance <= correction_distance_limit) &&
+                        scan_validity::tangent_correction_supported(
+                            *msg, map_, scan_model_,
+                            PoseEstimate{
+                                odom_prediction.x + xy_gain *
+                                    (normal_x * normal_error + tangent_x * nominal_along),
+                                odom_prediction.y + xy_gain *
+                                    (normal_y * normal_error + tangent_y * nominal_along),
+                                est.theta},
+                            tangent_x, tangent_y, xy_gain * (along_error - nominal_along))) {
+                        along_gain = 1.0;
+                    }
                     correction_x = normal_x * normal_error +
                         tangent_x * along_gain * along_error;
                     correction_y = normal_y * normal_error +
@@ -1789,23 +1811,6 @@ void AmclNode::scan_callback(const sensor_msgs::msg::LaserScan::SharedPtr msg) {
                 }
                 est.x = odom_prediction.x + xy_gain * correction_x;
                 est.y = odom_prediction.y + xy_gain * correction_y;
-                const double yaw_gain = local_tracking_recovery_confirmed ?
-                    1.0 : local_scan_correction_yaw_gain_;
-                est.theta = math_utils::normalize_angle(
-                    odom_prediction.theta + yaw_gain * math_utils::angle_diff(
-                        est.theta, odom_prediction.theta));
-
-                if (!local_tracking_recovery_confirmed) {
-                    if (correction_yaw_limit > 0.0) {
-                        const double applied_yaw = math_utils::angle_diff(
-                            est.theta, odom_prediction.theta);
-                        if (std::abs(applied_yaw) > correction_yaw_limit) {
-                            est.theta = math_utils::normalize_angle(
-                                odom_prediction.theta +
-                                std::copysign(correction_yaw_limit, applied_yaw));
-                        }
-                    }
-                }
 
                 if (!local_tracking_recovery_confirmed &&
                     correction_distance_limit > 0.0) {

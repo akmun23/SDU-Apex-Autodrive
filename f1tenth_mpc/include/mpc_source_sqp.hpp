@@ -45,8 +45,7 @@ inline constexpr double kThrottleScale = 0.25;
 
 struct Options {
     int maximum_iterations{4};
-    // Absolute monotonic deadline for the whole solve (0 = none). No new
-    // iteration starts unless the measured cost of one still fits.
+    // Absolute monotonic deadline shared by stage passes and trials (0 = none).
     double deadline_us{};
     // Recycled stage curvature (see MpcCycleCurvatureCache_t) and the epoch of
     // this solve's first command stage. Without a cache every stage's
@@ -71,7 +70,6 @@ struct Options {
     int maximum_corrections{2};
     // Concurrent radii: racing probes r, r/2, ...; restoration probes both
     // sides of r on a symmetric logarithmic grid. Every trial is verified.
-    int speculative_trials{4};
     int maximum_rounds{4};
     double sufficient_decrease{1.e-4};
     const MpcCycleNominal_t *same_epoch_nominal{nullptr};
@@ -92,6 +90,7 @@ enum class Termination {
 struct Iteration {
     bool feasible_before{};
     bool accepted{};
+    bool trial_evaluated{};
     // The accepted step predicted its exact reduction within the tolerance.
     bool accurate{};
     bool qp_converged{};

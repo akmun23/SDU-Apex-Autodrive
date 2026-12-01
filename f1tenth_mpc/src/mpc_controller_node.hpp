@@ -8,7 +8,7 @@
 #include "mpc_control_time_predictor.hpp"
 #include "mpc_drive_command.hpp"
 #include "mpc_publication_deadline.hpp"
-#include "mpc_solver_memory_transaction.hpp"
+#include "mpc_plant_snapshot.hpp"
 #include "mpc_state_synchronizer.hpp"
 #include "mpc_trajectory_io.hpp"
 #include "mpc_speed_envelope.hpp"
@@ -29,7 +29,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <condition_variable>
+#include <map>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -143,7 +143,7 @@ public:
         MpcSyncConfig sync_config;
         sync_config.max_pose_odom_skew_s = pose_odom_max_skew_s_;
         sync_config.max_state_age_s = state_extrapolation_max_s_;
-        sync_config.map_pose_gain = declare_parameter<double>("map_pose_gain", 0.2);
+        sync_config.map_pose_gain = declare_parameter<double>("map_pose_gain", sync_config.map_pose_gain);
         if (!(sync_config.map_pose_gain > 0.0 && sync_config.map_pose_gain <= 1.0))
             throw std::invalid_argument("map_pose_gain must be in (0, 1]");
         state_synchronizer_ = MpcStateSynchronizer(sync_config);
@@ -154,7 +154,7 @@ public:
 
         if (enabled_) {
             drive_command_pub_ = create_publisher<sdu_apex_msgs::msg::DriveCommand>(
-                drive_command_topic_, rclcpp::QoS(rclcpp::KeepLast(1)));
+                drive_command_topic_, rclcpp::QoS(rclcpp::KeepLast(2)));
         }
         if (enabled_ && publish_diagnostics) {
             diagnostics_pub_ = create_publisher<std_msgs::msg::String>(
@@ -188,7 +188,6 @@ public:
                     command_history_.push({stamp.nanoseconds(),
                         message->steering_angle_rad,
                         message->throttle_normalized, true});
-                    command_history_condition_.notify_one();
                 });
         auto declare_weight = [this](const char * name, float fallback) {
             return static_cast<float>(declare_parameter<double>(name, fallback));
@@ -290,24 +289,8 @@ public:
         cycle_config_.max_cycle_time_us = cycle_budget_ms * 1000.0;
         end_to_end_cycle_budget_ms_ = declare_parameter<double>(
             "end_to_end_cycle_budget_ms", 22.0);
-        max_command_start_lateness_ms_ = declare_parameter<double>(
-            "max_command_start_lateness_ms", 2.0);
-        const double initial_command_publication_lead_ms =
-            declare_parameter<double>(
-                "initial_command_publication_lead_ms", 15.0);
-        if (!f1tenth_mpc::mpc_publication_budget_valid(
-                end_to_end_cycle_budget_ms_) ||
-            !std::isfinite(max_command_start_lateness_ms_) ||
-            max_command_start_lateness_ms_ < 0.0 ||
-            !std::isfinite(initial_command_publication_lead_ms) ||
-            initial_command_publication_lead_ms < 0.0) {
-            throw std::runtime_error(
-                "end-to-end budget must be positive and at most 22 ms; "
-                "command-start lateness and initial command lead must be "
-                "finite and nonnegative");
-        }
-        last_command_publication_lead_ns_ = static_cast<int64_t>(
-            std::llround(initial_command_publication_lead_ms * 1.0e6));
+        if (!mpc_publication_budget_valid(end_to_end_cycle_budget_ms_))
+            throw std::runtime_error("end-to-end budget must be positive and at most 22 ms");
         RCLCPP_INFO(get_logger(),
             "Source SQP: max_iterations=%d violation_penalty=%.3g budget=%.1f/%.1fms",
             cycle_config_.sqp_iterations,cycle_config_.sqp_violation_penalty,
@@ -463,81 +446,47 @@ private:
     }
 
     int64_t publish_command(
-        double steering, double throttle_normalized,
-        int64_t callback_steady_ns,
-        const char **fault_reason)
+        const MpcCycleCycleResult_t &result, int64_t epoch_ns, int64_t callback_steady_ns)
     {
-        if (!drive_command_pub_) return 0;
-        MpcDriveCommand bounded{};
-        if (!bound_mpc_drive_command(
-                steering, throttle_normalized,
-                actuator_steering_limit_rad_, &bounded)) return 0;
-        // An exactly validated plan belongs to one bridge request, not to
-        // whichever request happens to follow a variable solve time.
-        last_command_publication_lead_ns_ = steady_time_ns() - callback_steady_ns;
-        const auto deadline = std::chrono::steady_clock::time_point(
-            std::chrono::nanoseconds(callback_steady_ns + static_cast<int64_t>(
-                end_to_end_cycle_budget_ms_ * 1.e6)));
-        {
-            std::unique_lock<std::mutex> lock(command_history_mutex_);
-            for (;;) {
-                MpcCommandHistoryEntry request{};
-                if (!command_history_.size() || !command_history_.at(
-                        command_history_.size() - 1, &request)) return 0;
-                const auto gate = mpc_command_epoch_gate(active_command_epoch_ns_,
-                    request.stamp_ns, now().nanoseconds(), kBridgeControlPeriodNs,
-                    static_cast<int64_t>(max_command_start_lateness_ms_ * 1.e6));
-                if (gate == MpcCommandEpochGate::Ready) break;
-                if (gate == MpcCommandEpochGate::Missed ||
-                    command_history_condition_.wait_until(lock, deadline) ==
-                        std::cv_status::timeout) {
-                    publication_epoch_missed_ = true;
-                    last_command_publication_lead_ns_ = steady_time_ns() - callback_steady_ns;
-                    if (fault_reason) *fault_reason = "MPC command request window missed";
-                    return 0;
-                }
-            }
-        }
         sdu_apex_msgs::msg::DriveCommand command;
         const rclcpp::Time command_time = now();
         command.header.stamp = command_time;
         command.header.frame_id = command_frame_;
-        command.steering_angle_rad = bounded.steering_target_rad;
-        command.throttle_normalized = bounded.throttle_normalized;
-
-        /* Recheck adjacent to publication. Earlier preflight checks avoid
-         * spending time on work that is already over budget; this wrapper
-         * makes the actual publisher invocation conditional on the strict
-         * callback-to-publication deadline. */
-        if (!f1tenth_mpc::mpc_publish_before_deadline(
-                callback_steady_ns, end_to_end_cycle_budget_ms_,
-                &last_publication_gate_elapsed_ms_,
-                [] { return steady_time_ns(); },
-                [&] {
-                    const int64_t begin = diagnostics_pub_ ? steady_time_ns() : 0;
-                    drive_command_pub_->publish(command);
-                    if (begin > 0) {
-                        last_middleware_publish_end_ns_ = steady_time_ns();
-                        last_middleware_publish_us_ = static_cast<double>(
-                            last_middleware_publish_end_ns_ - begin) * 1.e-3;
-                    }
-                })) {
-            if (fault_reason)
-                *fault_reason =
-                    "MPC cycle reached or exceeded its publication budget";
-            RCLCPP_ERROR(get_logger(),
-                "MPC candidate not published: callback-to-publication "
-                "elapsed %.3f ms must remain below %.3f ms",
-                last_publication_gate_elapsed_ms_, end_to_end_cycle_budget_ms_);
-            return 0;
+        command.plan_start_ns = epoch_ns;
+        if (command_time.nanoseconds() >= epoch_ns) return 0;
+        for (int k = 0; k < result.candidate_control_count; ++k) {
+            const auto &control = result.candidate_controls[k];
+            MpcDriveCommand bounded{};
+            if (!bound_mpc_drive_command(control.steering_target_rad, control.throttle_command,
+                    actuator_steering_limit_rad_, &bounded)) return 0;
+            if (k == 0) {
+                command.steering_angle_rad = bounded.steering_target_rad;
+                command.throttle_normalized = bounded.throttle_normalized;
+            } else {
+                command.steering_tail_rad.push_back(bounded.steering_target_rad);
+                command.throttle_tail_normalized.push_back(bounded.throttle_normalized);
+            }
         }
-        /* Lateness is already in the recorded diagnostics. Formatting and
-         * logging it on the control owner adds no control/safety decision. */
+        if (!mpc_publish_before_deadline(callback_steady_ns, end_to_end_cycle_budget_ms_,
+                &last_publication_gate_elapsed_ms_, [] { return steady_time_ns(); }, [&] {
+                    const int64_t begin = steady_time_ns();
+                    drive_command_pub_->publish(command);
+                    last_middleware_publish_end_ns_ = steady_time_ns();
+                    last_middleware_publish_us_ = (last_middleware_publish_end_ns_ - begin) * 1.e-3;
+                })) return 0;
+
+        const auto start = issued_schedule_.lower_bound(epoch_ns - kBridgeControlPeriodNs / 2);
+        issued_schedule_.erase(start, issued_schedule_.end());
+        issued_schedule_[epoch_ns] = {epoch_ns, command.steering_angle_rad,
+            command.throttle_normalized, true};
+        for (std::size_t k = 0; k < command.steering_tail_rad.size(); ++k) {
+            const int64_t stamp = epoch_ns + static_cast<int64_t>(k + 1) * kBridgeControlPeriodNs;
+            issued_schedule_[stamp] = {stamp, command.steering_tail_rad[k],
+                command.throttle_tail_normalized[k], true};
+        }
         command_published_this_cycle_ = true;
-        consecutive_no_publication_cycles_=0;
+        consecutive_no_publication_cycles_ = 0;
         last_published_command_stamp_ns_ = command_time.nanoseconds();
-        pending_command_ = {active_command_epoch_ns_, bounded.steering_target_rad,
-                            bounded.throttle_normalized, true};
         return last_published_command_stamp_ns_;
     }
 
@@ -548,81 +497,6 @@ private:
         RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),1000,"%s",reason);
         if(emit_diagnostic && diagnostics_pub_)
             publish_cycle_failure(reason);
-    }
-
-    // Issue the next stage of the last validated plan when this cycle has no
-    // new command: the state stream is late, or the solve produced nothing
-    // publishable. Holding the last command instead freezes the steering while
-    // the car keeps moving.
-    void continue_validated_plan(int64_t callback_steady_ns,
-                                 bool solve_failed = false)
-    {
-        if (!published_plan_physically_valid_ || !cycle_memory_.nominal.valid ||
-            !cycle_memory_.warm_start_controls_valid || !pending_command_.throttle_valid)
-            return;
-        MpcCommandHistoryEntry request{};
-        {
-            std::lock_guard<std::mutex> lock(command_history_mutex_);
-            if (!command_history_.size() || !command_history_.at(
-                    command_history_.size() - 1, &request)) return;
-        }
-        if (request.stamp_ns > std::numeric_limits<int64_t>::max() - kBridgeControlPeriodNs)
-            return;
-        const int64_t target = request.stamp_ns + kBridgeControlPeriodNs;
-        const int stage = mpc_plan_continuation_stage(cycle_memory_.command_epoch_ns,
-            pending_command_.stamp_ns, target, kBridgeControlPeriodNs,
-            cycle_memory_.warm_start_control_count,
-            solve_failed ? kBridgeControlPeriodNs
-                         : callback_steady_ns - last_fresh_state_steady_ns_);
-        if (stage < 0 || mpc_command_epoch_gate(target, request.stamp_ns,
-                now().nanoseconds(), kBridgeControlPeriodNs,
-                static_cast<int64_t>(max_command_start_lateness_ms_ * 1.e6)) !=
-                    MpcCommandEpochGate::Ready) return;
-        active_command_epoch_ns_ = target;
-        const auto &command = cycle_memory_.warm_start_controls[stage];
-        const int64_t solver_lead = last_command_publication_lead_ns_;
-        const char *reason = nullptr;
-        const int64_t issued = publish_command(command.steering_target_rad,
-            command.throttle_command, callback_steady_ns, &reason);
-        // Continuation has no solve latency. Do not teach the next solve that
-        // its full validation and optimization can finish as quickly.
-        last_command_publication_lead_ns_ = solver_lead;
-        if (!issued) return;
-        if (diagnostics_worker_) {
-            std::ostringstream json;
-            json << std::setprecision(17)
-                 << "{\"status\":\"plan_continuation\","
-                 << "\"action_source\":\"validated_plan_continuation\","
-                 << "\"command_published\":true,\"source_stamp_ns\":"
-                 << last_source_stamp_.nanoseconds()
-                 << ",\"control_ros_stamp_ns\":" << now().nanoseconds()
-                 << ",\"candidate_command_stamp_ns\":" << target
-                 << ",\"issued_command_stamp_ns\":" << issued
-                 << ",\"plan_epoch_ns\":" << cycle_memory_.command_epoch_ns
-                 << ",\"plan_stage\":" << stage
-                 << ",\"first_action\":[" << command.steering_target_rad
-                 << ',' << command.throttle_command << "]}";
-            diagnostics_worker_->enqueue(json.str());
-        }
-    }
-
-    bool cycle_time_is_valid(int64_t callback_steady_ns,
-                             const char ** fault_reason)
-    {
-        const double end_to_end_ms = static_cast<double>(
-            steady_time_ns() - callback_steady_ns) * 1.0e-6;
-        last_publication_gate_elapsed_ms_ = end_to_end_ms;
-        if (mpc_cycle_within_publication_deadline(
-                end_to_end_ms, end_to_end_cycle_budget_ms_)) return true;
-
-        if (fault_reason)
-            *fault_reason =
-                "MPC cycle reached or exceeded its publication budget";
-        RCLCPP_ERROR(get_logger(),
-            "MPC candidate not published: end-to-end cycle %.3f ms "
-            "must remain below %.3f ms",
-            end_to_end_ms, end_to_end_cycle_budget_ms_);
-        return false;
     }
 
     void publish_cycle_failure(const char * reason)
@@ -793,7 +667,7 @@ private:
             !std::isfinite(message->physical_steering_rad) ||
             !std::isfinite(message->longitudinal_velocity_mps) ||
             !std::isfinite(message->lateral_velocity_rear_axle_mps) ||
-            !std::isfinite(message->gyro_yaw_rate_radps) ||
+            !std::isfinite(message->yaw_rate_radps) ||
             !std::isfinite(message->delayed_steering_command_1_normalized) ||
             !std::isfinite(message->delayed_steering_command_2_normalized) ||
             !std::isfinite(message->delayed_throttle_command_1_normalized) ||
@@ -816,13 +690,11 @@ private:
             message->header.stamp, get_clock()->get_clock_type()).nanoseconds();
         if (stamp_ns <= 0) return;
         std::lock_guard<std::mutex> lock(unity_plant_state_mutex_);
-        if (unity_plant_state_received_ &&
-            stamp_ns < unity_plant_state_stamp_ns_) {
+        if (stamp_ns < unity_plant_state_stamp_ns_) {
             return;
         }
         latest_unity_plant_state_ = *message;
         unity_plant_state_stamp_ns_ = stamp_ns;
-        unity_plant_state_received_ = true;
     }
 
     void odom_callback(const nav_msgs::msg::Odometry::SharedPtr message)
@@ -868,8 +740,6 @@ private:
             ? static_cast<double>(callback_steady_ns -
                 last_control_callback_start_ns_) * 1.0e-6 : -1.0;
         last_control_callback_start_ns_ = callback_steady_ns;
-        // Retain the last issued header so SolverMemoryTransaction::begin
-        // can snapshot the issued plan on subsequent callbacks.
         double cycle_budget_us = end_to_end_cycle_budget_ms_ * 1000.0;
         if (cycle_config_.max_cycle_time_us > 0.0)
             cycle_budget_us = std::min(
@@ -878,10 +748,8 @@ private:
             callback_start_monotonic_us + cycle_budget_us;
         last_publication_gate_elapsed_ms_ = -1.0;
         last_middleware_publish_us_ = NAN;
-        last_command_history_us_ = NAN;
         last_middleware_publish_end_ns_ = 0;
         command_published_this_cycle_ = false;
-        publication_epoch_missed_ = false;
         if (!enabled_) return;
         // Only this control thread writes the snapshot. The map subscription
         // atomically publishes a new immutable grid, which will become
@@ -889,7 +757,7 @@ private:
         // of one two-pass SQP to the identical map and removes repeated
         // shared_ptr atomics from the nonlinear simulation inner loop.
 
-        const auto handle_stale_state = [this, callback_steady_ns](
+        const auto handle_stale_state = [this](
             const MpcSynchronizedState &stale_state,
             int64_t control_ros_stamp_ns,
             int64_t control_steady_stamp_ns) {
@@ -901,8 +769,7 @@ private:
                         control_steady_stamp_ns);
                 RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 250,
                     "MPC waiting for fresh legal state after transport delay "
-                    "(sample_age=%.1f ms, wait=%.1f/%.1f ms); continuing the "
-                    "validated plan when its request window is available",
+                    "(sample_age=%.1f ms, wait=%.1f/%.1f ms)",
                     stale_state.source_age_s * 1000.0,
                     stale_wait_s * 1000.0,
                     state_stale_fault_grace_s_ * 1000.0);
@@ -932,7 +799,6 @@ private:
                     last_stale_wait_diagnostic_steady_ns_ =
                         control_steady_stamp_ns;
                 }
-                continue_validated_plan(callback_steady_ns);
                 return;
             }
             report_control_fault(
@@ -949,7 +815,6 @@ private:
             RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
                 "MPC waiting for matching odometry/localization epochs: %s",
                 MpcStateSynchronizer::status_name(status));
-            continue_validated_plan(callback_steady_ns);
         };
 
         /* The development recorder also subscribes to drive_command, so a
@@ -996,7 +861,6 @@ private:
                 } else if (freshness_status == MpcSyncStatus::kOk) {
                     state_freshness_guard_.observe(
                         MpcSyncStatus::kOk, freshness_steady_ns);
-                    continue_validated_plan(callback_steady_ns);
                 } else if (freshness_status == MpcSyncStatus::kMapPoseFutureOfOdom ||
                            freshness_status == MpcSyncStatus::kNoOdomBracket) {
                     handle_epoch_wait(freshness_status);
@@ -1026,8 +890,10 @@ private:
         const int64_t synchronize_steady_ns = steady_time_ns();
         {
             std::lock_guard<std::mutex> lock(state_mutex_);
-            sync_status = state_synchronizer_.synchronize(
-                control_ros_time.nanoseconds(), &coherent_state);
+            odom_generation = odom_generation_;
+            sync_status = latest_odom_ingest_status_;
+            if (sync_status == MpcSyncStatus::kOk)
+                sync_status = state_synchronizer_.synchronize(control_stamp_ns, &coherent_state);
         }
         if (sync_status != MpcSyncStatus::kOk) {
             if (sync_status == MpcSyncStatus::kMapPoseFutureOfOdom ||
@@ -1062,41 +928,6 @@ private:
             return;
         }
         state_initialized_ = true;
-        last_fresh_state_steady_ns_ = synchronize_steady_ns;
-
-        const int64_t publication_lead_ns =
-            std::max<int64_t>(0, last_command_publication_lead_ns_);
-        if (publication_lead_ns > 0 && control_stamp_ns >
-            std::numeric_limits<int64_t>::max() - publication_lead_ns) {
-            report_control_fault("MPC command-time prediction stamp overflow");
-            return;
-        }
-        const int64_t predicted_publish_stamp_ns =
-            control_stamp_ns + publication_lead_ns;
-        int64_t candidate_command_stamp_ns = 0;
-        /* Bridge packets are requested on a fixed 25 ms phase, and every
-         * sensor message carries its associated request timestamp. A command
-         * published before the next request is consumed at that request; use
-         * the next request epoch after the measured publication-time estimate
-         * rather than letting host callback jitter shift the plant phase. */
-        if (!mpc_next_bridge_request_epoch(coherent_state.source_stamp_ns,
-                predicted_publish_stamp_ns, control_stamp_ns + static_cast<int64_t>(
-                    end_to_end_cycle_budget_ms_ * 1.e6), kBridgeControlPeriodNs,
-                static_cast<int64_t>(max_command_start_lateness_ms_ * 1.e6),
-                &candidate_command_stamp_ns)) {
-            report_control_fault(
-                "MPC could not align command start to the bridge request epoch");
-            return;
-        }
-
-        active_command_epoch_ns_ = candidate_command_stamp_ns;
-
-        const rclcpp::Time state_stamp(
-            coherent_state.source_stamp_ns, get_clock()->get_clock_type());
-        const double source_dt = last_source_stamp_.nanoseconds() == 0 ?
-            0.0 : (state_stamp - last_source_stamp_).seconds();
-        last_source_stamp_ = state_stamp;
-
         MpcPathProjection_t projection{};
         const std::size_t previous_segment = progress_initialized_ ?
             last_closest_index_ : std::numeric_limits<std::size_t>::max();
@@ -1131,173 +962,70 @@ private:
         bridge_request_unchanged_command_age_ms_=double(source_request_command.stamp_ns-
             source_request_command.unchanged_since_ns)*1.e-6;
         MpcCommandHistoryEntry latest_request{};
-        if (command_history_snapshot.at(command_history_snapshot.size() - 1,
-                &latest_request) && pending_command_.stamp_ns - latest_request.stamp_ns >
-                    kBridgeControlPeriodNs / 2) {
-            // This command has already been issued for a future request. It
-            // is a causal input, even before the bridge confirms consumption.
-            command_history_snapshot.push(pending_command_);
+        if (!command_history_snapshot.at(command_history_snapshot.size() - 1, &latest_request))
+            return;
+        constexpr int64_t half_period_ns = kBridgeControlPeriodNs / 2;
+        const int64_t scheduling_lead_ns = static_cast<int64_t>(cycle_budget_us * 1000.) + 2'000'000;
+        const bool startup = last_published_command_stamp_ns_ == 0;
+        auto candidate_command_stamp_ns = startup ? coherent_state.source_stamp_ns :
+            mpc_next_bridge_request_epoch(latest_request.stamp_ns,
+                std::max(first_command_epoch_ns_ + half_period_ns, control_stamp_ns + scheduling_lead_ns),
+                kBridgeControlPeriodNs);
+        if (candidate_command_stamp_ns <= 0) return;
+        issued_schedule_.erase(issued_schedule_.begin(),
+            issued_schedule_.upper_bound(latest_request.stamp_ns + half_period_ns));
+        for (int64_t stamp = latest_request.stamp_ns + kBridgeControlPeriodNs;
+                stamp < candidate_command_stamp_ns; stamp += kBridgeControlPeriodNs) {
+            auto stage = issued_schedule_.upper_bound(stamp + half_period_ns);
+            MpcCommandHistoryEntry command{stamp, 0., 0., true};
+            if (stage != issued_schedule_.begin() && stamp - (--stage)->first < half_period_ns)
+                command = stage->second;
+            command.stamp_ns = stamp;
+            command_history_snapshot.push(command);
         }
         state_freshness_guard_.observe(MpcSyncStatus::kOk, steady_time_ns());
         sdu_apex_msgs::msg::UnityPlantState unity_plant_snapshot;
-        int64_t unity_plant_snapshot_stamp_ns = 0;
-        bool unity_plant_snapshot_received = false;
         {
             std::lock_guard<std::mutex> lock(unity_plant_state_mutex_);
-            unity_plant_snapshot_received = unity_plant_state_received_;
-            if (unity_plant_snapshot_received) {
+            if (unity_plant_state_stamp_ns_ == coherent_state.source_stamp_ns)
                 unity_plant_snapshot = latest_unity_plant_state_;
-                unity_plant_snapshot_stamp_ns = unity_plant_state_stamp_ns_;
-            }
         }
-        MpcControlTimePrediction control_time_prediction{};
-        const int64_t source_plant_gap_ns = control_ros_time.nanoseconds() -
-            source_plant_handoff_stamp_ns_;
-        const bool source_plant_handoff_usable =
-            source_plant_handoff_valid_ && source_plant_gap_ns >= 0 &&
-            static_cast<double>(source_plant_gap_ns) * 1.0e-9 <=
-                state_extrapolation_max_s_;
-        bool unity_plant_snapshot_usable =
-            is_causal_plant_state_usable(
-                unity_plant_snapshot_received,
-                unity_plant_snapshot_stamp_ns,
-                coherent_state.odom_source_stamp_ns,
-                coherent_state.source_stamp_ns,
-                state_extrapolation_max_s_);
-        MpcPathProjection_t plant_epoch_projection = projection;
-        if (unity_plant_snapshot_usable &&
-            unity_plant_snapshot_stamp_ns != coherent_state.source_stamp_ns) {
-            MpcSynchronizedState plant_epoch_state{};
-            MpcSyncStatus plant_epoch_status;
-            {
-                std::lock_guard<std::mutex> lock(state_mutex_);
-                plant_epoch_status = state_synchronizer_.state_at_odometry_epoch(
-                    unity_plant_snapshot_stamp_ns, &plant_epoch_state);
-            }
-            unity_plant_snapshot_usable = plant_epoch_status == MpcSyncStatus::kOk &&
-                plant_epoch_state.map_pose_source_stamp_ns ==
-                    coherent_state.map_pose_source_stamp_ns &&
-                mpc_trajectory_project(trajectory_.data(), trajectory_.size(),
-                    track_length_m_, plant_epoch_state.map_x,
-                    plant_epoch_state.map_y, plant_epoch_state.map_yaw,
-                    projection.segment, 160,
-                    &plant_epoch_projection);
-        }
-        if (!unity_plant_snapshot_usable && !source_plant_handoff_usable) {
-            if (!source_plant_handoff_valid_) {
-                /* The first hidden-state sample can arrive after the matching
-                 * odometry callback because these are separate DDS topics.
-                 * Wait for the next source epoch; do not latch a permanent
-                 * controller fault before MPC has ever had a usable plant
-                 * state. Once initialized, a missing/stale plant remains a
-                 * real fault and is handled below. */
-                RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
-                    "MPC waiting for its first causal odometry plant snapshot");
-                publish_waiting_for_plant_state();
-                return;
-            }
-            report_control_fault(
-                "waiting for a synchronized complete odometry plant state");
+        if (!unity_plant_snapshot.state_schema_version) {
+            publish_waiting_for_plant_state();
             return;
         }
-        const MpcSynchronizedState &prediction_source = coherent_state;
-        const MpcPathProjection_t &prediction_source_projection = projection;
+        const bool corrected_state = unity_plant_snapshot.sensor_corrected_state_mask != 0;
+        if (!corrected_state && !startup) {
+            // Keep the current schedule's expiration tied to sensed motion.
+            last_control_odom_generation_ = odom_generation;
+            return;
+        }
+        const int64_t source_interval_ns =
+            coherent_state.source_stamp_ns - last_source_stamp_.nanoseconds();
+        const double source_dt = last_source_stamp_.nanoseconds() ? source_interval_ns * 1.e-9 : 0.;
+        last_source_stamp_ = rclcpp::Time(coherent_state.source_stamp_ns, get_clock()->get_clock_type());
+
+        MpcControlTimePrediction control_time_prediction{};
         MpcModelState_t source_time_plant{};
-        int64_t source_plant_stamp_ns = coherent_state.source_stamp_ns;
-        double source_plant_progress_m = projection.s;
-        if (source_plant_handoff_usable) {
-            /* Carry hidden wheel/suspension/actuator state from the previous
-             * sensor epoch. The predictor advances it to this sensor epoch,
-             * fuses legal observed motion there, snapshots it, then advances
-             * a separate copy to the control instant. */
-            source_time_plant = source_plant_handoff_state_;
-            source_plant_stamp_ns = source_plant_handoff_stamp_ns_;
-            source_plant_progress_m = source_plant_handoff_progress_m_;
-        }
-        if (!source_plant_handoff_usable) {
-            source_time_plant = MpcModelState_t{};
-            source_plant_stamp_ns = coherent_state.source_stamp_ns;
-            source_plant_progress_m = projection.s;
-        }
-        if (unity_plant_snapshot_usable) {
-            /* Odom owns the causal hidden-state estimate. Start the MPC plant
-             * from that exact odometry epoch instead of independently
-             * recreating suspension, body attitude, and wheel-spin state. The
-             * source model remains an estimate; current legal odom/encoders/
-             * IMU and actuator feedback are fused below at their timestamps. */
-            auto * const plant_state =
-                source_time_plant.source_plant_internal_state;
-            std::copy(unity_plant_snapshot.wheel_omega_radps.begin(),
-                unity_plant_snapshot.wheel_omega_radps.end(),
-                plant_state + MPC_PLANT_STATE_WHEEL_OMEGA_FL);
-            plant_state[MPC_PLANT_STATE_BODY_HEIGHT] =
-                unity_plant_snapshot.body_height_m;
-            plant_state[MPC_PLANT_STATE_BODY_HEIGHT_RATE] =
-                unity_plant_snapshot.body_height_rate_mps;
-            plant_state[MPC_PLANT_STATE_ROLL] = unity_plant_snapshot.roll_rad;
-            plant_state[MPC_PLANT_STATE_ROLL_RATE] =
-                unity_plant_snapshot.roll_rate_radps;
-            plant_state[MPC_PLANT_STATE_PITCH] = unity_plant_snapshot.pitch_rad;
-            plant_state[MPC_PLANT_STATE_PITCH_RATE] =
-                unity_plant_snapshot.pitch_rate_radps;
-            std::copy(unity_plant_snapshot.suspension_jounce_m.begin(),
-                unity_plant_snapshot.suspension_jounce_m.end(),
-                plant_state + MPC_PLANT_STATE_SUSPENSION_JOUNCE_FL);
-            std::copy(unity_plant_snapshot.low_forward_speed_time_s.begin(),
-                unity_plant_snapshot.low_forward_speed_time_s.end(),
-                plant_state + MPC_PLANT_STATE_LOW_FORWARD_SPEED_TIME_FL);
-            std::copy(unity_plant_snapshot.low_side_speed_time_s.begin(),
-                unity_plant_snapshot.low_side_speed_time_s.end(),
-                plant_state + MPC_PLANT_STATE_LOW_SIDE_SPEED_TIME_FL);
-            source_time_plant.source_plant_initialized = 1;
-            source_time_plant.source_suspension_history_initialized =
-                unity_plant_snapshot.suspension_history_initialized ? 1 : 0;
-            source_time_plant.source_imu_state_initialized = 1;
-            source_time_plant.u = static_cast<float>(
-                unity_plant_snapshot.longitudinal_velocity_mps);
-            // IMU.cs publishes the Rigidbody's local angular velocity
-            // directly (no gyro filter/state). Seed the causal rollout from
-            // that permitted measurement; all later horizon yaw-rate change
-            // comes from the vehicle plant equations.
-            source_time_plant.r = static_cast<float>(
-                unity_plant_snapshot.gyro_yaw_rate_radps);
-            source_time_plant.v = static_cast<float>(
-                unity_plant_snapshot.lateral_velocity_rear_axle_mps);
-            source_time_plant.actual_steering_angle = static_cast<float>(
-                unity_plant_snapshot.physical_steering_rad);
-            source_time_plant.delayed_steering_command_1 = static_cast<float>(
-                unity_steering_command_normalized_to_physical_rad(
-                    unity_plant_snapshot.delayed_steering_command_1_normalized,
-                    cycle_config_.model.max_steering_rad));
-            source_time_plant.delayed_steering_command_2 = static_cast<float>(
-                unity_steering_command_normalized_to_physical_rad(
-                    unity_plant_snapshot.delayed_steering_command_2_normalized,
-                    cycle_config_.model.max_steering_rad));
-            source_time_plant.delayed_throttle_command_1 = static_cast<float>(
-                unity_plant_snapshot.delayed_throttle_command_1_normalized);
-            source_time_plant.delayed_throttle_command_2 = static_cast<float>(
-                unity_plant_snapshot.delayed_throttle_command_2_normalized);
-            source_plant_stamp_ns = unity_plant_snapshot_stamp_ns;
-            source_plant_progress_m = plant_epoch_projection.s;
-            source_time_plant.e_y = static_cast<float>(
-                plant_epoch_projection.lateral_error);
-            source_time_plant.e_psi = static_cast<float>(
-                plant_epoch_projection.heading_error);
-            unity_plant_state_used_ = true;
-        } else {
-            unity_plant_state_used_ = false;
-        }
+        seed_odometry_plant_snapshot(unity_plant_snapshot,
+            cycle_config_.model.max_steering_rad, source_time_plant);
         const auto prediction_start = std::chrono::steady_clock::now();
-        const MpcControlTimeStatus prediction_status = predict_to_control_time(
-            MpcControlTimeMode::kAcceptedModelCommandHistory,
-            prediction_source,
-            candidate_command_stamp_ns,
-            command_history_snapshot, trajectory_.data(), trajectory_.size(),
-            track_length_m_, prediction_source_projection.segment,
-            &prediction_source_projection,
-            &source_time_plant, source_plant_stamp_ns,
-            source_plant_progress_m,
-            control_time_predictor_config_, &control_time_prediction);
+        auto prediction_status = MpcControlTimeStatus::kOk;
+        if (startup) {
+            // Freeze the stationary observation until the first plan is ready.
+            control_time_prediction.state = coherent_state;
+            control_time_prediction.projection = projection;
+            control_time_prediction.plant_state = source_time_plant;
+            control_time_prediction.plant_source_stamp_ns = coherent_state.source_stamp_ns;
+            control_time_prediction.plant_state_valid = true;
+        } else {
+            prediction_status = predict_to_control_time(
+                MpcControlTimeMode::kAcceptedModelCommandHistory,
+                coherent_state, candidate_command_stamp_ns, command_history_snapshot,
+                trajectory_.data(), trajectory_.size(), track_length_m_, projection.segment,
+                &projection, &source_time_plant, coherent_state.source_stamp_ns, projection.s,
+                control_time_predictor_config_, &control_time_prediction);
+        }
         const auto prediction_finish = std::chrono::steady_clock::now();
         const double control_prediction_us =
             std::chrono::duration<double, std::micro>(
@@ -1310,15 +1038,6 @@ private:
             return;
         }
         last_control_odom_generation_ = odom_generation;
-        if (control_time_prediction.plant_handoff_state_valid) {
-            source_plant_handoff_state_ =
-                control_time_prediction.plant_handoff_state;
-            source_plant_handoff_stamp_ns_ =
-                control_time_prediction.plant_handoff_stamp_ns;
-            source_plant_handoff_progress_m_ =
-                control_time_prediction.plant_handoff_progress_m;
-            source_plant_handoff_valid_ = true;
-        }
         const MpcSynchronizedState &command_time_state =
             control_time_prediction.state;
         const MpcPathProjection_t &command_time_projection =
@@ -1330,143 +1049,69 @@ private:
             static_cast<float>(speed_ceiling);
 
         MpcCycleState_t state{};
-        if (control_time_prediction.plant_state_valid) {
-            state.plant = control_time_prediction.plant_state;
-        } else if (source_plant_handoff_usable) {
-            state.plant = source_plant_handoff_state_;
-        } else {
-            state.plant = source_time_plant;
-            state.plant.delayed_throttle_command_2 = 0.0f;
-        }
+        state.plant = control_time_prediction.plant_state;
         state.plant.e_y = static_cast<float>(command_time_projection.lateral_error);
         state.plant.e_psi = static_cast<float>(command_time_projection.heading_error);
         state.plant.u = static_cast<float>(std::max(0.0, command_time_state.u));
         state.plant.v = static_cast<float>(command_time_state.v);
         state.plant.r = static_cast<float>(command_time_state.yaw_rate);
 
-        // Publish a fresh solve only after full-horizon validation.
-        if (cycle_memory_.command_epoch_ns>0 &&
-            cycle_memory_.warm_start_controls_valid &&
-            mpc_cycle_command_epoch_shift(cycle_memory_.command_epoch_ns,
-                candidate_command_stamp_ns,TIME_STEP_SECONDS)<0 &&
-            candidate_command_stamp_ns<cycle_memory_.command_epoch_ns) {
-            ++older_command_epoch_rejections_;
-            RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),1000,
-                "Ignoring older MPC command epoch (%lld < %lld)",
-                static_cast<long long>(candidate_command_stamp_ns),
-                static_cast<long long>(cycle_memory_.command_epoch_ns));
-            return;
-        }
-        if(cycle_memory_.command_epoch_ns>candidate_command_stamp_ns)
+        const bool use_warm_start = mpc_observation_uses_warm_start(corrected_state,
+            coherent_state.source_stamp_ns, warm_source_ns_);
+        MpcCycleMemory_t candidate_memory = use_warm_start ? cycle_memory_ : MpcCycleMemory_t{};
+        if (candidate_command_stamp_ns < cycle_memory_.command_epoch_ns)
             ++same_stage_epoch_revisions_;
-        const auto solve_begin=std::chrono::steady_clock::now();
-        MpcCycleConfiguration_t cycle_configuration=cycle_config_;
-        cycle_configuration.command_epoch_ns=candidate_command_stamp_ns;
-        // The selected request can impose an earlier deadline than the
-        // callback budget. Spending that window on SQP work would discard a
-        // safe plan and hold the previous steering through a corner.
-        const auto publication_ros_now = now().nanoseconds();
-        cycle_configuration.absolute_deadline_monotonic_us = mpc_command_publication_deadline_us(
-            callback_deadline_us, mpc_cycle_monotonic_time_us(), publication_ros_now,
-            candidate_command_stamp_ns,
-            static_cast<int64_t>(max_command_start_lateness_ms_ * 1.e6));
+        const auto solve_begin = std::chrono::steady_clock::now();
+        MpcCycleConfiguration_t cycle_configuration = cycle_config_;
+        cycle_configuration.command_epoch_ns = candidate_command_stamp_ns;
+        cycle_configuration.solve_to_stationarity = startup;
+        cycle_configuration.absolute_deadline_monotonic_us = callback_deadline_us;
         MpcCycleCycleResult_t result{};
-        solver_memory_transaction_.begin(cycle_memory_,
-            candidate_command_stamp_ns,
-            cycle_memory_.nominal.valid &&
-            last_published_command_stamp_ns_>0);
-        const auto status=mpc_cycle_solve(
-            &state,last_projected_s_,trajectory_.data(),trajectory_.size(),
-            track_length_m_,TIME_STEP_SECONDS,PREDICTION_HORIZON,
-            &cycle_configuration,&cycle_memory_,&result);
-        const double solve_us=std::chrono::duration<double,std::micro>(
-            std::chrono::steady_clock::now()-solve_begin).count();
-        record_cycle_health(status,result,solve_us);
-        if(status!=MPC_CYCLE_CYCLE_ACCEPTED_FEASIBLE) {
-            record_no_publication();
-            // An unsuccessful solve never issues an unchecked or stale
-            // command. It also never latches a permanent fault, so the
-            // same NLP can run again at the next synchronized epoch.
-            solver_memory_transaction_.rollback(
-                &cycle_memory_,candidate_command_stamp_ns);
-            continue_validated_plan(callback_steady_ns,true);
-            RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),1000,
-                "Source SQP could not publish: status=%s, "
-                "feasible=%d, SQP_steps=%d, source_evals=%d, "
-                "clearance=%.4f m, wall=%.3f ms",
-                cycle_status_name(status),
-                result.source_exact_nlp_final_source_feasible,
-                result.source_exact_nlp_accepted_iterations,
-                result.source_exact_nlp_source_trial_evaluations,
-                result.source_exact_nlp_final_original_margin_m,
-                solve_us/1000.);
-            if(diagnostics_pub_)
-                publish_cycle_diagnostics(state,coherent_state,
-                    control_time_prediction,control_prediction_us,
-                    last_projected_s_,source_dt,result,solve_us,
-                    control_ros_time.nanoseconds(),
-                    candidate_command_stamp_ns,callback_steady_ns,
-                    synchronize_steady_ns);
-            return;
-        }
-        const char *failure_reason=nullptr;
-        if(!cycle_time_is_valid(callback_steady_ns,&failure_reason)) {
-            // Optimization is not complete until a command is published.
-            // Roll back the non-issued warm-start transaction.
-            if(!solver_memory_transaction_.rollback(
-                   &cycle_memory_,candidate_command_stamp_ns))
-                mpc_cycle_memory_reset(&cycle_memory_);
-            ++deadline_miss_cycles_;
-            record_no_publication();
-            continue_validated_plan(callback_steady_ns,true);
-            result.status=MPC_CYCLE_CYCLE_WAITING_FOR_SOLVER_BUDGET;
-            result.source_solver_status=MPC_SOURCE_DEADLINE_EXCEEDED;
-            if(diagnostics_pub_)
-                publish_cycle_diagnostics(state,coherent_state,
-                    control_time_prediction,control_prediction_us,
-                    last_projected_s_,source_dt,result,solve_us,
-                    control_ros_time.nanoseconds(),
-                    candidate_command_stamp_ns,callback_steady_ns,
-                    synchronize_steady_ns);
-            return;
-        }
-        if(enabled_) {
-            const int64_t issued_stamp=publish_command(
-                result.published_steering_command,result.published_throttle,
-                callback_steady_ns,&failure_reason);
-            if(!issued_stamp) {
-                if(!solver_memory_transaction_.rollback(
-                       &cycle_memory_,candidate_command_stamp_ns))
-                    mpc_cycle_memory_reset(&cycle_memory_);
-                const bool publication_deadline_missed=publication_epoch_missed_ ||
-                    last_publication_gate_elapsed_ms_>=end_to_end_cycle_budget_ms_;
-                if(publication_deadline_missed)++deadline_miss_cycles_;
-                else ++control_fault_cycles_;
-                record_no_publication();
-                continue_validated_plan(callback_steady_ns,true);
-                result.status=publication_deadline_missed?MPC_CYCLE_CYCLE_WAITING_FOR_SOLVER_BUDGET:
-                    MPC_CYCLE_CYCLE_REJECTED_SOLVER;
-                result.source_solver_status=publication_deadline_missed?MPC_SOURCE_DEADLINE_EXCEEDED:
-                    MPC_SOURCE_INVALID_MODEL;
-                RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),1000,
-                    "Source SQP publication rejected: %s",
-                    failure_reason?failure_reason:"invalid command or deadline");
-                if(diagnostics_pub_)
-                    publish_cycle_diagnostics(state,coherent_state,
-                        control_time_prediction,control_prediction_us,
-                        last_projected_s_,source_dt,result,solve_us,
-                        control_ros_time.nanoseconds(),
-                        candidate_command_stamp_ns,callback_steady_ns,
-                        synchronize_steady_ns);
-                return;
+        const auto status = mpc_cycle_solve(&state, last_projected_s_, trajectory_.data(),
+            trajectory_.size(), track_length_m_, TIME_STEP_SECONDS, PREDICTION_HORIZON,
+            &cycle_configuration, &candidate_memory, &result);
+        const double solve_us = std::chrono::duration<double, std::micro>(
+            std::chrono::steady_clock::now() - solve_begin).count();
+        record_cycle_health(status, result, solve_us);
+        int64_t publication_start_ns = callback_steady_ns;
+        if (startup && status == MPC_CYCLE_CYCLE_ACCEPTED_FEASIBLE) {
+            publication_start_ns = steady_time_ns();
+            const int64_t ready_ns = now().nanoseconds();
+            {
+                std::lock_guard<std::mutex> lock(state_mutex_);
+                MpcSynchronizedState fresh;
+                if (latest_odom_ingest_status_ != MpcSyncStatus::kOk ||
+                    state_synchronizer_.synchronize(ready_ns, &fresh) != MpcSyncStatus::kOk)
+                    return;
             }
-            last_command_publication_lead_ns_=
-                issued_stamp>=control_stamp_ns?
-                    issued_stamp-control_stamp_ns:0;
+            {
+                std::lock_guard<std::mutex> lock(command_history_mutex_);
+                if (!command_history_.at(command_history_.size() - 1, &latest_request))
+                    return;
+            }
+            candidate_command_stamp_ns = mpc_next_bridge_request_epoch(latest_request.stamp_ns,
+                std::max(ready_ns, latest_request.stamp_ns) + scheduling_lead_ns,
+                kBridgeControlPeriodNs);
+            candidate_memory.command_epoch_ns = candidate_command_stamp_ns;
         }
-        published_plan_physically_valid_ =
-            result.source_exact_nlp_final_source_feasible;
-        solver_memory_transaction_.clear();
+        if (status == MPC_CYCLE_CYCLE_ACCEPTED_FEASIBLE &&
+            publish_command(result, candidate_command_stamp_ns, publication_start_ns)) {
+            if (startup) first_command_epoch_ns_ = candidate_command_stamp_ns;
+            cycle_memory_ = candidate_memory;
+            warm_source_ns_ = corrected_state ? coherent_state.source_stamp_ns : 0;
+        } else {
+            record_no_publication();
+            if (status == MPC_CYCLE_CYCLE_ACCEPTED_FEASIBLE ||
+                status == MPC_CYCLE_CYCLE_WAITING_FOR_SOLVER_BUDGET) {
+                ++deadline_miss_cycles_;
+                result.status = MPC_CYCLE_CYCLE_WAITING_FOR_SOLVER_BUDGET;
+                result.source_solver_status = MPC_SOURCE_DEADLINE_EXCEEDED;
+            }
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
+                "Source SQP could not publish: status=%s, clearance=%.4f m, wall=%.3f ms",
+                cycle_status_name(result.status), result.source_exact_nlp_final_original_margin_m,
+                solve_us / 1000.);
+        }
         if(diagnostics_pub_)
             publish_cycle_diagnostics(state,coherent_state,
                 control_time_prediction,control_prediction_us,
@@ -1480,8 +1125,6 @@ private:
     bool startup_path_validated_{};
     bool progress_initialized_{};
     bool state_initialized_{};
-    bool published_plan_physically_valid_{};
-    int64_t last_fresh_state_steady_ns_{};
     bool waiting_for_actuator_{};
     std::string odom_topic_;
     std::string pose_topic_;
@@ -1503,22 +1146,18 @@ private:
     double end_to_end_cycle_budget_ms_{20.0};
     double last_publication_gate_elapsed_ms_{-1.0};
     double last_middleware_publish_us_{NAN};
-    double last_command_history_us_{NAN};
     int64_t last_middleware_publish_end_ns_{};
     DiagnosticTimingSample last_diagnostic_timing_{};
     int64_t last_control_callback_start_ns_{};
     int64_t last_stale_wait_diagnostic_steady_ns_{};
     int64_t last_published_command_stamp_ns_{};
-    uint64_t older_command_epoch_rejections_{};
+    int64_t first_command_epoch_ns_{};
     uint64_t same_stage_epoch_revisions_{};
     uint64_t consecutive_no_publication_cycles_{};
     uint64_t maximum_no_publication_cycles_{};
     double bridge_request_unchanged_command_age_ms_{NAN};
     double control_callback_interval_ms_{-1.0};
     bool command_published_this_cycle_{};
-    bool publication_epoch_missed_{};
-    MpcCommandHistoryEntry pending_command_{};
-    double max_command_start_lateness_ms_{2.0};
     double track_length_m_{};
     double startup_progress_m_{};
     double last_projected_s_{};
@@ -1527,20 +1166,12 @@ private:
     double curvature_speed_envelope_lateral_accel_mps2_{0.0};
     double curvature_speed_envelope_braking_mps2_{5.0};
     double curvature_speed_envelope_acceleration_mps2_{5.0};
-    bool source_plant_handoff_valid_{};
-    bool unity_plant_state_used_{};
-    int64_t source_plant_handoff_stamp_ns_{};
-    /* Until the first command is published, seed from the measured practice
-     * node-cycle median; subsequent values are measured callback-to-publish. */
-    int64_t last_command_publication_lead_ns_{};
-    double source_plant_handoff_progress_m_{};
-    MpcModelState_t source_plant_handoff_state_{};
     std::size_t last_closest_index_{};
     rclcpp::Time last_source_stamp_{0, 0, RCL_ROS_TIME};
     MpcCycleConfiguration_t cycle_config_{};
     MpcCycleMemory_t cycle_memory_{};
-    f1tenth_mpc::SolverMemoryTransaction solver_memory_transaction_{};
-    int64_t active_command_epoch_ns_{};
+    int64_t warm_source_ns_{};
+    std::map<int64_t, MpcCommandHistoryEntry> issued_schedule_;
     std::vector<Waypoint> trajectory_;
     MpcStateSynchronizer state_synchronizer_;
     MpcStateFreshnessGuard state_freshness_guard_{};
@@ -1550,11 +1181,9 @@ private:
     MpcCommandHistory command_history_;
     std::mutex state_mutex_;
     std::mutex command_history_mutex_;
-    std::condition_variable command_history_condition_;
     std::mutex unity_plant_state_mutex_;
     sdu_apex_msgs::msg::UnityPlantState latest_unity_plant_state_{};
     int64_t unity_plant_state_stamp_ns_{};
-    bool unity_plant_state_received_{};
     rclcpp::Publisher<sdu_apex_msgs::msg::DriveCommand>::SharedPtr
         drive_command_pub_;
     rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_sub_;

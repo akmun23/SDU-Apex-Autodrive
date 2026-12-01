@@ -51,10 +51,12 @@ flowchart LR
 | `MpcControllerNode` | `/odom`, `/odom/unity_plant_state`, `/current_map_pose`, `/odom/bridge_request_command`, raceline CSV | `/mpc/drive_command`; optional development `/mpc/diagnostics` |
 | `actuator_interface` | `/mpc/drive_command` | Atomic `/actuators/drive_command`; `/autodrive/roboracer_1/steering_command`; `/autodrive/roboracer_1/throttle_command` |
 
-The actuator interface checks finite values and command bounds, divides steering
-by its 0.5235987756 rad limit, and forwards normalized throttle in `[0.001, 1]`.
-The bridge consumes the validated steering/throttle pair atomically. Zero throttle
-selects Unity's brake branch and is outside the MPC decision interval.
+The actuator interface validates the atomic `DriveCommand`, including the future
+steering/throttle stages of an MPC plan. The bridge selects the stage for its
+request timestamp and normalizes steering by the 0.5235987756 rad limit.
+The request-command topic records the selected pair. When no command is valid,
+the bridge sends straight steering and zero throttle, which selects Unity's
+brake branch.
 See [localization](localization.md) and [MPC](mpc.md) for state and solver details.
 
 ## Topic policy

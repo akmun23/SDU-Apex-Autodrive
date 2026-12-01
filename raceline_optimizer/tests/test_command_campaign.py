@@ -137,7 +137,7 @@ def test_rear_slip_reserve_reaches_predictor_solver_and_each_certificate(setup):
                      certify=certify, hybrid_time=True, resume=True)
 
 
-def test_legacy_campaign_contract_resumes_at_default_margin(setup):
+def test_campaign_resume_defaults_to_five_centimetres_without_saved_margin(setup):
     result = run_campaign(**setup, solve=lambda **kw: solver_report(kw, passed=True),
                           certify=checked)
     state_path = setup['output']/'campaign.json'

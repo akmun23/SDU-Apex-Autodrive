@@ -38,6 +38,7 @@ void MpcControllerNode::publish_cycle_diagnostics(
         <<result.sqp_restarted
         <<",\"seed_failure\":"
         <<result.sqp_seed_failure
+        <<",\"radius_collapsed\":"<<(result.sqp_radius_collapsed?"true":"false")
         <<",\"sqp_iterations_accepted\":"
         <<result.source_exact_nlp_accepted_iterations
         <<",\"source_exact_nlp_source_trials\":"
@@ -123,7 +124,6 @@ void MpcControllerNode::publish_cycle_diagnostics(
         <<(command_published_this_cycle_?"true":"false")
         <<",\"consecutive_no_publication_cycles\":"<<consecutive_no_publication_cycles_
         <<",\"maximum_no_publication_cycles\":"<<maximum_no_publication_cycles_
-        <<",\"older_command_epoch_rejections\":"<<older_command_epoch_rejections_
         <<",\"same_stage_epoch_revisions\":"<<same_stage_epoch_revisions_
         <<",\"last_issued_command_age_ms\":";
     finite_json(json,last_published_command_stamp_ns_>0?
@@ -239,7 +239,7 @@ void MpcControllerNode::publish_cycle_diagnostics(
     else json<<"null";
     json<<"},\"reason\":\""
         <<(result.status==MPC_CYCLE_CYCLE_ACCEPTED_FEASIBLE?
-          "source_feasible":"source_sqp_unqualified")
+          "source_publishable":"source_sqp_unqualified")
         <<"\"}";
     enqueue_diagnostic_stream(std::move(json));
 }

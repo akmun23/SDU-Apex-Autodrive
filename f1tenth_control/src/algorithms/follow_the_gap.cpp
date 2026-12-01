@@ -32,7 +32,6 @@ FTGOutput FollowTheGap::compute(
     double source_stamp_s
 ) {
     FTGOutput output;
-    output.source_stamp_s = std::isfinite(source_stamp_s) ? source_stamp_s : 0.0;
 
     // Steering-rate limiting is driven by the LiDAR source clock, never by
     // executor scheduling. Calls without a source stamp use a fixed test step.
@@ -62,13 +61,11 @@ FTGOutput FollowTheGap::compute(
     }
 
     scan.disparity_blocked.assign(scan.filtered_ranges.size(), false);
-    scan.bubble_blocked.assign(scan.filtered_ranges.size(), false);
 
     applyWallMargin(scan);
 
-    output.closest_point_idx = lidar_processor_.findClosestPoint(scan);
     if (!std::isfinite(output.closest_point_dist)) {
-        output.closest_point_dist = scan.filtered_ranges[output.closest_point_idx];
+        output.closest_point_dist = scan.filtered_ranges[lidar_processor_.findClosestPoint(scan)];
     }
 
     // Check raw returns before range_min/median preprocessing can hide a close
@@ -78,7 +75,6 @@ FTGOutput FollowTheGap::compute(
         output.command = DriveCommand(0.0, 0.0);
         output.processed_scan = scan;
 
-        output.all_gaps = findGapsForViz(scan);
         return output;
     }
 
@@ -92,8 +88,6 @@ FTGOutput FollowTheGap::compute(
         pending_alternative_count_ = 0;
         output.no_path = true;
         output.command = DriveCommand(0.0, 0.0);
-        output.all_gaps = findGapsForViz(scan);
-        output.selected_gap = findBestGapForViz(output.all_gaps);
         output.processed_scan = scan;
         return output;
     }
@@ -116,7 +110,6 @@ FTGOutput FollowTheGap::compute(
         const double alpha = std::clamp(config_.target_ema_alpha, 0.0, 1.0);
         smoothed_target_ = alpha * target.angle + (1.0 - alpha) * smoothed_target_;
     }
-    output.smoothed_target_angle = smoothed_target_;
 
     // Raw demand is retained separately because speed must react before the
     // physical steering-rate limit catches up.
@@ -142,8 +135,6 @@ FTGOutput FollowTheGap::compute(
         output.no_path = true;
         output.command = DriveCommand(0.0, 0.0);
         last_steering_ = 0.0;
-        output.all_gaps = findGapsForViz(scan);
-        output.selected_gap = findBestGapForViz(output.all_gaps);
         output.processed_scan = scan;
         return output;
     }
@@ -192,8 +183,6 @@ FTGOutput FollowTheGap::compute(
     }
     output.command = DriveCommand(speed, steering);
 
-    output.all_gaps = findGapsForViz(scan);
-    output.selected_gap = findBestGapForViz(output.all_gaps);
     output.processed_scan = scan;
 
     return output;
@@ -688,88 +677,6 @@ TargetResult FollowTheGap::computeTargetAngle(const DrivableGap& gap) const {
     result.valid = true;
     result.angle = std::clamp(target, gap.start_angle, gap.end_angle);
     return result;
-}
-
-
-std::vector<Gap> FollowTheGap::findGapsForViz(const ProcessedScan& scan) {
-    std::vector<Gap> gaps;
-    if (scan.filtered_ranges.empty()) return gaps;
-
-    const auto& lidar_config = lidar_processor_.getConfig();
-    bool in_gap = false;
-    Gap current_gap;
-    size_t current_gap_count = 0;
-
-    for (size_t i = 0; i < scan.filtered_ranges.size(); ++i) {
-        double range = scan.filtered_ranges[i];
-        double angle = scan.angles[i];
-        if (angle < lidar_config.angle_min || angle > lidar_config.angle_max) continue;
-
-        bool is_gap = (range >= config_.gap_threshold && scan.valid[i]);
-
-        if (is_gap && !in_gap) {
-            in_gap = true;
-            current_gap = Gap();
-            current_gap.start_idx = i;
-            current_gap.start_angle = angle;
-            current_gap.min_range = range;
-            current_gap.max_range = range;
-            current_gap.deepest_idx = i;
-            current_gap.deepest_range = range;
-            current_gap.avg_range = range;
-            current_gap_count = 1;
-        } else if (is_gap && in_gap) {
-            current_gap.min_range = std::min(current_gap.min_range, range);
-            if (range > current_gap.deepest_range) {
-                current_gap.deepest_range = range;
-                current_gap.deepest_idx = i;
-            }
-            current_gap.max_range = std::max(current_gap.max_range, range);
-            current_gap.avg_range += range;
-            ++current_gap_count;
-        } else if (!is_gap && in_gap) {
-            in_gap = false;
-            current_gap.end_idx = i - 1;
-            current_gap.end_angle = scan.angles[i - 1];
-            current_gap.angular_width = current_gap.end_angle - current_gap.start_angle;
-            if (current_gap_count > 0) {
-                current_gap.avg_range /= static_cast<double>(current_gap_count);
-            }
-            if (current_gap.angular_width >= config_.min_gap_width) {
-                gaps.push_back(current_gap);
-            }
-        }
-    }
-
-    if (in_gap) {
-        current_gap.end_idx = scan.filtered_ranges.size() - 1;
-        current_gap.end_angle = scan.angles.back();
-        current_gap.angular_width = current_gap.end_angle - current_gap.start_angle;
-        if (current_gap_count > 0) {
-            current_gap.avg_range /= static_cast<double>(current_gap_count);
-        }
-        if (current_gap.angular_width >= config_.min_gap_width) {
-            gaps.push_back(current_gap);
-        }
-    }
-
-    return gaps;
-}
-
-Gap FollowTheGap::findBestGapForViz(const std::vector<Gap>& gaps) {
-    if (gaps.empty()) return Gap();
-
-    double best = -std::numeric_limits<double>::infinity();
-    const Gap* best_gap = &gaps[0];
-    for (const auto& g : gaps) {
-        double score = g.angular_width * g.deepest_range
-                     * std::exp(-0.5 * std::abs(g.centerAngle()));
-        if (score > best) {
-            best = score;
-            best_gap = &g;
-        }
-    }
-    return *best_gap;
 }
 
 

@@ -81,21 +81,11 @@ struct MpcSyncConfig {
      * while odometry is accurate over a fraction of a second, so a gain well
      * below 1 removes jitter the controller would otherwise react to. A gain
      * of 1 uses every pose as measured. */
-    double map_pose_gain{0.2};
+    double map_pose_gain{1.0};
     /* A pose farther than this from the propagated one is a relocalization
      * jump, not noise, and replaces the filtered pose. */
     double map_pose_reset_distance_m{0.3};
 };
-
-/* A plant-state topic may be delivered one packet behind its matching odom
- * callback because ROS topics are scheduled independently. Accept only a
- * causal snapshot at or before both the current odom epoch and fused state,
- * bounded by the caller's existing extrapolation-age limit. */
-bool is_causal_plant_state_usable(bool received,
-                                  int64_t plant_stamp_ns,
-                                  int64_t odom_stamp_ns,
-                                  int64_t synchronized_stamp_ns,
-                                  double maximum_age_s);
 
 class MpcStateSynchronizer {
 public:
@@ -105,9 +95,7 @@ public:
     MpcSyncStatus set_map_pose(const MpcMapPoseAnchor &anchor);
     MpcSyncStatus synchronize(int64_t command_time_ns,
                               MpcSynchronizedState *state) const;
-    /* Apply the current map/odom rigid transform to an explicitly bracketed
-     * historical odometry epoch. Used to place delayed mechanical snapshots
-     * in tracking coordinates at their timestamp, before propagation. */
+    // Apply the map/odom transform at an explicitly bracketed odometry epoch.
     MpcSyncStatus state_at_odometry_epoch(int64_t stamp_ns,
                                          MpcSynchronizedState *state) const;
     void reset();

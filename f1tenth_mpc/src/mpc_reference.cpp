@@ -1,4 +1,5 @@
 #include "mpc_reference.h"
+#include "mpc_cycle_internal.hpp"
 
 #include <math.h>
 #include <stdint.h>
@@ -82,6 +83,24 @@ static int valid_path(
         lap_length > points[point_count - 1].s - points[0].s;
 }
 
+static size_t segment_at_progress(
+    const MpcTrajectorySample_t *points, size_t count, double lap, double progress,
+    double *wrapped)
+{
+    const double first = points[0].s;
+    double s = fmod(progress - first, lap);
+    if (s < 0.) s += lap;
+    *wrapped = s + first;
+    if (*wrapped >= points[count - 1].s) return count - 1;
+    size_t lo = 0, hi = count - 1;
+    while (hi - lo > 1) {
+        const size_t mid = lo + (hi - lo) / 2;
+        if (points[mid].s <= *wrapped) lo = mid;
+        else hi = mid;
+    }
+    return lo;
+}
+
 static int sample_with_frame(
     const MpcTrajectorySample_t *points,
     size_t point_count,
@@ -93,34 +112,11 @@ static int sample_with_frame(
     if (!valid_path(points, point_count, lap_length) || !sample || !isfinite(s))
         return 0;
 
-    const double first_s = points[0].s;
-    double wrapped = fmod(s - first_s, lap_length);
-    if (wrapped < 0.0) wrapped += lap_length;
-    wrapped += first_s;
-
-    size_t lower = 0;
-    size_t upper = 0;
-    double s0 = 0.0;
-    double s1 = 0.0;
-    if (wrapped >= points[point_count - 1].s) {
-        lower = point_count - 1;
-        upper = 0;
-        s0 = points[lower].s;
-        s1 = points[upper].s + lap_length;
-    } else {
-        size_t lo = 0;
-        size_t hi = point_count - 1;
-        while (hi - lo > 1) {
-            const size_t mid = lo + (hi - lo) / 2;
-            if (points[mid].s <= wrapped) lo = mid;
-            else hi = mid;
-        }
-        lower = lo;
-        upper = hi;
-        s0 = points[lower].s;
-        s1 = points[upper].s;
-    }
-
+    double wrapped;
+    const size_t lower = segment_at_progress(points, point_count, lap_length, s, &wrapped);
+    const size_t upper = lower + 1 == point_count ? 0 : lower + 1;
+    const double s0 = points[lower].s;
+    const double s1 = upper == 0 ? points[0].s + lap_length : points[upper].s;
     const double query_s = wrapped < s0 ? wrapped + lap_length : wrapped;
     const double span = s1 - s0;
     if (!(span > 0.0)) return 0;
@@ -169,7 +165,6 @@ static int sample_with_frame(
         sample->source_throttle = a->source_throttle;
     }
     if (frame) {
-        frame->sample = *sample;
         frame->dx_ds = (b->x - a->x) / span;
         frame->dy_ds = (b->y - a->y) / span;
         frame->dheading_ds = (b_heading - a->heading) / span;
@@ -236,20 +231,8 @@ int mpc_trajectory_sample_progress_differential(
         return 0;
     // Exactly the same periodic wrap and interval ownership as
     // sample_with_frame (the actual source MPC reference evaluator).
-    const double first=points[0].s;
-    double wrapped=fmod(progress-first,length);
-    if(wrapped<0.)wrapped+=length;
-    wrapped+=first;
-    size_t forward=count-1;
-    if(wrapped<points[count-1].s) {
-        size_t lo=0,hi=count-1;
-        while(hi-lo>1) {
-            const size_t mid=lo+(hi-lo)/2;
-            if(points[mid].s<=wrapped)lo=mid;
-            else hi=mid;
-        }
-        forward=lo;
-    }
+    double wrapped;
+    const size_t forward=segment_at_progress(points,count,length,progress,&wrapped);
     const bool knot=wrapped==points[forward].s;
     const size_t backward=knot?(forward==0?count-1:forward-1):forward;
     MpcTrajectoryProgressDifferential_t result{};
@@ -263,6 +246,32 @@ int mpc_trajectory_sample_progress_differential(
     return 1;
 }
 
+bool mpc_trajectory_corridor_slopes(
+    const MpcTrajectorySample_t *points, size_t count, double lap, double progress,
+    double (*slopes)[2])
+{
+    if (!valid_path(points, count, lap) || !isfinite(progress)) return false;
+    double wrapped;
+    const size_t forward = segment_at_progress(points, count, lap, progress, &wrapped);
+    const auto sample = [&](size_t index, int direction) {
+        const auto &a = points[index];
+        const bool last = index + 1 == count;
+        const auto &b = points[last ? 0 : index + 1];
+        const double span = (last ? b.s + lap : b.s) - a.s;
+        if (!(span > 0.) || !isfinite(span)) return false;
+        const double inv = 1. / span;
+        slopes[direction][0] = (b.left_bound - a.left_bound) * inv;
+        slopes[direction][1] = (b.right_bound - a.right_bound) * inv;
+        return isfinite(slopes[direction][0]) && isfinite(slopes[direction][1]);
+    };
+    if (!sample(forward, 0)) return false;
+    if (wrapped == points[forward].s)
+        return sample(forward == 0 ? count - 1 : forward - 1, 1);
+    slopes[1][0] = slopes[0][0];
+    slopes[1][1] = slopes[0][1];
+    return true;
+}
+
 /* Invert P=C(s)+e_y*N(s) for the same interpolated heading that the MPC
  * uses to reconstruct its world pose. A chord-only projection and a
  * constant-curvature propagation do not define that same coordinate map. */
@@ -272,8 +281,8 @@ static int project_reference_frame(
     MpcPathFrame_t *frame, double *progress, double *ey, double *epsi)
 {
     double station = seed;
+    auto &sample = frame->sample;
     for (int i = 0; i < 8; ++i) {
-        MpcTrajectorySample_t sample;
         if (!sample_with_frame(points, count, length, station, &sample, frame))
             return 0;
         const double c = cos(sample.heading), s = sin(sample.heading);
@@ -311,8 +320,8 @@ static int advance_tracking_core(
     if (!next_progress || !next_ey || !next_epsi ||
         !isfinite(ey) || !isfinite(epsi) || !isfinite(dx) ||
         !isfinite(dy) || !isfinite(dyaw)) return 0;
-    MpcTrajectorySample_t start;
     MpcPathFrame_t start_frame;
+    auto &start = start_frame.sample;
     if (!sample_with_frame(points, count, length, progress,
             &start, &start_frame)) return 0;
     const double c0 = cos(start.heading), s0 = sin(start.heading);

@@ -60,7 +60,6 @@ struct FTGConfig {
     // LiDAR safety and visualization
     double disparity_threshold{0.5};
     double wall_margin{0.03};
-    double gap_threshold{0.5};
     double min_gap_width{0.10};
 
     LidarProcessorConfig lidar_config;
@@ -90,20 +89,15 @@ struct TargetResult {
 
 struct FTGOutput {
     DriveCommand command;
-    Gap selected_gap;
-    size_t closest_point_idx{0};
     double closest_point_dist{0.0};
     bool emergency_stop{false};
     bool no_path{false};
-    std::vector<Gap> all_gaps;
     std::vector<DrivableGap> drivable_gaps;
     DrivableGap selected_drivable_gap;
     bool has_selected_drivable_gap{false};
 
     // Source-timed steering/speed diagnostics.
-    double source_stamp_s{0.0};
     double raw_target_angle{0.0};
-    double smoothed_target_angle{0.0};
     double raw_steering{0.0};
     double rate_limited_steering{0.0};
     double forward_clearance{0.0};
@@ -188,8 +182,6 @@ private:
         double desired_steering
     ) const;
 
-    std::vector<Gap> findGapsForViz(const ProcessedScan& scan);
-    Gap findBestGapForViz(const std::vector<Gap>& gaps);
 
     double calculateSpeed(double forward_clearance, double steering_angle);
     double rateLimitSteering(double target, double last, double dt);

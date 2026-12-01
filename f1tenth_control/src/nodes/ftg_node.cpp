@@ -32,7 +32,6 @@ FTGNode::FTGNode(const rclcpp::NodeOptions & options) : Node("ftg_node", options
   FTG_PARAMETER(emergency_brake_distance);
   FTG_PARAMETER(disparity_threshold);
   FTG_PARAMETER(wall_margin);
-  FTG_PARAMETER(gap_threshold);
   FTG_PARAMETER(min_gap_width);
 #undef FTG_PARAMETER
 #define LIDAR_PARAMETER(name) config_.lidar_config.name = fixedParameter("lidar." #name, config_.lidar_config.name)

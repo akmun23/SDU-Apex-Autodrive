@@ -25,10 +25,10 @@ def generate_launch_description():
 
     map_relative_path = os.environ.get(
         "SDU_APEX_MAP_REL",
-        "maps/autodrive_iros_2026_compete.yaml")
+        "maps/competition.yaml")
     trajectory_relative_path = os.environ.get(
         "SDU_APEX_TRAJECTORY_REL",
-        "trajectories/autodrive_iros_2026_compete/ipopt_best_6p925_source_witness.csv")
+        "trajectories/competition/raceline.csv")
     if (os.path.isabs(map_relative_path) or ".." in map_relative_path.split(os.sep) or
             os.path.isabs(trajectory_relative_path) or
             ".." in trajectory_relative_path.split(os.sep)):
@@ -153,7 +153,6 @@ def generate_launch_description():
                 "max_speed_mps": 16.0,
                 "odom_topic": "/odom",
                 "pose_topic": "/current_map_pose",
-                "publish_diagnostics": False,
             },
         ],
         remappings=[

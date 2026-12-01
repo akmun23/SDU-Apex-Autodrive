@@ -20,7 +20,7 @@
  * vehicle geometry puts COM 0.15532 m forward of that axle. */
 static const double kComForwardFromRearAxleM = 0.15532;
 
-static VehicleParameters_t active_parameters = {
+static constexpr VehicleParameters_t kVehicleParameters = {
     .steering_wheelbase_m = SOURCE_STEERING_WHEELBASE_M,
     .max_steering_angle = SOURCE_MAX_STEERING_RAD,
     .maximum_command_speed_mps = MPC_MAX_COMMAND_SPEED_MPS,
@@ -44,44 +44,18 @@ static double clamp_source_steering_target(float target_rad)
     return target;
 }
 
-static int finite_positive(float value)
-{
-    return isfinite(value) && value > 0.0f;
-}
-
 float vehicle_model_steering_for_curvature(float curvature_radpm)
 {
     if (!isfinite(curvature_radpm)) return NAN;
     const float steering = atanf(
-        active_parameters.steering_wheelbase_m * curvature_radpm);
+        kVehicleParameters.steering_wheelbase_m * curvature_radpm);
     return clampf_local(steering, -SOURCE_MAX_STEERING_RAD,
         SOURCE_MAX_STEERING_RAD);
 }
 
-VehicleParameters_t vehicle_model_default_parameters(void)
-{
-    return VehicleParameters_t{
-        .steering_wheelbase_m = SOURCE_STEERING_WHEELBASE_M,
-        .max_steering_angle = SOURCE_MAX_STEERING_RAD,
-        .maximum_command_speed_mps = MPC_MAX_COMMAND_SPEED_MPS,
-    };
-}
-
 VehicleParameters_t vehicle_model_get_parameters(void)
 {
-    return active_parameters;
-}
-
-int vehicle_model_set_parameters(const VehicleParameters_t *parameters)
-{
-    if (parameters == NULL ||
-        !finite_positive(parameters->steering_wheelbase_m) ||
-        !finite_positive(parameters->max_steering_angle) ||
-        !finite_positive(parameters->maximum_command_speed_mps)) {
-        return 0;
-    }
-    active_parameters = *parameters;
-    return 1;
+    return kVehicleParameters;
 }
 
 static void seed_source_physics(
@@ -192,39 +166,6 @@ static void write_source_plant_state(
            4 * sizeof(source_state[0]));
 }
 
-int vehicle_model_pack_source_state(
-    const MpcModelState_t *state,
-    double source[UNITY_SOURCE_PLANT_STATE_SIZE])
-{
-    if(!state||!source||!state->source_plant_initialized)
-        return 0;
-    write_source_plant_state(state,source);
-    for(int i=0;i<UNITY_SOURCE_PLANT_STATE_SIZE;++i)
-        if(!std::isfinite(source[i]))return 0;
-    return 1;
-}
-
-int vehicle_model_inject_source_state(
-    MpcModelState_t *state,
-    const double source[UNITY_SOURCE_PLANT_STATE_SIZE])
-{
-    if(!state||!source||!state->source_plant_initialized)
-        return 0;
-    for(int i=0;i<UNITY_SOURCE_PLANT_STATE_SIZE;++i)
-        if(!std::isfinite(source[i]))return 0;
-    state->u=static_cast<float>(source[UNITY_SOURCE_U]);
-    state->r=static_cast<float>(source[UNITY_SOURCE_YAW_RATE]);
-    state->v=static_cast<float>(
-        source[UNITY_SOURCE_V]-
-        kComForwardFromRearAxleM*source[UNITY_SOURCE_YAW_RATE]);
-    state->actual_steering_angle=static_cast<float>(
-        source[UNITY_SOURCE_PHYSICAL_STEERING]);
-    source_state_to_internal(state,source);
-    return std::isfinite(state->u) && std::isfinite(state->v) &&
-           std::isfinite(state->r) &&
-           std::isfinite(state->actual_steering_angle);
-}
-
 int vehicle_model_source_interval_hessian(
     const MpcModelState_t *state,const MpcModelControl_t *control,float dt,
     unsigned int force_substep_cap,UnitySourcePlantHessianC *hessian)
@@ -240,16 +181,16 @@ int vehicle_model_source_interval_hessian(
     write_source_plant_state(state,input.state);
     input.steering_target_rad=clamp_source_steering_target(
         clampf_local(control->steering_target_rad,
-            -active_parameters.max_steering_angle,
-            active_parameters.max_steering_angle));
+            -kVehicleParameters.max_steering_angle,
+            kVehicleParameters.max_steering_angle));
     input.throttle_normalized=clampf_local(
         control->throttle_command,MPC_THROTTLE_MIN,MPC_THROTTLE_MAX);
     input.suspension_history_initialized=
         state->source_suspension_history_initialized;
     if(!unity_source_plant_step_hessian_c(&input,dt,force_substep_cap,hessian))return 0;
     const bool steer_interior=
-        control->steering_target_rad>= -active_parameters.max_steering_angle &&
-        control->steering_target_rad<= active_parameters.max_steering_angle;
+        control->steering_target_rad>= -kVehicleParameters.max_steering_angle &&
+        control->steering_target_rad<= kVehicleParameters.max_steering_angle;
     const bool throttle_interior=
         control->throttle_command>MPC_THROTTLE_MIN &&
         control->throttle_command<=MPC_THROTTLE_MAX;
@@ -292,8 +233,8 @@ int vehicle_model_full_source_interval_sensitivities(
     write_source_plant_state(state,input.state);
     input.steering_target_rad=clamp_source_steering_target(
         clampf_local(control->steering_target_rad,
-            -active_parameters.max_steering_angle,
-            active_parameters.max_steering_angle));
+            -kVehicleParameters.max_steering_angle,
+            kVehicleParameters.max_steering_angle));
     input.throttle_normalized=clampf_local(
         control->throttle_command,MPC_THROTTLE_MIN,MPC_THROTTLE_MAX);
     input.suspension_history_initialized=
@@ -308,8 +249,8 @@ int vehicle_model_full_source_interval_sensitivities(
     // sensitivity. At zero throttle the source switches to full braking and
     // has no classical derivative; keep that distinct.
     const bool steer_interior=
-        control->steering_target_rad>= -active_parameters.max_steering_angle &&
-        control->steering_target_rad<= active_parameters.max_steering_angle;
+        control->steering_target_rad>= -kVehicleParameters.max_steering_angle &&
+        control->steering_target_rad<= kVehicleParameters.max_steering_angle;
     const bool throttle_interior=
         control->throttle_command>MPC_THROTTLE_MIN &&
         control->throttle_command<=MPC_THROTTLE_MAX;

@@ -636,41 +636,6 @@ def _cpp_numeric_array(source: str, name: str, count: int):
     return tuple(values)
 
 
-def bind_current_wheel_moment_arms(repo: Path, *modules):
-    """Bind the source wheel contact and moment arms to the CasADi model.
-
-    Each wheel uses its own FL/FR/RL/RR geometry from the production plant.
-    """
-    source=(Path(repo)/'f1tenth_mpc/src/unity_source_plant.cpp').read_text()
-    wx=_cpp_array(source,'kWheelX',4)
-    wy=_cpp_array(source,'kWheelY',4)
-    transform_z=_cpp_array(source,'kWheelColliderTransformZCom',4)
-    wheel_radius=_cpp_number(source,'kWheelRadiusM')
-    wz=tuple(value-wheel_radius for value in transform_z)
-    for module in modules:
-        module.WHEEL_X_M=wx
-        module.WHEEL_Y_M=wy
-        module.WHEEL_FORCE_APPLICATION_Z_M=wz
-    return {'x_m':wx,'y_m':wy,'force_application_z_m':wz}
-
-def convert_unity_suspension_mounts_to_model_frame(unity_mounts):
-    """Unity x-right/y-up/z-forward -> model left/up/forward mount signs.
-
-    The suspension travel equation takes roll in the model forward /
-    left / up coordinate frame, but reads the first entry of each mount as
-    the roll-moment lateral arm. Consequently Unity's x-right mount arm must
-    be sign-reflected BEFORE using it with that model-frame roll angle.
-    The front/rear arms, mount heights, wheel order, and actual tire slip
-    coordinate conventions are not changed. No fitted forces are introduced.
-    """
-    mounts=tuple(tuple(float(z) for z in p) for p in unity_mounts)
-    if len(mounts)!=4 or any(len(p)!=3 for p in mounts):
-        raise ValueError('Expected four Unity suspension mounts in FL FR RL RR order')
-    if not (mounts[0][0]<0<mounts[1][0] and mounts[2][0]<0<mounts[3][0]):
-        raise ValueError('Unity suspension mounts are not x-right, FL FR RL RR')
-    return tuple((-x,y,z) for x,y,z in mounts)
-
-
 def current_model(repo: Path, unity_wheel_module):
     repo=Path(repo).resolve()
     source_path=repo/'f1tenth_mpc/src/unity_source_plant.cpp'

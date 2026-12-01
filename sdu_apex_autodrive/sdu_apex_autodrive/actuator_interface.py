@@ -49,15 +49,15 @@ class ActuatorInterface(Node):
             Float32, self.get_parameter("steering_topic").value, 10)
         self.throttle_pub = self.create_publisher(
             Float32, self.get_parameter("throttle_topic").value, 10)
-        # Unity's request sender consumes one validated pair atomically. The
-        # Float32 outputs remain available to hardware adapters and recorders.
+        # The request sender consumes an atomic plan. Float32 outputs carry
+        # its first pair for hardware adapters and recorders.
         self.bridge_command_pub = self.create_publisher(
-            DriveCommand, "/actuators/drive_command", 1)
+            DriveCommand, "/actuators/drive_command", 2)
         self.command_sub = self.create_subscription(
             DriveCommand,
             self.get_parameter("drive_command_topic").value,
             self._on_command,
-            1,
+            2,
         )
         self.timing_pub = self.create_publisher(
             String, timing_topic, 10) if timing_topic else None
@@ -67,9 +67,11 @@ class ActuatorInterface(Node):
         self.command_sequence += 1
         steering = float(message.steering_angle_rad)
         throttle = float(message.throttle_normalized)
-        if (not math.isfinite(steering) or not math.isfinite(throttle) or
-                not -self.max_steering <= steering <= self.max_steering or
-                throttle < self.minimum_throttle - 1.0e-6 or throttle > 1.0):
+        if (len(message.steering_tail_rad) != len(message.throttle_tail_normalized)
+                or any(not -self.max_steering <= v <= self.max_steering
+                       for v in (steering, *message.steering_tail_rad))
+                or any(not self.minimum_throttle - 1e-6 <= v <= 1.0
+                       for v in (throttle, *message.throttle_tail_normalized))):
             self.get_logger().error(
                 f"Rejected invalid MPC actuator command: steering={steering:.9g} rad "
                 f"(limit={self.max_steering:.9g}), "

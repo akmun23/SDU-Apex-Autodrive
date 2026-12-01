@@ -397,5 +397,127 @@ TEST(OdometryObserver, RemovesPreSolveEncoderSampleFromBrakeOnsetSpin)
   EXPECT_DOUBLE_EQ(estimate.wheel_omega_radps[3], 0.0);
 }
 
+TEST(OdometryObserver, FreshEncoderAfterHoldUsesFullInterval)
+{
+  OdometryObserver observer;
+  auto observation = plant_observation(0.0);
+  observation.physx_wheel_omega_radps.fill(10.0);
+  observer.update(observation);
+  observation.stamp_s = 0.025;
+  observation.physx_wheel_encoder_angle_prediction_rad.fill(0.25);
+  observer.update(observation, MotionFreshness::Held);
+  observation.stamp_s = 0.05;
+  observation.left_angle_rad = 0.5;
+  observation.right_angle_rad = 0.5;
+  observation.physx_wheel_encoder_angle_prediction_rad.fill(0.5);
+  const auto fresh = observer.update(observation, MotionFreshness::Fresh);
+  EXPECT_EQ(fresh.encoder_wheel_omega_average_radps, (std::array<double, 2>{10.0, 10.0}));
+  EXPECT_EQ(fresh.encoder_model_rotation_residual_rad, (std::array<double, 2>{0.0, 0.0}));
+  EXPECT_EQ(fresh.wheel_omega_correction_radps, (std::array<double, 2>{0.0, 0.0}));
+  EXPECT_DOUBLE_EQ(fresh.wheel_omega_radps[2], 10.0);
+}
+
+TEST(OdometryObserver, HoldPreservesMeasurementAndModelBaselines)
+{
+  OdometryObserver observer;
+  auto observation = plant_observation(0.0);
+  observation.left_angle_rad = 1.0;
+  observation.right_angle_rad = 2.0;
+  observation.physx_wheel_encoder_angle_prediction_rad.fill(3.0);
+  observer.update(observation);
+  for (int i = 1; i <= 2; ++i) {
+    observation.stamp_s = i * 0.025;
+    observation.physx_wheel_encoder_angle_prediction_rad.fill(3.0 + i * 0.25);
+    const auto held = observer.update(observation, MotionFreshness::Held);
+    EXPECT_DOUBLE_EQ(held.left_angle_rad, 1.0);
+    EXPECT_DOUBLE_EQ(held.right_angle_rad, 2.0);
+  }
+  observation.stamp_s = 0.075;
+  observation.left_angle_rad = 1.8;
+  observation.right_angle_rad = 2.8;
+  observation.physx_wheel_encoder_angle_prediction_rad.fill(3.75);
+  const auto fresh = observer.update(observation);
+  const double quantum = 2.0 * 3.14159265358979323846 / 1920.0;
+  EXPECT_NEAR(fresh.encoder_wheel_omega_average_radps[0], 0.8 / 0.075, 1.0e-12);
+  EXPECT_NEAR(fresh.encoder_model_rotation_residual_rad[0], 0.05, 1.0e-12);
+  EXPECT_NEAR(fresh.wheel_omega_correction_radps[0], 2.0 * (0.05 - quantum) / 0.075, 1.0e-12);
+}
+
+TEST(OdometryObserver, FreshAfterHoldIntegratesPoseOnlyOnce)
+{
+  OdometryObserver observer;
+  auto observation = plant_observation(0.0);
+  observer.update(observation);
+  observation.stamp_s = 0.025;
+  const auto held = observer.update(observation, MotionFreshness::Held);
+  EXPECT_NEAR(held.x_m, 0.05, 1.0e-12);
+  observation.stamp_s = 0.05;
+  const auto fresh = observer.update(observation);
+  EXPECT_NEAR(fresh.x_m, 0.10, 1.0e-12);
+  EXPECT_DOUBLE_EQ(fresh.dt_s, 0.025);
+}
+
+TEST(OdometryObserver, FreshAfterHoldKeepsOneMillisecondInnovation)
+{
+  OdometryObserver observer;
+  auto observation = plant_observation(0.0);
+  observer.update(observation);
+  observation.stamp_s = 0.025;
+  observation.ax_mps2 = 100.0;
+  const auto held = observer.update(observation, MotionFreshness::Held);
+  EXPECT_DOUBLE_EQ(held.body_u_mps, 2.0);
+  EXPECT_DOUBLE_EQ(held.ax_mps2, 0.0);
+  observation.stamp_s = 0.05;
+  observation.ax_mps2 = 1.0;
+  const auto fresh = observer.update(observation);
+  EXPECT_DOUBLE_EQ(fresh.body_u_mps, 2.001);
+}
+
+TEST(OdometryObserver, LongMeasurementGapRebasesWithoutClipping)
+{
+  OdometryObserver observer;
+  auto observation = plant_observation(0.0);
+  observation.physx_wheel_omega_radps.fill(10.0);
+  observer.update(observation);
+  for (int i = 1; i <= 4; ++i) {
+    observation.stamp_s = i * 0.025;
+    observation.physx_wheel_encoder_angle_prediction_rad.fill(i * 0.25);
+    observer.update(observation, MotionFreshness::Held);
+  }
+  observation.stamp_s = 0.125;
+  observation.left_angle_rad = 1.5;
+  observation.right_angle_rad = 1.5;
+  observation.physx_wheel_encoder_angle_prediction_rad.fill(1.25);
+  const auto rebased = observer.update(observation);
+  EXPECT_EQ(rebased.encoder_wheel_omega_average_radps, (std::array<double, 2>{10.0, 10.0}));
+  EXPECT_EQ(rebased.wheel_omega_correction_radps, (std::array<double, 2>{0.0, 0.0}));
+  EXPECT_NEAR(rebased.x_m, 0.25, 1.0e-12);
+  observation.stamp_s = 0.15;
+  observation.left_angle_rad += 0.25;
+  observation.right_angle_rad += 0.25;
+  observation.physx_wheel_encoder_angle_prediction_rad.fill(1.5);
+  const auto fresh = observer.update(observation);
+  EXPECT_NEAR(fresh.encoder_wheel_omega_average_radps[0], 10.0, 1.0e-12);
+  EXPECT_EQ(fresh.wheel_omega_correction_radps, (std::array<double, 2>{0.0, 0.0}));
+}
+
+TEST(OdometryObserver, FreshYawCrossesPiAfterHold)
+{
+  constexpr double pi = 3.14159265358979323846;
+  OdometryObserver observer;
+  auto observation = plant_observation(0.0);
+  observation.yaw_rad = pi - 0.02;
+  observer.update(observation);
+  observation.stamp_s = 0.025;
+  observation.physx_yaw_rad = pi - 0.01;
+  observer.update(observation, MotionFreshness::Held);
+  observation.stamp_s = 0.05;
+  observation.yaw_rad = -pi + 0.01;
+  const auto fresh = observer.update(observation);
+  EXPECT_NEAR(fresh.yaw_rad, -pi + 0.01, 1.0e-12);
+  EXPECT_LT(fresh.x_m, -0.099);
+  EXPECT_LT(std::abs(fresh.y_m), 0.002);
+}
+
 }  // namespace
 }  // namespace f1tenth_localization

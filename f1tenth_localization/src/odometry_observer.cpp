@@ -126,6 +126,7 @@ void OdometryObserver::reset() noexcept
 {
   initialized_ = false;
   previous_stamp_s_ = 0.0;
+  previous_measurement_stamp_s_ = 0.0;
   previous_yaw_rad_ = 0.0;
   previous_encoder_left_angle_rad_ = 0.0;
   previous_encoder_right_angle_rad_ = 0.0;
@@ -147,9 +148,87 @@ OdometryEstimate OdometryObserver::current_estimate() const noexcept
   return last_;
 }
 
-OdometryEstimate OdometryObserver::update(
-  const OdometryObservation & observation)
+OdometryEstimate OdometryObserver::predict(const OdometryObservation & observation)
 {
+  if (!initialized_) return current_estimate();
+  // Prediction uses only plant fields; invalid sensor values never enter the estimate.
+  auto predicted = observation;
+  predicted.left_angle_rad = previous_encoder_left_angle_rad_;
+  predicted.right_angle_rad = previous_encoder_right_angle_rad_;
+  predicted.ax_mps2 = observation.physx_longitudinal_acceleration_mps2;
+  predicted.ay_mps2 = observation.physx_lateral_acceleration_mps2;
+  predicted.yaw_rad = observation.physx_yaw_rad;
+  predicted.yaw_rate_radps = observation.physx_yaw_rate_radps;
+  predicted.roll_rad = observation.physx_state[9];
+  predicted.roll_rate_radps = observation.physx_state[10];
+  predicted.pitch_rad = observation.physx_state[11];
+  predicted.pitch_rate_radps = observation.physx_state[12];
+  if (!all_finite(predicted)) return current_estimate();
+  const double dt_s = predicted.stamp_s - previous_stamp_s_;
+  if (!(dt_s > 0.0) || !std::isfinite(dt_s)) return current_estimate();
+  const double sr = std::sin(predicted.roll_rad);
+  const double cr = std::cos(predicted.roll_rad);
+  const double sp = std::sin(predicted.pitch_rad);
+  const double cp = std::cos(predicted.pitch_rad);
+  if (std::abs(cp * cr) < 1.0e-8) return current_estimate();
+  const double u = predicted.physx_forward_velocity_mps;
+  const double v_com = predicted.physx_lateral_velocity_com_mps;
+  const double v_rear = v_com - predicted.yaw_rate_radps * config_.imu_reference_forward_m;
+  const double w_com = (predicted.physx_state[UNITY_SOURCE_BODY_HEIGHT_RATE] +
+    sp * u - cp * sr * v_com) / (cp * cr);
+  const double w_rear = w_com + predicted.pitch_rate_radps * config_.imu_reference_forward_m;
+  const double horizontal_u = cp * u + sp * (sr * v_rear + cr * w_rear);
+  const double horizontal_v = cr * v_rear - sr * w_rear;
+  const double yaw = wrap_angle(predicted.yaw_rad);
+  integrate_pose(dt_s, previous_yaw_rad_, yaw,
+    horizontal_u_mps_, horizontal_u, horizontal_v_mps_, horizontal_v, x_m_, y_m_);
+  body_u_mps_ = u;
+  body_v_com_mps_ = v_com;
+  body_v_mps_ = v_rear;
+  horizontal_u_mps_ = horizontal_u;
+  horizontal_v_mps_ = horizontal_v;
+  previous_stamp_s_ = predicted.stamp_s;
+  previous_yaw_rad_ = yaw;
+
+  OdometryEstimate output;
+  output.stamp_s = predicted.stamp_s;
+  output.dt_s = dt_s;
+  output.speed_pred_mps = u;
+  output.speed_mps = std::hypot(u, v_rear);
+  output.body_u_mps = u;
+  output.body_v_com_mps = v_com;
+  output.body_v_mps = v_rear;
+  output.x_m = x_m_;
+  output.y_m = y_m_;
+  output.physx_model_x_m = predicted.physx_rear_axle_x_m - physx_pose_origin_x_m_;
+  output.physx_model_y_m = predicted.physx_rear_axle_y_m - physx_pose_origin_y_m_;
+  output.yaw_rad = yaw;
+  output.left_angle_rad = previous_encoder_left_angle_rad_;
+  output.right_angle_rad = previous_encoder_right_angle_rad_;
+  output.imu_yaw_rad = last_.imu_yaw_rad;
+  output.ax_mps2 = predicted.ax_mps2;
+  output.ay_mps2 = predicted.ay_mps2;
+  output.yaw_rate_radps = predicted.yaw_rate_radps;
+  output.wheel_omega_radps = predicted.physx_wheel_omega_radps;
+  output.longitudinal_slip = predicted.physx_longitudinal_slip;
+  output.lateral_slip = predicted.physx_lateral_slip;
+  output.normal_load_n = predicted.physx_normal_load_n;
+  output.unity_state = predicted.physx_state;
+  output.roll_rad = predicted.roll_rad;
+  output.roll_rate_radps = predicted.roll_rate_radps;
+  output.pitch_rad = predicted.pitch_rad;
+  output.pitch_rate_radps = predicted.pitch_rate_radps;
+  output.longitudinal_acceleration_mps2 = predicted.ax_mps2;
+  output.lateral_acceleration_mps2 = predicted.ay_mps2;
+  output.valid = true;
+  last_ = output;
+  return output;
+}
+
+OdometryEstimate OdometryObserver::update(
+  const OdometryObservation & observation, MotionFreshness freshness)
+{
+  if (freshness != MotionFreshness::Fresh) return predict(observation);
   if (!all_finite(observation)) {
     return current_estimate();
   }
@@ -179,6 +258,7 @@ OdometryEstimate OdometryObserver::update(
   if (!initialized_) {
     initialized_ = true;
     previous_stamp_s_ = observation.stamp_s;
+    previous_measurement_stamp_s_ = observation.stamp_s;
     previous_yaw_rad_ = observation.yaw_rad;
     body_u_mps_ = observation.physx_forward_velocity_mps;
     body_v_com_mps_ = observation.physx_lateral_velocity_com_mps;
@@ -239,11 +319,14 @@ OdometryEstimate OdometryObserver::update(
     return last_;
   }
 
-  const double measured_dt_s = observation.stamp_s - previous_stamp_s_;
+  const double measured_dt_s = observation.stamp_s - previous_measurement_stamp_s_;
   if (!(measured_dt_s > 0.0) || !std::isfinite(measured_dt_s)) {
     return current_estimate();
   }
-  const double dt_s = std::min(measured_dt_s, config_.maximum_packet_dt_s);
+  const double dt_s = measured_dt_s;
+  const double estimate_dt_s = observation.stamp_s - previous_stamp_s_;
+  if (!(estimate_dt_s > 0.0) || !std::isfinite(estimate_dt_s)) return current_estimate();
+  const double pose_dt_s = estimate_dt_s;
 
   const double left_delta = observation.left_angle_rad -
     previous_encoder_left_angle_rad_;
@@ -251,7 +334,9 @@ OdometryEstimate OdometryObserver::update(
     previous_encoder_right_angle_rad_;
   const bool encoder_epoch = std::abs(left_delta) > 50.0 ||
     std::abs(right_delta) > 50.0;
-  const bool wheel_measurement_valid = !encoder_epoch && dt_s > 0.0;
+  const bool long_measurement_gap = dt_s > config_.maximum_packet_dt_s;
+  const bool wheel_measurement_valid = !encoder_epoch && dt_s > 0.0 &&
+    !long_measurement_gap;
   const double left_omega_average = wheel_measurement_valid ? left_delta / dt_s :
     observation.physx_wheel_omega_radps[kWheelOmegaRearLeft];
   const double right_omega_average = wheel_measurement_valid ? right_delta / dt_s :
@@ -260,6 +345,7 @@ OdometryEstimate OdometryObserver::update(
     2.0 * kPi / config_.encoder_ticks_per_revolution;
   const auto integrated_wheel_innovation = [&](std::size_t wheel,
       double measured_delta) {
+      if (long_measurement_gap) return std::pair<double, double>{0.0, 0.0};
       const double model_delta =
         observation.physx_wheel_encoder_angle_prediction_rad[wheel] -
         previous_physx_wheel_encoder_angle_prediction_rad_[wheel];
@@ -296,10 +382,9 @@ OdometryEstimate OdometryObserver::update(
   const double predicted_ay = observation.physx_lateral_acceleration_mps2;
 
   // UnityPlantState and the Unity IMU source define these accelerations as
-  // the latest 1 ms FixedUpdate sample. The native plant has already advanced
-  // all 25 fixed steps to this sensor epoch, so this same-epoch innovation may
-  // correct only the matching final physics step, not the full 25 ms packet
-  // interval. Both accelerations are inertial acceleration in body axes;
+  // the latest 1 ms FixedUpdate sample. The plant advances to this sensor
+  // epoch and the innovation corrects its final tick. Both accelerations
+  // are inertial acceleration in body axes;
   // only the measured/model yaw-rate difference adds a velocity-frame
   // transport correction. Adding nominal r*v or r*u here double-counts it.
   const double model_yaw_rate = observation.physx_yaw_rate_radps;
@@ -331,9 +416,14 @@ OdometryEstimate OdometryObserver::update(
    * gives 0.194 m. Use sensor-corrected body velocity for odometry;
    * retain the independent millisecond PhysX pose below for online diagnostics. */
   const auto horizontal = horizontal_velocity(next_u, next_v_com);
-  integrate_pose(dt_s, prior_yaw, next_yaw,
-    horizontal_u_mps_, horizontal.first, horizontal_v_mps_, horizontal.second,
-    x_m_, y_m_);
+  if (pose_dt_s > config_.maximum_packet_dt_s) {
+    x_m_ += observation.physx_rear_axle_x_m - physx_pose_origin_x_m_ - last_.physx_model_x_m;
+    y_m_ += observation.physx_rear_axle_y_m - physx_pose_origin_y_m_ - last_.physx_model_y_m;
+  } else {
+    integrate_pose(pose_dt_s, prior_yaw, next_yaw,
+      horizontal_u_mps_, horizontal.first, horizontal_v_mps_, horizontal.second,
+      x_m_, y_m_);
+  }
   horizontal_u_mps_ = horizontal.first;
   horizontal_v_mps_ = horizontal.second;
 
@@ -341,10 +431,11 @@ OdometryEstimate OdometryObserver::update(
   body_v_com_mps_ = next_v_com;
   body_v_mps_ = next_v;
   previous_stamp_s_ = observation.stamp_s;
+  previous_measurement_stamp_s_ = observation.stamp_s;
   previous_yaw_rad_ = next_yaw;
   OdometryEstimate output;
   output.stamp_s = observation.stamp_s;
-  output.dt_s = dt_s;
+  output.dt_s = pose_dt_s;
   output.speed_pred_mps = predicted_u;
   output.speed_mps = std::hypot(next_u, next_v);
   output.body_u_mps = next_u;

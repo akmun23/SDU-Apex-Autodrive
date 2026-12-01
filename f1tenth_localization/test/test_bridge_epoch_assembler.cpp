@@ -51,16 +51,32 @@ TEST(BridgeEpochAssembler, NewerFeedbackCannotRepairMissingOlderFeedback)
   EXPECT_THROW(join.push_packet(input), std::runtime_error);
 }
 
-TEST(BridgeEpochAssembler, BacklogExhaustionNeverDropsAnIntegrationInterval)
+TEST(BridgeEpochAssembler, MissingSensorAndFeedbackPreserveIssuedCommandTimeline)
 {
   BridgeEpochAssembler join;
   SensorPacket input{};
+  input.stamp_ns = 1'000'000'000;
   input.have_left = input.have_right = input.have_imu = true;
-  for (std::size_t i = 0; i < 64; ++i) {
-    input.stamp_ns = 1'000'000'000 + i * 25'000'000;
-    join.push_packet(input);
+  auto packet = input;
+  BridgeEpochAssembler::Command command{}, feedback{};
+  join.push_packet(input);
+  ASSERT_TRUE(join.push_command(input.stamp_ns, .1, .2));
+  ASSERT_TRUE(join.push_feedback(input.stamp_ns, .1, .2));
+  ASSERT_TRUE(join.pop_ready(&packet, &command, &feedback));
+
+  for (int i = 1; i <= 3; ++i) {
+    input.stamp_ns += 25'000'000;
+    ASSERT_TRUE(join.push_command(input.stamp_ns, .1 * i, .2 * i));
+    if (i != 1) join.push_packet(input);
+    EXPECT_FALSE(join.pop_ready(&packet, &command, &feedback));
   }
-  input.stamp_ns += 25'000'000;
-  EXPECT_THROW(join.push_packet(input), std::runtime_error);
-  EXPECT_FALSE(join.push_feedback(input.stamp_ns, .2, -.1));
+  ASSERT_TRUE(join.push_feedback(input.stamp_ns, .2, .6));
+  for (int i = 1; i <= 3; ++i) {
+    ASSERT_TRUE(join.pop_ready(&packet, &command, &feedback));
+    EXPECT_EQ(packet.stamp_ns, 1'000'000'000 + i * 25'000'000);
+    EXPECT_DOUBLE_EQ(command.throttle_normalized, .2 * i);
+    EXPECT_EQ(packet.complete(), i == 3);
+    EXPECT_EQ(feedback.stamp_ns != 0, i == 3);
+  }
+  EXPECT_FALSE(join.pop_ready(&packet, &command, &feedback));
 }

@@ -13,7 +13,6 @@ namespace
 {
 
 constexpr double kFixedStepS = 0.001;
-constexpr unsigned int kStepsPerPacket = 25;
 constexpr double kPacketPeriodS = 0.025;
 constexpr double kPi = 3.1415926535897932384626433832795;
 constexpr unsigned int kInitialRestSettleSteps = 1000;
@@ -95,7 +94,7 @@ SourceDerivedOdomRuntime::SourceDerivedOdomRuntime(double rear_axle_from_com_m)
 PredictedPlantState SourceDerivedOdomRuntime::advance(
   double steering_command_norm, double throttle_command_norm,
   bool steering_feedback_valid, double steering_feedback_rad,
-  bool throttle_feedback_valid, double throttle_feedback_norm)
+  bool throttle_feedback_valid, double throttle_feedback_norm, int64_t ticks)
 {
   if (!std::isfinite(steering_command_norm) ||
     !std::isfinite(throttle_command_norm) ||
@@ -134,7 +133,7 @@ PredictedPlantState SourceDerivedOdomRuntime::advance(
   PredictedPlantState result{};
   f1tenth_mpc::UnitySourcePlantOutput physics_output{};
 
-  for (unsigned int tick = 0; tick < kStepsPerPacket; ++tick) {
+  for (int64_t tick = 0; tick < ticks; ++tick) {
     for (std::size_t wheel = 0; wheel < wheel_encoder_prediction_.size(); ++wheel) {
       const float rpm = static_cast<float>(
         plant_state_.wheel_omega_radps[wheel] * (60.0 / (2.0 * kPi)));
@@ -143,7 +142,7 @@ PredictedPlantState SourceDerivedOdomRuntime::advance(
     }
 
     const auto previous_state = plant_state_;
-    const bool final_tick = tick + 1 == kStepsPerPacket;
+    const bool final_tick = tick + 1 == ticks;
     const bool stepped = final_tick
       ? f1tenth_mpc::unity_source_plant_step_1ms(
           plant_state_, input, &physics_output)
@@ -167,7 +166,7 @@ PredictedPlantState SourceDerivedOdomRuntime::advance(
     // closes the packet interval, so first integrate that interval from its
     // causal start-of-interval rack state, then reconstruct the post-Steer
     // rack state for the next interval. Applying it before the loop would
-    // backdate an endpoint measurement over all 25 completed physics steps.
+    // backdate an endpoint measurement over the elapsed physics ticks.
     // ROS provides no Unity fixed-step sequence number; the packet's queued
     // command is therefore the only source-grounded target for this final
     // single 1 ms Steer() advance.
@@ -246,6 +245,7 @@ PredictedPlantState SourceDerivedOdomRuntime::advance(
     have_steering_feedback_ = false;
     have_steering_feedback_delta_ = false;
   }
+  result.yaw_rad = yaw_rad_;
   result.rear_axle_x_m = rear_axle_x_m_;
   result.rear_axle_y_m = rear_axle_y_m_;
   result.wheel_rotation_angle_rad = plant_state_.wheel_rotation_angle_rad;
@@ -268,6 +268,15 @@ PredictedPlantState SourceDerivedOdomRuntime::advance(
   result.delayed_steering_commands_normalized = delayed_steering_commands_norm_;
   result.delayed_throttle_commands_normalized = delayed_throttle_commands_norm_;
   return result;
+}
+
+void SourceDerivedOdomRuntime::invalidate_measurement_history() noexcept
+{
+  yaw_rate_prediction_residual_valid_ = false;
+  have_raw_yaw_rate_prediction_ = false;
+  have_previous_yaw_rate_prediction_residual_ = false;
+  have_yaw_rate_measurement_ = false;
+  have_previous_yaw_rate_measurement_ = false;
 }
 
 double SourceDerivedOdomRuntime::yaw_rate_prediction_residual_radps() const

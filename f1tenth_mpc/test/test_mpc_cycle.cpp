@@ -2,6 +2,7 @@
 // must return a feasible plan, the published command must be that plan's first
 // command, and consecutive receding-horizon cycles must keep succeeding.
 #include "mpc_cycle.h"
+#include "mpc_control_time_predictor.hpp"
 #include "mpc_trajectory_io.hpp"
 
 #include <gtest/gtest.h>
@@ -36,9 +37,9 @@ MpcCycleConfiguration_t practice_configuration()
 }
 } // namespace
 
-TEST(MpcCycle, ReserveRestorationKeepsPhysicalWallsHard)
+namespace {
+void straight_track(MpcTrajectorySample_t (&track)[6], size_t &count, double &lap)
 {
-    MpcTrajectorySample_t track[6]{};
     const double x[6] = {0., 100., 100., 0., -100., -100.};
     const double y[6] = {0., 0., 100., 100., 100., 0.};
     for (int i = 0; i < 6; ++i) {
@@ -47,14 +48,60 @@ TEST(MpcCycle, ReserveRestorationKeepsPhysicalWallsHard)
         track[i].speed = 3.;
         track[i].left_bound = track[i].right_bound = .3;
     }
-    size_t count = 6;
-    double lap;
+    count = 6;
     ASSERT_TRUE(mpc_trajectory_prepare(track, &count, &lap));
+}
+} // namespace
+
+TEST(MpcCycle, StationaryLaunchHasTheSamePlanWithDifferentComputeBudgets)
+{
+    MpcTrajectorySample_t track[6]{};
+    size_t count;
+    double lap;
+    straight_track(track, count, lap);
+    auto cfg = practice_configuration();
+    cfg.solve_to_stationarity = 1;
+    cfg.command_epoch_ns = 1'000'000'000;
+    cfg.derivative_force_substeps = 1;
+    MpcCycleState_t state{};
+    auto first = std::make_unique<MpcCycleCycleResult_t>();
+    auto second = std::make_unique<MpcCycleCycleResult_t>();
+    auto memory = std::make_unique<MpcCycleMemory_t>();
+    cfg.model.jacobian_threads = 1;
+    cfg.sqp_iterations = 1;
+    cfg.absolute_deadline_monotonic_us = mpc_cycle_monotonic_time_us() - 1.;
+    ASSERT_EQ(mpc_cycle_solve(&state, 5., track, count, lap, PREDICTION_DT_SECONDS,
+        PREDICTION_HORIZON, &cfg, memory.get(), first.get()), MPC_CYCLE_CYCLE_ACCEPTED_FEASIBLE);
+    EXPECT_TRUE(first->source_exact_nlp_kkt_converged);
+    EXPECT_GT(first->sqp_iterations_attempted, cfg.sqp_iterations);
+    mpc_cycle_memory_reset(memory.get());
+    cfg.model.jacobian_threads = 4;
+    cfg.sqp_iterations = 16;
+    cfg.absolute_deadline_monotonic_us = mpc_cycle_monotonic_time_us() + 22'000.;
+    ASSERT_EQ(mpc_cycle_solve(&state, 5., track, count, lap, PREDICTION_DT_SECONDS,
+        PREDICTION_HORIZON, &cfg, memory.get(), second.get()), MPC_CYCLE_CYCLE_ACCEPTED_FEASIBLE);
+    EXPECT_EQ(first->sqp_iterations_attempted, second->sqp_iterations_attempted);
+    EXPECT_EQ(first->source_exact_nlp_final_source_cost, second->source_exact_nlp_final_source_cost);
+    ASSERT_EQ(first->candidate_control_count, second->candidate_control_count);
+    for (int k = 0; k < first->candidate_control_count; ++k) {
+        EXPECT_EQ(first->candidate_controls[k].steering_target_rad,
+                  second->candidate_controls[k].steering_target_rad);
+        EXPECT_EQ(first->candidate_controls[k].throttle_command,
+                  second->candidate_controls[k].throttle_command);
+    }
+}
+
+TEST(MpcCycle, ReserveRestorationKeepsPhysicalWallsHard)
+{
+    MpcTrajectorySample_t track[6]{};
+    size_t count;
+    double lap;
+    straight_track(track, count, lap);
     auto cfg = practice_configuration();
     cfg.model.corridor_margin_m = cfg.model.first_prediction_corridor_margin_m = .05f;
-    for (float ey : {.1435f, .3f}) {
+    for (float ey : {.1435f, 3.f}) {
         auto state = std::make_unique<MpcCycleState_t>();
-        state->plant.u = 3.f;
+        state->plant.u = ey < 1.f ? 3.f : 0.f;
         state->plant.e_y = ey;
         ASSERT_TRUE(vehicle_model_initialize_plant_state(&state->plant));
         auto memory = std::make_unique<MpcCycleMemory_t>();
@@ -83,6 +130,91 @@ TEST(MpcCycle, ReserveRestorationKeepsPhysicalWallsHard)
             EXPECT_FALSE(memory->warm_start_controls_valid);
         }
     }
+}
+
+TEST(MpcCycle, ExecutablePlanEndsBeforeAFarStageWallViolation)
+{
+    MpcTrajectorySample_t track[6]{};
+    size_t count;
+    double lap;
+    straight_track(track, count, lap);
+    auto cfg = practice_configuration();
+    cfg.model.corridor_margin_m = cfg.model.first_prediction_corridor_margin_m = 0.f;
+    cfg.model.far_stage_tolerance_start_stage = 12;
+    cfg.model.far_stage_corridor_tolerance_m = .10f;
+    MpcCycleState_t state{};
+    state.plant.u = 3.f;
+    state.plant.e_y = .136f;
+    state.plant.e_psi = .014f;
+    ASSERT_TRUE(vehicle_model_initialize_plant_state(&state.plant));
+    MpcModelControl_t controls[PREDICTION_HORIZON]{};
+    for (auto &control : controls) control.throttle_command = .12f;
+    auto checked = std::make_unique<MpcCycleNominal_t>();
+    MpcCyclePlanMetrics_t metrics{};
+    int failed;
+    ASSERT_EQ(mpc_cycle_validate_candidate_plan(&state, 5., controls, track, count, lap,
+        PREDICTION_HORIZON, PREDICTION_DT_SECONDS, &cfg, checked.get(), &metrics, &failed),
+        MPC_CYCLE_ROLLOUT_OK) << "stage " << failed;
+    EXPECT_GE(metrics.executable_control_count, 12);
+    EXPECT_LT(metrics.executable_control_count, PREDICTION_HORIZON);
+    cfg.model.far_stage_corridor_tolerance_m = 0.f;
+    EXPECT_EQ(mpc_cycle_validate_candidate_plan(&state, 5., controls, track, count, lap,
+        PREDICTION_HORIZON, PREDICTION_DT_SECONDS, &cfg, checked.get(), nullptr, &failed),
+        MPC_CYCLE_ROLLOUT_CORRIDOR);
+    EXPECT_EQ(failed, metrics.executable_control_count);
+}
+
+TEST(MpcCycle, GapAndRepeatDoNotBlockReentryFromOutsideTheCorridor)
+{
+    using f1tenth_mpc::mpc_observation_uses_warm_start;
+    MpcTrajectorySample_t track[6]{};
+    size_t count;
+    double lap;
+    straight_track(track, count, lap);
+    auto cfg = practice_configuration();
+    auto state = std::make_unique<MpcCycleState_t>();
+    auto memory = std::make_unique<MpcCycleMemory_t>();
+    auto result = std::make_unique<MpcCycleCycleResult_t>();
+    constexpr int64_t period = 25'000'000;
+    constexpr int64_t start = 1'000'000'000;
+    constexpr int64_t repeat = start + 4 * period;
+    cfg.command_epoch_ns = start + period;
+    state->plant.u = 3.f;
+    ASSERT_TRUE(vehicle_model_initialize_plant_state(&state->plant));
+    double progress = 5.;
+    ASSERT_EQ(mpc_cycle_solve(state.get(), progress, track, count, lap,
+        PREDICTION_DT_SECONDS, PREDICTION_HORIZON, &cfg, memory.get(), result.get()),
+        MPC_CYCLE_CYCLE_ACCEPTED_FEASIBLE);
+
+    EXPECT_FALSE(mpc_observation_uses_warm_start(false, repeat, start));
+    EXPECT_FALSE(mpc_observation_uses_warm_start(true, start, start));
+    int64_t source = repeat + period;
+    EXPECT_TRUE(mpc_observation_uses_warm_start(true, source, start));
+    mpc_cycle_memory_reset(memory.get());
+
+    // First corrected observation after the gap and repeat. The footprint
+    // overlaps the left boundary, with inward heading and initial momentum.
+    state->plant.e_y = .178f;
+    state->plant.e_psi = -.075f;
+    bool physically_clear = false;
+    for (int cycle = 0; cycle < 10 && !physically_clear; ++cycle) {
+        cfg.command_epoch_ns = source + period;
+        ASSERT_EQ(mpc_cycle_solve(state.get(), progress, track, count, lap,
+            PREDICTION_DT_SECONDS, PREDICTION_HORIZON, &cfg, memory.get(), result.get()),
+            MPC_CYCLE_CYCLE_ACCEPTED_FEASIBLE) << "cycle " << cycle;
+        if (cycle == 0) {
+            EXPECT_LT(result->source_exact_nlp_final_physical_margin_m, 0.);
+            EXPECT_FALSE(result->source_exact_nlp_final_source_feasible);
+        }
+        MpcCycleState_t next{};
+        ASSERT_TRUE(mpc_cycle_source_exact_stage(state.get(), progress,
+            &result->candidate_controls[0], track, count, lap, PREDICTION_DT_SECONDS,
+            &next, &progress));
+        *state = next;
+        physically_clear = result->source_exact_nlp_final_source_feasible;
+        source += period;
+    }
+    EXPECT_TRUE(physically_clear);
 }
 
 TEST(MpcCycle, ReceedingHorizonCyclesPublishTheirFirstCommand)

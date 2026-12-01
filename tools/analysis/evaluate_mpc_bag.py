@@ -2,31 +2,29 @@
 """Measure odometry and MPC rollout errors against Unity bag truth.
 
 Usage (in a ROS 2 environment):
-    python3 tools/analysis/evaluate_mpc_bag.py live_runs/<run>/run [--trajectory path.csv]
+    python3 tools/analysis/evaluate_mpc_bag.py live_runs/<run>/run
 """
 
 from __future__ import annotations
 
 import argparse
 import bisect
-import csv
 import ctypes
-import hashlib
 import json
 import math
 import struct
 import statistics
 from collections import Counter
-from itertools import chain
 from pathlib import Path
 from typing import Any
 
 from rclpy.serialization import deserialize_message
-from rosbag2_py import ConverterOptions, SequentialReader, StorageOptions
+from rosbag2_py import ConverterOptions, SequentialReader, StorageFilter, StorageOptions
 from rosidl_runtime_py.utilities import get_message
 
 
 GT = "/autodrive/roboracer_1/odom"
+IPS = "/autodrive/roboracer_1/ips"
 
 ODOM = "/odom"
 EKF = "/ekf_odom"
@@ -76,34 +74,6 @@ UNITY_SOURCE_PLANT_STATE_SIZE = 26
 SOURCE_ROLLOUT_TRUTH_CLOSURE_VALIDITY_M = 0.05
 
 
-def _sha256_path(path: Path) -> str | None:
-    if not path.exists():
-        return None
-    digest = hashlib.sha256()
-    if path.is_file():
-        with path.open("rb") as stream:
-            for block in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(block)
-        return digest.hexdigest()
-    files = sorted(path.rglob("*.db3")) + sorted(path.rglob("*.mcap"))
-    if not files:
-        return None
-    for item in files:
-        digest.update(item.name.encode("utf-8"))
-        with item.open("rb") as stream:
-            for block in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(block)
-    return digest.hexdigest()
-
-
-def _throttle_transition_class(delta: float) -> str:
-    if delta > 0.10:
-        return "rising_gt_0p10"
-    if delta < -0.10:
-        return "falling_lt_minus_0p10"
-    return "stable_abs_le_0p10"
-
-
 def _unity_vehicle_steering_angle_after(
     physical_angle_rad: float, command_norm: float, duration_s: float,
 ) -> float:
@@ -135,250 +105,6 @@ def _unity_vehicle_steering_angle_after(
             if internal_angle_deg >= target_deg:
                 internal_angle_deg = target_deg
     return -internal_angle_deg * (math.pi / 180.0)
-
-
-def _build_source_rollout_case_index(
-    windows: list[dict[str, Any]],
-    metadata: dict[str, Any],
-    extra_control_windows: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    """Index >5 cm rollout paths and feature-matched non-failure windows.
-
-    Matching is descriptive only. Adjacent windows overlap by up to 725 ms,
-    so matched rows are not independent statistical replicates.
-    """
-    finite = lambda value: isinstance(value, (int, float)) and math.isfinite(float(value))
-    closure_threshold_m = SOURCE_ROLLOUT_TRUTH_CLOSURE_VALIDITY_M
-    closure_clean = [row for row in windows
-                     if float(row.get("truth_pose_twist_closure_max_m", 0.0))
-                     <= closure_threshold_m]
-    failures = [row for row in closure_clean
-                if float(row.get("path_max_xy_m", 0.0)) > 0.05]
-    passed = [row for row in closure_clean
-              if float(row.get("path_max_xy_m", 0.0)) <= 0.05]
-    # Separate disagreement with the actual Unity pose from disagreement
-    # with displacement independently integrated from the same-epoch Unity
-    # velocity/yaw samples. This endpoint attribution does not replace the
-    # strict maximum-full-path clearance gate above: it identifies whether
-    # a >5cm endpoint is predominantly a source dynamics or a reference-pose
-    # coherence problem, using only logged signals. Overlapping windows are
-    # not statistically independent observations.
-    def endpoint_attribution(row: dict[str, Any]) -> dict[str, Any] | None:
-        keys = (
-            "plant_vs_twist_world_x", "plant_vs_twist_world_y",
-            "truth_twist_world_x", "truth_twist_world_y",
-        )
-        if not all(finite(row.get(key)) for key in keys):
-            return None
-        source_vs_unity_twist = math.hypot(
-            float(row["plant_vs_twist_world_x"]),
-            float(row["plant_vs_twist_world_y"]))
-        unity_twist_vs_pose = math.hypot(
-            float(row["truth_twist_world_x"]),
-            float(row["truth_twist_world_y"]))
-        source_vs_unity_pose = float(row.get("xy_m", 0.0))
-        if source_vs_unity_pose > 0.05:
-            if source_vs_unity_twist <= 0.05 and unity_twist_vs_pose > 0.05:
-                kind = "reference_pose_dominated"
-            elif source_vs_unity_twist > 0.05 and unity_twist_vs_pose <= 0.05:
-                kind = "source_motion_dominated"
-            else:
-                kind = "mixed_or_underdetermined"
-        else:
-            kind = "within_5cm"
-        return {
-            "start_stamp_ns": int(row["start_stamp_ns"]),
-            "progress_m": row.get("progress_m"),
-            "source_vs_unity_pose_m": source_vs_unity_pose,
-            "source_vs_unity_twist_integral_m": source_vs_unity_twist,
-            "unity_twist_integral_vs_pose_m": unity_twist_vs_pose,
-            "classification": kind,
-        }
-
-    endpoint_diagnostics = [v for row in closure_clean
-                            if (v := endpoint_attribution(row)) is not None]
-    available = list(passed) + list(extra_control_windows or [])
-    control_pool_source = list(available)
-    pairs: list[dict[str, Any]] = []
-    unmatched: list[int] = []
-    for failure in sorted(failures,
-                          key=lambda row: float(row["path_max_xy_m"]),
-                          reverse=True):
-        f_progress = failure.get("progress_m")
-        f_delta = float(failure.get("start_queue_throttle_delta", 0.0))
-        f_transition = _throttle_transition_class(f_delta)
-        candidates: list[tuple[float, int, dict[str, Any], str]] = []
-        for index, candidate in enumerate(available):
-            speed_delta = abs(float(candidate["start_speed_mps"]) -
-                              float(failure["start_speed_mps"]))
-            steer_delta = abs(float(candidate["start_steering_rad"]) -
-                              float(failure["start_steering_rad"]))
-            c_progress = candidate.get("progress_m")
-            progress_delta = (abs(float(c_progress) - float(f_progress))
-                              if finite(c_progress) and finite(f_progress)
-                              else math.nan)
-            c_transition = _throttle_transition_class(float(
-                candidate.get("start_queue_throttle_delta", 0.0)))
-            if c_transition != f_transition:
-                continue
-            strict = (speed_delta <= 0.5 and steer_delta <= 0.05 and
-                      (not finite(progress_delta) or progress_delta <= 5.0))
-            same_regime = speed_delta <= 0.5 and steer_delta <= 0.05
-            relaxed = speed_delta <= 1.0 and steer_delta <= 0.10
-            if not same_regime and not relaxed:
-                continue
-            score = speed_delta / 0.5 + steer_delta / 0.05
-            if finite(progress_delta):
-                score += float(progress_delta) / 5.0
-            match_class = ("strict" if strict else
-                           "same_regime_different_progress" if same_regime else
-                           "relaxed_state_regime")
-            candidates.append((score, index, candidate,
-                               match_class))
-        if not candidates:
-            unmatched.append(int(failure["start_stamp_ns"]))
-            continue
-        score, index, control, match_class = min(candidates,
-                                                  key=lambda item: item[0])
-        available.pop(index)
-        pairs.append({
-            "match_class": match_class,
-            "normalized_feature_distance": score,
-            "failure_start_stamp_ns": int(failure["start_stamp_ns"]),
-            "control_start_stamp_ns": int(control["start_stamp_ns"]),
-            "feature_delta": {
-                "speed_mps": (float(control["start_speed_mps"]) -
-                              float(failure["start_speed_mps"])),
-                "abs_steering_rad": (float(control["start_steering_rad"]) -
-                                     float(failure["start_steering_rad"])),
-                "progress_m": (
-                    float(control["progress_m"]) - float(failure["progress_m"])
-                    if finite(control.get("progress_m")) and
-                    finite(failure.get("progress_m")) else None),
-                "throttle_transition": f_transition,
-            },
-            "failure": failure,
-            "nonfailure_control": control,
-        })
-
-    source_path = Path(__file__).resolve().parents[2] / \
-        "f1tenth_mpc/src/unity_source_plant.cpp"
-    artifact_hashes = {}
-    for name, value in metadata.items():
-        if name.endswith("_path") and value:
-            artifact_hashes[name.removesuffix("_path") + "_sha256"] = \
-                _sha256_path(Path(value))
-    artifact_hashes["plant_source_sha256"] = _sha256_path(source_path)
-    control_pool = []
-    for row in control_pool_source:
-        compact = {
-            key: row.get(key) for key in (
-                "start_stamp_ns", "start_bag_time_s", "progress_m",
-                "progress_source", "start_speed_mps", "start_gt_u_mps",
-                "start_gt_v_com_mps", "start_gt_yaw_rate_radps",
-                "start_steering_rad", "start_queue_steering_slot_1_rad",
-                "start_queue_steering_slot_2_rad", "start_queue_throttle_slot_1",
-                "start_queue_throttle_slot_2", "start_queue_throttle_delta",
-                "start_source_plant_state", "start_wheel_omega_radps",
-                "start_wheel_body_speed_mismatch_proxy_mps", "xy_m",
-                "path_max_xy_m", "path_max_step", "end_u_error_mps",
-                "end_v_error_mps", "end_r_error_radps",
-                "truth_pose_twist_closure_max_m",
-                "truth_pose_twist_bad_interval_count", "command_epoch_source")
-        }
-        compact["command_trace"] = [
-            {key: step.get(key) for key in (
-                "stamp_ns", "step", "rollout_throttle_input",
-                "rollout_steering_target_rad", "predicted_u_mps",
-                "actual_u_mps", "speed_error_mps", "xy_error_m",
-                "yaw_rate_error_radps")}
-            for step in row.get("command_trace", [])]
-        if row.get("control_source_index"):
-            compact["control_source_index"] = row["control_source_index"]
-        control_pool.append(compact)
-
-    return {
-        "schema": "sdu_apex_source_plant_rollout_case_index/v1",
-        "metadata": metadata,
-        "artifact_hashes": artifact_hashes,
-        "summary": {
-            "valid_750ms_windows": len(windows),
-            "truth_pose_twist_closure_invalid_windows":
-                len(windows) - len(closure_clean),
-            "truth_pose_twist_closure_threshold_m_per_25ms":
-                closure_threshold_m,
-            "raw_full_path_over_5cm": sum(
-                float(row.get("path_max_xy_m", 0.0)) > 0.05 for row in windows),
-            "clean_full_path_over_5cm": len(failures),
-            "full_path_over_5cm": len(failures),
-            "matched_distinct_nonfailure_controls": len(pairs),
-            "strict_matches": sum(pair["match_class"] == "strict"
-                                   for pair in pairs),
-            "same_regime_different_progress_matches": sum(
-                pair["match_class"] == "same_regime_different_progress"
-                for pair in pairs),
-            "relaxed_state_regime_matches": sum(
-                pair["match_class"] == "relaxed_state_regime"
-                                    for pair in pairs),
-            "unmatched_failure_start_stamps_ns": unmatched,
-            "available_clean_control_windows": len(control_pool),
-            "endpoint_truth_attribution_count": len(endpoint_diagnostics),
-            "endpoint_source_vs_unity_twist_over_5cm": sum(
-                d["source_vs_unity_twist_integral_m"] > 0.05
-                for d in endpoint_diagnostics),
-            "endpoint_unity_twist_vs_pose_over_5cm": sum(
-                d["unity_twist_integral_vs_pose_m"] > 0.05
-                for d in endpoint_diagnostics),
-            "endpoint_reference_pose_dominated": sum(
-                d["classification"] == "reference_pose_dominated"
-                for d in endpoint_diagnostics),
-            "endpoint_source_motion_dominated": sum(
-                d["classification"] == "source_motion_dominated"
-                for d in endpoint_diagnostics),
-            "endpoint_mixed_or_underdetermined": sum(
-                d["classification"] == "mixed_or_underdetermined"
-                for d in endpoint_diagnostics),
-            "matching_dimensions": [
-                "start speed", "absolute physical steering",
-                "start queued throttle transition", "unwrapped progress when available"],
-            "match_policy": (
-                "Prefer same transition class and <=0.5m/s, <=0.05rad, "
-                "<=5m progress; if sparse, retain the state/throttle regime "
-                "and report progress difference rather than dropping all controls."),
-            "overlapping_windows_are_independent": False,
-        },
-        "pairs": pairs,
-        "clean_control_pool": control_pool,
-        # Endpoint attribution is independent of pair/control matching.
-        "endpoint_truth_attribution": [
-            d for d in endpoint_diagnostics
-            if d["classification"] != "within_5cm"],
-        "unmatched_failures": [
-            row for row in failures
-            if int(row["start_stamp_ns"]) in set(unmatched)],
-        # Do not silently hide telemetry pose/twist inconsistencies behind
-        # the scoring-validity filter. Save exact epochs and closure amplitudes
-        # separately, never misclassify them as physics-model successes.
-        "invalid_truth_closure_windows": [
-            {key: row.get(key) for key in (
-                "start_stamp_ns", "progress_m", "start_speed_mps",
-                "path_max_xy_m", "truth_pose_twist_closure_max_m",
-                "truth_pose_twist_bad_interval_count",
-                "end_u_error_mps", "end_v_error_mps", "end_r_error_radps")}
-            for row in windows
-            if float(row.get("truth_pose_twist_closure_max_m", 0.0))
-               > closure_threshold_m],
-    }
-
-
-def _json_safe(value: Any) -> Any:
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
-    if isinstance(value, dict):
-        return {key: _json_safe(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_safe(item) for item in value]
-    return value
 
 
 class UnitySourcePlantInputC(ctypes.Structure):
@@ -450,7 +176,7 @@ def validate_source_plant_abi() -> None:
 validate_source_plant_abi()
 
 TOPICS = {
-    GT, ODOM, EKF, EKF_POSE, CURRENT_MAP_POSE, AMCL_POSE,
+    GT, IPS, ODOM, EKF, EKF_POSE, CURRENT_MAP_POSE, AMCL_POSE,
     AMCL_HEALTH, AMCL_SCAN_ALIGNMENT, AMCL_PARTICLE_COUNT,
     AMCL_KLD_DIAGNOSTICS, AMCL_TIMING, AMCL_GPU_TIMING,
     PLANT, DIAGNOSTICS, CANDIDATE_DIAGNOSTICS,
@@ -479,10 +205,10 @@ def yaw_from_quaternion(q: Any) -> float:
     )
 
 
-def roll_pitch_from_quaternion(q: Any) -> tuple[float, float]:
-    sin_roll = 2.0 * (q.w * q.x + q.y * q.z)
-    cos_roll = 1.0 - 2.0 * (q.x * q.x + q.y * q.y)
-    sin_pitch = 2.0 * (q.w * q.y - q.z * q.x)
+def roll_pitch_from_quaternion(x: float, y: float, z: float, w: float) -> tuple[float, float]:
+    sin_roll = 2.0 * (w * x + y * z)
+    cos_roll = 1.0 - 2.0 * (x * x + y * y)
+    sin_pitch = 2.0 * (w * y - z * x)
     return (math.atan2(sin_roll, cos_roll),
             math.asin(max(-1.0, min(1.0, sin_pitch))))
 
@@ -628,7 +354,7 @@ def decode_plant_cdr(
 def decode_drive_command_cdr(
     serialized: bytes, bag_time_ns: int,
 ) -> dict[str, Any] | None:
-    """Decode the current DriveCommand CDR layout for offline bag analysis."""
+    """Read the issue stamp and first action from a DriveCommand record."""
     if len(serialized) < 4 or serialized[:2] != b"\x00\x01":
         return None
     cdr = CdrReader(serialized)
@@ -636,10 +362,6 @@ def decode_drive_command_cdr(
     nanosec = cdr.read("I")
     cdr.read_string()
     steering, throttle = cdr.doubles(2)
-    if cdr.offset != len(serialized):
-        raise ValueError(
-            f"DriveCommand CDR layout consumed {cdr.offset}/{len(serialized)} bytes"
-        )
     return {
         "bag_time": bag_time_ns * 1.0e-9,
         "stamp": sec + nanosec * 1.0e-9,
@@ -660,7 +382,7 @@ def decode_json_payload(raw: str) -> dict[str, Any]:
     return payload
 
 
-def read_bag(uri: Path) -> dict[str, list[dict[str, Any]]]:
+def read_bag(uri: Path, topics: set[str] = TOPICS) -> dict[str, list[dict[str, Any]]]:
     storage_id = "mcap" if any(uri.glob("*.mcap")) else "sqlite3"
     reader = SequentialReader()
     reader.open(
@@ -673,10 +395,15 @@ def read_bag(uri: Path) -> dict[str, list[dict[str, Any]]]:
     type_names = {
         topic.name: topic.type
         for topic in reader.get_all_topics_and_types()
-        if topic.name in TOPICS
+        if topic.name in topics
     }
+    if not type_names:
+        return {}
+    reader.set_filter(StorageFilter(topics=list(type_names)))
     message_types = {}
     for name, kind in type_names.items():
+        if name == DRIVE_COMMAND:
+            continue
         try:
             message_types[name] = get_message(kind)
         except (AttributeError, ModuleNotFoundError):
@@ -724,8 +451,8 @@ def read_bag(uri: Path) -> dict[str, list[dict[str, Any]]]:
             raise ValueError("UnityPlantState requires schema 11")
         row: dict[str, Any] = {"bag_time": bag_time_ns * 1e-9}
         if topic in (GT, ODOM, EKF):
-            roll, pitch = roll_pitch_from_quaternion(
-                message.pose.pose.orientation)
+            q = message.pose.pose.orientation
+            roll, pitch = roll_pitch_from_quaternion(q.x, q.y, q.z, q.w)
             row.update(
                 stamp=stamp(message),
                 stamp_ns=stamp_nanoseconds(message),
@@ -741,6 +468,8 @@ def read_bag(uri: Path) -> dict[str, list[dict[str, Any]]]:
                 v=message.twist.twist.linear.y,
                 r=message.twist.twist.angular.z,
             )
+        elif topic == IPS:
+            row.update(x=message.x, y=message.y, z=message.z)
         elif topic in (EKF_POSE, CURRENT_MAP_POSE, AMCL_POSE):
             pose = message.pose.pose
             row.update(
@@ -782,6 +511,8 @@ def read_bag(uri: Path) -> dict[str, list[dict[str, Any]]]:
                 suspension_history_initialized=message.suspension_history_initialized,
                 low_forward_speed_time_s=list(message.low_forward_speed_time_s),
                 low_side_speed_time_s=list(message.low_side_speed_time_s),
+                steering_command=message.steering_command_normalized,
+                throttle_command=message.throttle_command_normalized,
                 delayed_steering_1=message.delayed_steering_command_1_normalized,
                 delayed_throttle_1=message.delayed_throttle_command_1_normalized,
                 delayed_steering_2=message.delayed_steering_command_2_normalized,
@@ -811,6 +542,10 @@ def read_bag(uri: Path) -> dict[str, list[dict[str, Any]]]:
             row.update(
                 stamp=stamp(message),
                 stamp_ns=stamp_nanoseconds(message),
+                quaternion_x=orientation.x,
+                quaternion_y=orientation.y,
+                quaternion_z=orientation.z,
+                quaternion_w=orientation.w,
                 orientation_yaw=(yaw_from_quaternion(orientation)
                                  if orientation_norm_sq > 1.0e-12 else math.nan),
                 ax=message.linear_acceleration.x,
@@ -819,13 +554,6 @@ def read_bag(uri: Path) -> dict[str, list[dict[str, Any]]]:
                 roll_rate=message.angular_velocity.x,
                 pitch_rate=message.angular_velocity.y,
                 yaw_rate=message.angular_velocity.z,
-            )
-        elif topic == DRIVE_COMMAND:
-            row.update(
-                stamp=stamp(message),
-                stamp_ns=stamp_nanoseconds(message),
-                steering=message.steering_angle_rad,
-                throttle=message.throttle_normalized,
             )
         elif topic in (LEFT_ENCODER, RIGHT_ENCODER):
             row.update(
@@ -1099,7 +827,6 @@ def report_localization_diagnostics(
 def report_csv_path_follow(
     diagnostics: list[dict[str, Any]],
     drive_commands: list[dict[str, Any]],
-    csv_reference: list[dict[str, float]] | None = None,
 ) -> None:
     """Score continuous GT-indexed CSV path-following test telemetry."""
     events = [row.get("json", {}) for row in diagnostics if row.get("json")]
@@ -1168,37 +895,7 @@ def report_csv_path_follow(
                     f"p95/max={percentile(absolute, 0.95):.3f}/"
                     f"{max(absolute):.3f}{unit}"
                 )
-        if csv_reference:
-            speed_errors = []
-            for row in tracking:
-                logged_target = row.get("csv_target_speed_mps")
-                if logged_target is not None:
-                    speed_errors.append(
-                        float(row["ground_truth_u_mps"]) -
-                        float(logged_target))
-                    continue
-                index = int(row.get("csv_index", -1))
-                if not 0 <= index < len(csv_reference):
-                    continue
-                fraction = max(
-                    0.0, min(1.0, float(row.get("csv_fraction", 0.0))))
-                reference_index = index % len(csv_reference)
-                next_index = (reference_index + 1) % len(csv_reference)
-                first_speed = csv_reference[reference_index]["target_speed_mps"]
-                next_speed = csv_reference[next_index]["target_speed_mps"]
-                target_speed = first_speed + fraction * (next_speed - first_speed)
-                speed_errors.append(
-                    float(row["ground_truth_u_mps"]) - target_speed)
-            if speed_errors:
-                absolute = [abs(value) for value in speed_errors]
-                print(
-                    f"  CSV target speed tracking error: RMSE="
-                    f"{math.sqrt(statistics.mean(x*x for x in speed_errors)):.3f}m/s "
-                    f"p95/max={percentile(absolute, 0.95):.3f}/"
-                    f"{max(absolute):.3f}m/s"
-                )
-        else:
-            print("  CSV target speed tracking error: reference CSV not supplied")
+        print("  CSV target speed tracking error: reference CSV not supplied")
         throttle = [float(row["published_throttle_norm"])
                     for row in tracking if "published_throttle_norm" in row]
         steering = [float(row["published_steering_rad"])
@@ -1238,317 +935,6 @@ def report_lap_splits(
         f"  reported lap-time mean={statistics.mean(splits):.3f}s "
         f"range={min(splits):.3f}..{max(splits):.3f}s"
     )
-
-
-def report_truth_pose_twist_phase(
-    truth: list[dict[str, Any]], bridge_timing: list[dict[str, Any]],
-) -> None:
-    """Diagnose pose/twist epoch coherence without changing any model inputs.
-
-    Unity's GPS-like pose is attached to the rear axle while its IMU linear
-    velocity is measured at the Rigidbody. The existing rigid-body point
-    correction is applied here. A small phase sweep asks whether the recorded
-    pose increments agree better with the same packet's twist or with a
-    shifted twist stream. The best lag is descriptive only; it is not applied
-    to odometry or scored as a corrected result.
-    """
-    rows = sorted(
-        (row for row in truth if math.isfinite(row.get("stamp", math.nan))),
-        key=lambda row: row["stamp"],
-    )
-    if len(rows) < 3:
-        print("truth pose/twist phase: needs at least 3 truth samples")
-        return
-    times = [row["stamp"] for row in rows]
-
-    def sample_at(timestamp: float) -> tuple[float, float, float, float] | None:
-        index = bisect.bisect_left(times, timestamp)
-        if index < len(rows) and abs(times[index] - timestamp) < 1.0e-9:
-            row = rows[index]
-            return row["u"], row["v"], row["r"], row["yaw"]
-        if index == 0 or index == len(rows):
-            return None
-        before, after = rows[index - 1], rows[index]
-        gap = after["stamp"] - before["stamp"]
-        if gap <= 0.0 or gap > 0.040:
-            return None
-        fraction = (timestamp - before["stamp"]) / gap
-        yaw_delta = normalized_angle(after["yaw"] - before["yaw"])
-        return (
-            before["u"] + fraction * (after["u"] - before["u"]),
-            before["v"] + fraction * (after["v"] - before["v"]),
-            before["r"] + fraction * (after["r"] - before["r"]),
-            before["yaw"] + fraction * yaw_delta,
-        )
-
-    def world_velocity(sample: tuple[float, float, float, float]) -> tuple[float, float]:
-        u, v_com, yaw_rate, yaw = sample
-        v_rear = v_com - yaw_rate * COM_TO_REAR_AXLE_M
-        return (
-            u * math.cos(yaw) - v_rear * math.sin(yaw),
-            u * math.sin(yaw) + v_rear * math.cos(yaw),
-        )
-
-    intervals: list[tuple[int, float, float, float, float]] = []
-    for index, (before, after) in enumerate(zip(rows, rows[1:])):
-        dt = after["stamp"] - before["stamp"]
-        if 0.010 <= dt <= 0.040:
-            intervals.append((
-                index, before["stamp"], dt,
-                after["x"] - before["x"], after["y"] - before["y"],
-            ))
-    if len(intervals) < 3:
-        print("truth pose/twist phase: insufficient regular intervals")
-        return
-
-    phase_results: list[tuple[float, list[float], list[tuple[float, float]]]] = []
-    # Search ±10 ms in half-millisecond increments. This is a diagnostic
-    # resolution only; source-sample timestamps are absent from these bags.
-    for phase_index in range(-20, 21):
-        phase_s = phase_index * 0.0005
-        errors: list[float] = []
-        residual_vectors: list[tuple[float, float]] = []
-        for _, t0, dt, measured_x, measured_y in intervals:
-            t1 = t0 + dt
-            tmid = 0.5 * (t0 + t1)
-            first = sample_at(t0 + phase_s)
-            middle = sample_at(tmid + phase_s)
-            last = sample_at(t1 + phase_s)
-            if first is None or middle is None or last is None:
-                continue
-            vx0, vy0 = world_velocity(first)
-            vxm, vym = world_velocity(middle)
-            vx1, vy1 = world_velocity(last)
-            predicted_x = dt * (vx0 + 4.0 * vxm + vx1) / 6.0
-            predicted_y = dt * (vy0 + 4.0 * vym + vy1) / 6.0
-            error_x = predicted_x - measured_x
-            error_y = predicted_y - measured_y
-            residual_vectors.append((error_x, error_y))
-            errors.append(math.hypot(error_x, error_y))
-        if errors:
-            phase_results.append((phase_s, errors, residual_vectors))
-    if not phase_results:
-        print("truth pose/twist phase: no intervals could be aligned")
-        return
-
-    def summarize(label: str, errors: list[float]) -> str:
-        return (
-            f"{label}: n={len(errors)} RMSE={math.sqrt(statistics.mean(e*e for e in errors))*100:.3f}cm "
-            f"p95={percentile(errors, 0.95)*100:.3f}cm max={max(errors)*100:.3f}cm"
-        )
-
-    zero = min(phase_results, key=lambda result: abs(result[0]))
-    best = min(phase_results, key=lambda result: statistics.mean(e*e for e in result[1]))
-    print("\nUnity truth pose/twist coherence (diagnostic only; no lag correction applied):")
-    print("  " + summarize("zero phase", zero[1]))
-    print(
-        "  " + summarize(f"lowest-RMSE phase {best[0] * 1e3:+.1f}ms", best[1])
-        + "; compare across independent runs before attributing a sensor epoch offset"
-    )
-
-    # The bridge stamps sensor headers at request time, although the values are
-    # decoded from the later response. Compare the same pose/twist increments
-    # using bag receipt times as a proxy for telemetry capture time. This is a
-    # diagnostic of timestamp semantics, not a replacement for Unity physics
-    # time: receipt time also contains transport and ROS scheduling delay.
-    receipt_times = [row["bag_time"] for row in rows]
-
-    def sample_at_receipt(timestamp: float) -> tuple[float, float, float, float] | None:
-        index = bisect.bisect_left(receipt_times, timestamp)
-        if index < len(rows) and abs(receipt_times[index] - timestamp) < 1.0e-9:
-            row = rows[index]
-            return row["u"], row["v"], row["r"], row["yaw"]
-        if index == 0 or index == len(rows):
-            return None
-        before, after = rows[index - 1], rows[index]
-        gap = receipt_times[index] - receipt_times[index - 1]
-        if gap <= 0.0 or gap > 0.080:
-            return None
-        fraction = (timestamp - receipt_times[index - 1]) / gap
-        yaw_delta = normalized_angle(after["yaw"] - before["yaw"])
-        return (
-            before["u"] + fraction * (after["u"] - before["u"]),
-            before["v"] + fraction * (after["v"] - before["v"]),
-            before["r"] + fraction * (after["r"] - before["r"]),
-            before["yaw"] + fraction * yaw_delta,
-        )
-
-    receipt_errors: list[float] = []
-    receipt_dts: list[float] = []
-    request_errors_by_index = {
-        source_index: error
-        for (source_index, _, _, _, _), error in zip(intervals, zero[1])
-    }
-    request_errors_comparable: list[float] = []
-    for index, (before, after) in enumerate(zip(rows, rows[1:])):
-        dt = receipt_times[index + 1] - receipt_times[index]
-        if dt < 0.010 or dt > 0.080:
-            continue
-        t0, t1 = receipt_times[index], receipt_times[index + 1]
-        first = sample_at_receipt(t0)
-        middle = sample_at_receipt(0.5 * (t0 + t1))
-        last = sample_at_receipt(t1)
-        if first is None or middle is None or last is None:
-            continue
-        vx0, vy0 = world_velocity(first)
-        vxm, vym = world_velocity(middle)
-        vx1, vy1 = world_velocity(last)
-        predicted_x = dt * (vx0 + 4.0 * vxm + vx1) / 6.0
-        predicted_y = dt * (vy0 + 4.0 * vym + vy1) / 6.0
-        receipt_errors.append(math.hypot(
-            predicted_x - (after["x"] - before["x"]),
-            predicted_y - (after["y"] - before["y"]),
-        ))
-        receipt_dts.append(dt)
-        if index in request_errors_by_index:
-            request_errors_comparable.append(request_errors_by_index[index])
-
-    if receipt_errors:
-        print(
-            "  timestamp diagnostic (not an applied correction): "
-            f"request-header dt RMSE="
-            f"{math.sqrt(statistics.mean(x*x for x in request_errors_comparable))*100:.3f}cm "
-            f"(n={len(request_errors_comparable)}); bag-receipt dt RMSE="
-            f"{math.sqrt(statistics.mean(x*x for x in receipt_errors))*100:.3f}cm "
-            f"(n={len(receipt_errors)}), dt median/p95="
-            f"{statistics.median(receipt_dts)*1e3:.2f}/"
-            f"{percentile(receipt_dts, 0.95)*1e3:.2f}ms"
-        )
-
-    zero_residuals = zero[2]
-    worst = sorted(
-        range(len(zero_residuals)),
-        key=lambda index: math.hypot(*zero_residuals[index]),
-        reverse=True,
-    )[:5]
-    for rank, interval_index in enumerate(worst, start=1):
-        source_index, timestamp, dt, _, _ = intervals[interval_index]
-        before, after = rows[source_index], rows[source_index + 1]
-        error_x, error_y = zero_residuals[interval_index]
-        speed = math.hypot(before["u"], before["v"])
-        print(
-            f"    worst{rank}: t={timestamp:.6f}s dt={dt*1e3:.2f}ms "
-            f"speed={speed:.2f}m/s r={before['r']:.3f}rad/s "
-            f"pose/twist residual=({error_x*100:+.2f},{error_y*100:+.2f})cm "
-            f"norm={math.hypot(error_x, error_y)*100:.2f}cm"
-        )
-
-    timing_events: list[dict[str, Any]] = []
-    for row in bridge_timing:
-        payload = row.get("json", {})
-        request_monotonic_ns = payload.get("request_monotonic_ns")
-        arrival_monotonic_ns = payload.get("bridge_arrival_monotonic_ns")
-        request_ros_ns = payload.get("bridge_request_ros_stamp_ns")
-        receive_ros_ns = payload.get("bridge_receive_ros_stamp_ns")
-        if request_monotonic_ns is not None and arrival_monotonic_ns is not None:
-            request_time = int(request_monotonic_ns) * 1.0e-9
-            receive_time = int(arrival_monotonic_ns) * 1.0e-9
-        elif request_ros_ns is not None and receive_ros_ns is not None:
-            request_time = int(request_ros_ns) * 1.0e-9
-            receive_time = int(receive_ros_ns) * 1.0e-9
-        else:
-            request_time = receive_time = None
-        timing_events.append({
-            "bag_time": row["bag_time"],
-            "request_time": request_time,
-            "receive_time": receive_time,
-            "payload": payload,
-        })
-    timing_events.sort(key=lambda event: event["bag_time"])
-    if not timing_events:
-        print("  bridge timing: unavailable in this bag; source physics-step ID absent")
-        return
-
-    timing_bag_times = [event["bag_time"] for event in timing_events]
-    used_timing_indices: set[int] = set()
-    bag_match_offsets_ms: list[float] = []
-
-    def timing_at(truth_row: dict[str, Any]) -> dict[str, Any] | None:
-        timestamp = truth_row["bag_time"]
-        index = bisect.bisect_left(timing_bag_times, timestamp)
-        candidates = [
-            i for i in (index - 1, index)
-            if 0 <= i < len(timing_events) and i not in used_timing_indices
-        ]
-        if not candidates:
-            return None
-        event_index = min(
-            candidates,
-            key=lambda i: abs(timing_events[i]["bag_time"] - timestamp),
-        )
-        event = timing_events[event_index]
-        offset_ms = abs(event["bag_time"] - timestamp) * 1.0e3
-        if offset_ms > 10.0:
-            return None
-        used_timing_indices.add(event_index)
-        bag_match_offsets_ms.append(offset_ms)
-        return event
-
-    timing_for_truth = [timing_at(row) for row in rows]
-    closure_by_jitter: list[tuple[float, float]] = []
-    latency_ms: list[float] = []
-    physics_ids = 0
-    matched_timing_intervals = 0
-    for event in timing_events:
-        if event["payload"].get("simulation_physics_step") is not None:
-            physics_ids += 1
-    for interval_index, (source_index, _, _, _, _) in enumerate(intervals):
-        first = timing_for_truth[source_index]
-        last = timing_for_truth[source_index + 1]
-        if first is None or last is None:
-            continue
-        if (first["request_time"] is None or first["receive_time"] is None or
-                last["request_time"] is None or last["receive_time"] is None):
-            continue
-        request_gap = last["request_time"] - first["request_time"]
-        receive_gap = last["receive_time"] - first["receive_time"]
-        jitter_s = receive_gap - request_gap
-        closure = math.hypot(*zero_residuals[interval_index])
-        closure_by_jitter.append((abs(jitter_s), closure))
-        latency_ms.extend(((first["receive_time"] - first["request_time"]) * 1e3,
-                           (last["receive_time"] - last["request_time"]) * 1e3))
-        matched_timing_intervals += 1
-    print(
-        f"  bridge timing: events={len(timing_events)}/{len(bridge_timing)} "
-        f"matched_intervals={matched_timing_intervals}/{len(intervals)} "
-        f"physics-step IDs={physics_ids}/{len(timing_events)} "
-        f"topic receipt match median/p95="
-        f"{statistics.median(bag_match_offsets_ms) if bag_match_offsets_ms else math.nan:.2f}/"
-        f"{percentile(bag_match_offsets_ms, 0.95) if bag_match_offsets_ms else math.nan:.2f}ms"
-    )
-    if latency_ms:
-        print(
-            f"    request→receive latency median={statistics.median(latency_ms):.2f}ms "
-            f"p95={percentile(latency_ms, 0.95):.2f}ms "
-            f"max={max(latency_ms):.2f}ms"
-        )
-    if closure_by_jitter:
-        jitter_values = [pair[0] for pair in closure_by_jitter]
-        closure_values = [pair[1] for pair in closure_by_jitter]
-        mean_jitter = statistics.mean(jitter_values)
-        mean_closure = statistics.mean(closure_values)
-        covariance = statistics.mean(
-            (jitter - mean_jitter) * (closure - mean_closure)
-            for jitter, closure in closure_by_jitter)
-        jitter_std = math.sqrt(statistics.mean(
-            (value - mean_jitter) ** 2 for value in jitter_values))
-        closure_std = math.sqrt(statistics.mean(
-            (value - mean_closure) ** 2 for value in closure_values))
-        correlation = (
-            covariance / (jitter_std * closure_std)
-            if jitter_std > 0.0 and closure_std > 0.0 else math.nan
-        )
-        ordered = sorted(closure_by_jitter, key=lambda pair: pair[0])
-        split = max(1, len(ordered) // 4)
-        low_jitter = [pair[1] for pair in ordered[:split]]
-        high_jitter = [pair[1] for pair in ordered[-split:]]
-        print(
-            f"    |receive-gap minus request-gap| vs pose/twist residual: "
-            f"corr={correlation:+.3f}; lowest-jitter-quartile RMSE="
-            f"{math.sqrt(statistics.mean(x*x for x in low_jitter))*100:.3f}cm "
-            f"highest-jitter-quartile RMSE="
-            f"{math.sqrt(statistics.mean(x*x for x in high_jitter))*100:.3f}cm"
-        )
 
 
 def nearest_by_bag_time(
@@ -2112,6 +1498,16 @@ def report_imu_velocity_propagation(
               f"end_error={errors[-1]:+.3f} m/s")
 
 
+def apply_initial_motion_oracle(
+    state: list[float], truth: dict[str, Any], components: set[str],
+) -> list[float]:
+    """Set the opted-in COM motion coordinates for offline attribution."""
+    for index, key in enumerate(("u", "v", "r")):
+        if key in components:
+            state[index] = truth[key]
+    return state
+
+
 def report_source_plant_rollout(
     truth: list[dict[str, Any]], plant: list[dict[str, Any]],
     odom_diagnostics: list[dict[str, Any]], library_path: Path,
@@ -2120,11 +1516,8 @@ def report_source_plant_rollout(
     yaw_residual_gain: float = 0.0,
     yaw_residual_decay: float = 1.0,
     oracle_motion_initial_state: bool = False,
-    diagnose_observed_state_reanchoring: bool = False,
     extra_steering_delay_packets: int = 0,
     extra_throttle_delay_packets: int = 0,
-    oracle_steering_feedback: bool = False,
-    oracle_throttle_feedback: bool = False,
     causal_steering_boundary_correction: bool = False,
     reconstruct_command_queue_from_stamps: bool = False,
     reconstruct_command_queue_from_bridge: bool = False,
@@ -2136,11 +1529,7 @@ def report_source_plant_rollout(
     mpc_diagnostics_samples: list[dict[str, Any]] | None = None,
     collision_samples: list[dict[str, Any]] | None = None,
     bridge_fault_samples: list[dict[str, Any]] | None = None,
-    case_index_path: Path | None = None,
-    case_index_metadata: dict[str, Any] | None = None,
-    case_index_control_paths: list[Path] | None = None,
     oracle_initial_motion_components: set[str] | None = None,
-    source_initial_rear_omega_from_prior_step: bool = False,
     rollout_horizons: tuple[int, ...] = (1, 2, 3, 4, 5, 10, 20, 30),
 ) -> dict[str, Any] | None:
     """Replay recorded odometry state and slot-2 commands through the MPC plant.
@@ -3262,21 +2651,7 @@ def report_source_plant_rollout(
         start_time = times[start]
         start_truth = truth_by_stamp[start_time]
         start_plant = plant_by_stamp[start_time]
-        # Causal A/B: the observer overwrites rear wheel speeds with
-        # 2*(encoder-model rotation innovation)/packet_dt. Recover pre-observer
-        # speeds from the preceding published state and exact slot-2 request
-        # command, without Unity truth, future packets or runtime changes.
         state = source_state(start_plant)
-        if source_initial_rear_omega_from_prior_step:
-            if start < 1 or abs(start_time - times[start-1] - .025) > .004:
-                skipped += 1
-                continue
-            raw_rear = raw_rear_omega_before_observer(
-                times[start-1], start_time)
-            if raw_rear is None:
-                skipped += 1
-                continue
-            state[5], state[6] = raw_rear
         state = apply_initial_motion_oracle(
             state, start_truth, oracle_components)
         if causal_steering_boundary_correction:
@@ -3367,21 +2742,6 @@ def report_source_plant_rollout(
             else:
                 input_value.throttle_normalized = \
                     throttle_source["delayed_throttle_2"]
-            if oracle_steering_feedback:
-                # Diagnostic only: use the next recorded actuator feedback as
-                # the steering target for this interval. This isolates the
-                # yaw/plant error from command-to-feedback phase ambiguity; it
-                # is future information and is never a runtime input.
-                input_value.steering_target_rad = \
-                    plant_by_stamp[target_time]["physical_steering"]
-            if oracle_throttle_feedback:
-                # Diagnostic only: CurrentThrottle is populated from the
-                # torque already assigned by VehicleController.FixedUpdate.
-                # Using the next feedback sample tests command/application
-                # epoch ambiguity separately from the wheel/tire equations;
-                # it is future information and must never enter production.
-                input_value.throttle_normalized = \
-                    plant_by_stamp[target_time]["throttle_feedback"]
             output = UnitySourcePlantOutputC()
             if not step(ctypes.byref(input_value), 0.025, ctypes.byref(output)):
                 valid = False
@@ -4231,11 +3591,6 @@ def report_source_plant_rollout(
             f"throttle={extra_throttle_delay_packets}; this does not change "
             "the production delay model."
         )
-    if oracle_steering_feedback:
-        print(
-            "  steering target used next recorded actuator feedback; this is "
-            "an offline oracle diagnostic, not a deployable rollout input."
-        )
     if causal_steering_boundary_correction:
         print(
             "  causal steering boundary correction: current feedback is "
@@ -4250,123 +3605,8 @@ def report_source_plant_rollout(
               f"{source_label}; applied command epoch offset="
               f"{bridge_command_epoch_offset} relative to the preceding request.")
 
-    if diagnose_observed_state_reanchoring:
-        # Oracle values below are applied only at each 25 ms boundary to
-        # identify which carried-state prediction drives recursive drift.
-        # They are deliberately not valid controller inputs or model scores.
-        modes = {
-            "no_reanchoring": (),
-            "u_only": ("u",),
-            "v_only": ("v",),
-            "yaw_rate_only": ("yaw_rate",),
-            "u_v_only": ("u", "v"),
-            "u_yaw_rate": ("u", "yaw_rate"),
-            "v_yaw_rate": ("v", "yaw_rate"),
-            "u_v_r": ("motion",),
-            "heading_only": ("heading",),
-            "attitude_and_rates": ("attitude",),
-            "encoder_wheel_speeds": ("wheels",),
-            "u_v_r+attitude": ("motion", "attitude"),
-            "u_v_r+wheels": ("motion", "wheels"),
-            "u_v_r+heading": ("motion", "heading"),
-            "all_observed_motion_attitude_wheels": (
-                "motion", "attitude", "wheels"),
-            "motion_attitude_heading_wheels": (
-                "motion", "attitude", "heading", "wheels"),
-        }
-        oracle_xy: dict[str, list[float]] = {name: [] for name in modes}
-        for start in range(0, len(times) - max(horizons)):
-            if any(abs((times[index + 1] - times[index]) - 0.025) > 0.004
-                   for index in range(start, start + max(horizons))):
-                continue
-            start_time = times[start]
-            initial = source_state(plant_by_stamp[start_time])
-            for name, corrected_groups in modes.items():
-                state = initial.copy()
-                angles = list(plant_by_stamp[start_time]["wheel_angle"])
-                history_initialized = plant_by_stamp[start_time][
-                    "suspension_history_initialized"]
-                yaw = truth_by_stamp[start_time]["yaw"]
-                x = truth_by_stamp[start_time]["x"]
-                y = truth_by_stamp[start_time]["y"]
-                valid = True
-                for horizon in range(1, max(horizons) + 1):
-                    current = plant_by_stamp[times[start + horizon - 1]]
-                    target_time = times[start + horizon]
-                    actual = truth_by_stamp[target_time]
-                    command_epoch = start + horizon - 2 + bridge_command_epoch_offset
-                    if reconstruct_command_queue:
-                        if (command_epoch < 0 or
-                                command_epoch >= len(times) or
-                                (reconstruct_command_queue_from_bridge and
-                                 not bridge_epoch_valid[command_epoch])):
-                            valid = False
-                            break
-                    output = UnitySourcePlantOutputC()
-                    input_value = make_input(
-                        state, angles, current, history_initialized,
-                        command_slot=2)
-                    if reconstruct_command_queue:
-                        input_value.steering_target_rad = (
-                            steering_command_by_epoch[command_epoch] *
-                            MAX_STEERING_RAD)
-                        input_value.throttle_normalized = (
-                            throttle_command_by_epoch[command_epoch])
-                    if not step(ctypes.byref(input_value), 0.025,
-                                ctypes.byref(output)):
-                        valid = False
-                        break
-                    x += (output.integrated_body_forward_displacement_m *
-                          math.cos(yaw) -
-                          output.integrated_body_lateral_displacement_m *
-                          math.sin(yaw))
-                    y += (output.integrated_body_forward_displacement_m *
-                          math.sin(yaw) +
-                          output.integrated_body_lateral_displacement_m *
-                          math.cos(yaw))
-                    yaw += output.integrated_yaw_delta_rad
-                    state = list(output.state)
-                    angles = list(output.wheel_rotation_angle_rad)
-                    history_initialized = bool(
-                        output.suspension_history_initialized)
-                    next_plant = plant_by_stamp[target_time]
-                    if "motion" in corrected_groups or \
-                            "u" in corrected_groups:
-                        state[0] = actual["u"]
-                    if "motion" in corrected_groups or \
-                            "v" in corrected_groups:
-                        state[1] = actual["v"]
-                    if "motion" in corrected_groups or \
-                            "yaw_rate" in corrected_groups:
-                        state[2] = actual["r"]
-                    if "attitude" in corrected_groups:
-                        imu_row = imu_by_stamp.get(target_time)
-                        state[9], state[11] = actual["roll"], actual["pitch"]
-                        state[10] = (imu_row["roll_rate"] if imu_row else
-                                     next_plant["roll_rate"])
-                        state[12] = (imu_row["pitch_rate"] if imu_row else
-                                     next_plant["pitch_rate"])
-                    if "wheels" in corrected_groups:
-                        state[3:7] = next_plant["wheel_omega"]
-                    if "heading" in corrected_groups:
-                        yaw = actual["yaw"]
-                if valid:
-                    oracle_xy[name].append(math.hypot(
-                        x - truth_by_stamp[times[start + max(horizons)]]["x"],
-                        y - truth_by_stamp[times[start + max(horizons)]]["y"]))
-        print("  diagnostic-only 750ms state-oracle re-anchoring (future truth/sensors "
-              "injected every 25ms; identifies error source, not a candidate):")
-        for name, values in oracle_xy.items():
-            if values:
-                print(f"    {name}: endpoint XY RMSE="
-                      f"{math.sqrt(statistics.mean(value*value for value in values)):.4f}m "
-                      f"p95={percentile(values, 0.95):.4f}m "
-                      f">5cm={sum(value > 0.05 for value in values)}/{len(values)}")
 
-    endpoint_rows = position_decomposition[max(horizons)]
-    result = {
-        "valid_windows": endpoint_rows,
-        # Retain the established result key for existing 750 ms callers.
+    return {
         "valid_750ms_windows": endpoint_rows,
         "residuals_by_horizon_epochs": position_decomposition,
         "collision_or_fault_cutoff_receipt_s": cutoff_receipt_s,
@@ -4374,204 +3614,12 @@ def report_source_plant_rollout(
         "aligned_epoch_count_after_cutoff": len(times),
         "skipped_windows": skipped,
     }
-    if case_index_path is not None:
-        extra_control_windows: list[dict[str, Any]] = []
-        control_index_inputs = []
-        for control_path in case_index_control_paths or []:
-            with control_path.open(encoding="utf-8") as stream:
-                control_index = json.load(stream)
-            control_index_inputs.append({
-                "path": str(control_path),
-                "sha256": _sha256_path(control_path),
-                "schema": control_index.get("schema"),
-            })
-            for control_row in control_index.get("clean_control_pool", []):
-                selected = dict(control_row)
-                selected["control_source_index"] = str(control_path)
-                extra_control_windows.append(selected)
-        index = _build_source_rollout_case_index(
-            endpoint_rows, case_index_metadata or {}, extra_control_windows)
-        index["control_index_inputs"] = control_index_inputs
-        index["evaluation"] = {
-            "command_queue_reconstructed_from_bridge":
-                reconstruct_command_queue_from_bridge,
-            "command_queue_reconstructed_from_stamps":
-                reconstruct_command_queue_from_stamps,
-            "bridge_command_epoch_offset": bridge_command_epoch_offset,
-            "yaw_residual_gain": yaw_residual_gain,
-            "yaw_residual_decay": yaw_residual_decay,
-            "oracle_motion_initial_state": oracle_motion_initial_state,
-            "causal_prior_step_raw_rear_omega_initialization":
-                source_initial_rear_omega_from_prior_step,
-            "collision_or_fault_cutoff_receipt_s": cutoff_receipt_s,
-            "collision_or_fault_cutoff_reason": cutoff_reason,
-            "truth_pose_twist_closure_validity_threshold_m_per_25ms":
-                SOURCE_ROLLOUT_TRUTH_CLOSURE_VALIDITY_M,
-            "case_rows_are_rolling_750ms_windows": True,
-            "truth_is_scoring_only": True,
-        }
-        case_index_path.parent.mkdir(parents=True, exist_ok=True)
-        with case_index_path.open("w", encoding="utf-8") as stream:
-            json.dump(_json_safe(index), stream, indent=2, sort_keys=True)
-            stream.write("\n")
-        summary = index["summary"]
-        print("  machine-readable rollout case index: "
-              f"{case_index_path} failures={summary['full_path_over_5cm']} "
-              f"matched_controls={summary['matched_distinct_nonfailure_controls']} "
-              f"truth-closure-excluded="
-              f"{summary['truth_pose_twist_closure_invalid_windows']}")
-    return result
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("bag", type=Path, help="rosbag directory")
-    parser.add_argument("--trajectory", type=Path, help="raceline CSV used for the run")
-    parser.add_argument(
-        "--csv-follow-reference", type=Path,
-        help="CSV command profile used by the development path follower",
-    )
-    parser.add_argument(
-        "--source-plant-rollout", action="store_true",
-        help="score a no-reanchoring 25 ms command-sequence rollout using the logged "
-             "UnityPlantState and the production C++ source plant",
-    )
-    parser.add_argument(
-        "--source-initial-rear-omega-from-prior-step", action="store_true",
-        help="diagnostic A/B ONLY: replace the initial two encoder-corrected "
-             "rear wheel angular speeds with the raw source-plant transition "
-             "from the immediately preceding exact request epoch; this reads "
-             "only causal state/commands, never Unity truth or future sensors",
-    )
-    parser.add_argument(
-        "--source-reconcile-suspension-jounce", action="store_true",
-        help="diagnostic A/B: recompute geometric suspension jounce from each "
-             "rollout's corrected initial body state, matching the production "
-             "observer boundary update; no future measurements are used",
-    )
-    parser.add_argument(
-        "--source-plant-library", type=Path,
-        default=Path("build/f1tenth_mpc/libunity_source_plant_eval.so"),
-        help="optional evaluator library built from the production plant source",
-    )
-    parser.add_argument(
-        "--source-rollout-case-index", type=Path,
-        help="write exact-stamp >5cm 750ms path failures and matched clean "
-             "windows to this JSON file (offline diagnostic only)",
-    )
-    parser.add_argument(
-        "--source-rollout-control-index", type=Path, action="append",
-        default=[],
-        help="additional previously generated case-index JSON whose clean "
-             "windows may serve as descriptive matched controls; repeatable",
-    )
-    parser.add_argument(
-        "--yaw-residual-gain", type=float, default=0.0,
-        help="apply the production gated causal gyro-residual yaw correction "
-             "during fixed-input source-plant replay (default: disabled)",
-    )
-    parser.add_argument(
-        "--yaw-residual-decay", type=float, default=1.0,
-        help="per-25ms multiplicative decay of the starting causal yaw residual "
-             "during fixed-input replay (default: constant residual)",
-    )
-    parser.add_argument(
-        "--oracle-motion-initial-state", action="store_true",
-        help="diagnostic only: initialize each source-plant rollout with same-epoch "
-             "Unity-truth u/v/r while keeping logged hidden plant states and all "
-             "future commands unchanged; never a production input",
-    )
-    parser.add_argument(
-        "--oracle-initial-motion-components", nargs="+",
-        choices=("u", "v", "r"), default=[],
-        help="diagnostic only: initialize selected start u/v/r components from "
-             "same-epoch Unity truth while leaving hidden plant states and future "
-             "commands unchanged; never a production input",
-    )
-    parser.add_argument(
-        "--source-extra-steering-delay-packets", type=int, default=0,
-        help="diagnostic only: select the recorded steering queue-head command "
-             "from this many earlier sensor epochs during replay",
-    )
-    parser.add_argument(
-        "--source-extra-throttle-delay-packets", type=int, default=0,
-        help="diagnostic only: select the recorded throttle queue-head command "
-             "from this many earlier sensor epochs during replay",
-    )
-    parser.add_argument(
-        "--source-oracle-steering-feedback", action="store_true",
-        help="diagnostic only: use the next recorded steering feedback as the "
-             "interval target to isolate steering-phase error; not deployable",
-    )
-    parser.add_argument(
-        "--source-oracle-throttle-feedback", action="store_true",
-        help="diagnostic only: use the next recorded Unity normalized torque "
-             "feedback for each interval to isolate command/application phase; "
-             "future information, never deployable",
-    )
-    parser.add_argument(
-        "--source-causal-steering-boundary-correction", action="store_true",
-        help="diagnostic A/B: reconstruct each rollout's current rack state "
-             "from current steering feedback plus one source Steer() step "
-             "using the preceding applied command; no future feedback enters "
-             "the open-loop horizon",
-    )
-    parser.add_argument(
-        "--source-reconstruct-command-queue-from-stamps", action="store_true",
-        help="diagnostic: reconstruct the two-packet command queue from the "
-             "recorded Float32 command topic arrival times and sensor request "
-             "stamps, rather than the odom-published queue fields",
-    )
-    parser.add_argument(
-        "--source-reconstruct-command-queue-from-bridge", action="store_true",
-        help="offline diagnostic only: reconstruct the applied command sequence "
-             "from bridge_packet_timing's recorded sent values keyed by each "
-             "request stamp; this restricted debug stream is never a runtime input",
-    )
-    parser.add_argument(
-        "--source-bridge-command-epoch-offset", type=int, default=1,
-        help="offline diagnostic: offset from the request immediately preceding "
-             "an interval; +1 (default) selects the request paired with the "
-             "interval's start state; negative values select older commands",
-    )
-    parser.add_argument(
-        "--diagnose-observed-state-reanchoring", action="store_true",
-        help="diagnostic only: re-anchor selected predicted states to future "
-             "captured truth/sensors every 25 ms to identify which state drives "
-             "750 ms rollout drift; never a production input",
-    )
-    parser.add_argument(
-        "--truth-pose-twist-phase", action="store_true",
-        help="diagnostic only: compare Unity truth pose increments with IMU twist "
-             "under a ±10 ms phase sweep and correlate bridge jitter; never "
-             "applies a correction",
-    )
-    parser.add_argument(
-        "--truth-pose-twist-phase-only", action="store_true",
-        help="run only the truth pose/twist phase diagnostic (implies "
-             "--truth-pose-twist-phase)",
-    )
     args = parser.parse_args()
-    csv_reference = None
-    if args.csv_follow_reference:
-        with args.csv_follow_reference.open(newline="", encoding="utf-8") as stream:
-            first_line = stream.readline()
-            if first_line.startswith("#"):
-                first_line = first_line[1:].lstrip()
-            reader = csv.DictReader(chain((first_line,), stream))
-            fields = set(reader.fieldnames or ())
-            if "target_speed_mps" in fields:
-                speed_field = "target_speed_mps"
-            elif {"s_m", "velocity_mps"}.issubset(fields):
-                speed_field = "velocity_mps"
-            else:
-                parser.error(
-                    "CSV follow reference needs target_speed_mps or the "
-                    "native raceline fields s_m,velocity_mps")
-            csv_reference = [
-                {"target_speed_mps": float(row[speed_field])}
-                for row in reader
-            ]
     data = read_bag(args.bag)
     truth = data.get(GT, [])
     if not truth:
@@ -4581,17 +3629,12 @@ def main() -> int:
     report_development_actuator_timing(
         data.get(DEVELOPMENT_ACTUATOR_TIMING, []))
     report_localization_diagnostics(truth, data)
-    if args.truth_pose_twist_phase or args.truth_pose_twist_phase_only:
-        report_truth_pose_twist_phase(truth, data.get(BRIDGE_TIMING, []))
-    if args.truth_pose_twist_phase_only:
-        return 0
     for topic in (GT, ODOM, ODOM_DIAGNOSTICS, DIAGNOSTICS,
                   CANDIDATE_DIAGNOSTICS, THROTTLE_COMMAND, DRIVE_COMMAND,
                   CSV_REPLAY):
         print_interval(topic, data.get(topic, []))
     if data.get(CSV_REPLAY):
-        report_csv_path_follow(
-            data[CSV_REPLAY], data.get(DRIVE_COMMAND, []), csv_reference)
+        report_csv_path_follow(data[CSV_REPLAY], data.get(DRIVE_COMMAND, []))
     for topic, label in ((ODOM, "production odom"), (EKF, "EKF odom")):
         if data.get(topic):
             report_state_errors(truth, data[topic], label)
@@ -4636,42 +3679,6 @@ def main() -> int:
         report_encoder_slip(
             truth, plant_rows, data.get(LEFT_ENCODER, []),
             data.get(RIGHT_ENCODER, []), data.get(THROTTLE, []))
-        if args.source_plant_rollout:
-            report_source_plant_rollout(
-                truth, plant_rows, data.get(ODOM_DIAGNOSTICS, []),
-                args.source_plant_library, data.get(IMU, []),
-                data.get(LEFT_ENCODER, []), data.get(RIGHT_ENCODER, []),
-                args.yaw_residual_gain,
-                args.yaw_residual_decay, args.oracle_motion_initial_state,
-                args.diagnose_observed_state_reanchoring,
-                args.source_extra_steering_delay_packets,
-                args.source_extra_throttle_delay_packets,
-                args.source_oracle_steering_feedback,
-                args.source_oracle_throttle_feedback,
-                args.source_causal_steering_boundary_correction,
-                args.source_reconstruct_command_queue_from_stamps,
-                args.source_reconstruct_command_queue_from_bridge,
-                args.source_bridge_command_epoch_offset,
-                data.get(STEERING_COMMAND, []),
-                data.get(THROTTLE_COMMAND, []),
-                data.get(BRIDGE_TIMING, []),
-                args.source_reconcile_suspension_jounce,
-                data.get(DIAGNOSTICS, []) +
-                data.get(CANDIDATE_DIAGNOSTICS, []),
-                data.get(COLLISION, []), data.get(BRIDGE_FAULT, []),
-                args.source_rollout_case_index,
-                {
-                    "bag_path": str(args.bag),
-                    "trajectory_path": (
-                        str(args.trajectory) if args.trajectory else None),
-                    "source_plant_library_path":
-                        str(args.source_plant_library),
-                },
-                args.source_rollout_control_index,
-                set(args.oracle_initial_motion_components),
-                args.source_initial_rear_omega_from_prior_step)
-    elif args.source_plant_rollout:
-        print(f"source-plant rollout: bag has no usable {PLANT} stream")
     # A replay bag may contain both the source run's controller diagnostics
     # and a candidate controller's output. Score the candidate in isolation;
     # mixing both streams double-counts cycles and corrupts solver termination

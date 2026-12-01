@@ -129,11 +129,11 @@ class BridgeRuntimeContractTests(unittest.TestCase):
 
     def test_command_payload_has_only_official_actuator_reset_fields(self):
         tree = ast.parse(BRIDGE.read_text())
-        assignment = next(node for node in tree.body
-                          if isinstance(node, ast.AnnAssign)
-                          and isinstance(node.target, ast.Name)
-                          and node.target.id == '_latest_command')
-        self.assertEqual(set(ast.literal_eval(assignment.value)),
+        sender = next(n for n in tree.body
+                      if isinstance(n, ast.FunctionDef) and n.name == '_run_command_sender')
+        payload = next(n.value for n in ast.walk(sender) if isinstance(n, ast.Assign)
+                       and any(isinstance(t, ast.Name) and t.id == 'command' for t in n.targets))
+        self.assertEqual({key.value for key in payload.keys},
                          {'V1 Throttle', 'V1 Steering', 'V1 Reset'})
 
     def test_packet_feedback_preserves_radians_and_source_stamp(self):
@@ -179,34 +179,7 @@ class BridgeRuntimeContractTests(unittest.TestCase):
         self.assertLess(handler.index('_publish_packet_actuator_feedback('),
                         handler.index('result = original_handler(sid, data)'))
 
-    def test_drive_pair_is_discretized_atomically(self):
-        import math
-        from types import SimpleNamespace
-        tree = ast.parse(BRIDGE.read_text())
-        selected = ast.Module(body=[node for node in tree.body
-                                   if isinstance(node, ast.FunctionDef)
-                                   and node.name == '_update_drive_command'],
-                              type_ignores=[])
-        payload = {'V1 Steering': '0', 'V1 Throttle': '0', 'V1 Reset': 'False'}
-        snapshots = []
-        class Lock:
-            def __enter__(self):
-                snapshots.append(dict(payload))
-            def __exit__(self, *_args):
-                snapshots.append(dict(payload))
-        ns = dict(Any=typing.Any, math=math, time=SimpleNamespace(monotonic_ns=lambda: 123),
-                  _command_lock=Lock(), _latest_command=payload,
-                  _dev_command_delay_buffer=None)
-        exec(compile(selected, str(BRIDGE), 'exec'), ns)
-        update = ns['_update_drive_command']
-        update(SimpleNamespace(steering_angle_rad=-.397 * math.pi / 6,
-                               throttle_normalized=.079))
-        self.assertEqual(len(snapshots), 2)
-        self.assertEqual(snapshots[0]['V1 Steering'], '0')
-        self.assertEqual(snapshots[1]['V1 Steering'], '-0.397')
-        self.assertEqual(snapshots[1]['V1 Throttle'], '0.079')
-        update(SimpleNamespace(steering_angle_rad=0., throttle_normalized=float('nan')))
-        self.assertEqual(len(snapshots), 2)
+    def test_command_listener_only_accepts_atomic_commands(self):
         listener = BRIDGE.read_text().split('def _run_command_listener()', 1)[1]
         self.assertIn('DriveCommand, "/actuators/drive_command", _update_drive_command', listener)
         self.assertNotIn('Float32,', listener)

@@ -110,9 +110,7 @@ private:
     double prev_theta_ = 0;
     double update_min_d_ = 0.001;
     double update_min_a_ = 0.001;
-    int max_beams_ = 270;
-    double laser_min_range_m_ = 0.06;
-    double laser_max_range_m_ = 10.0;
+    SensorModel::Config scan_model_;
     double cloud_publish_rate_ = 2.0;
     rclcpp::Time last_cloud_publish_time_;
     bool debug_pre_resample_particles_ = false;

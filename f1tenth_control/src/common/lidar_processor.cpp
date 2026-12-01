@@ -93,46 +93,4 @@ size_t LidarProcessor::findClosestPoint(const ProcessedScan& scan) {
     return closest_idx;
 }
 
-   
-Point2D LidarProcessor::scanPointToCartesian(const ProcessedScan& scan, size_t index) {
-    if (index >= scan.filtered_ranges.size()) {
-        return Point2D(0, 0);
-    }
-    
-    double range = scan.filtered_ranges[index];
-    double angle = scan.angles[index];
-    
-    return Point2D(range * std::cos(angle), range * std::sin(angle));
-}
-
-std::vector<BoundaryPoint> LidarProcessor::extractBoundaryPoints(
-    const ProcessedScan& scan,
-    const Pose2D& robot_pose,
-    double timestamp
-) {
-    std::vector<BoundaryPoint> boundary_points;
-    boundary_points.reserve(scan.filtered_ranges.size());
-    
-    for (size_t i = 0; i < scan.filtered_ranges.size(); ++i) {
-        if (!scan.valid[i]) continue;
-        
-        double angle = scan.angles[i];
-        if (angle < config_.angle_min || angle > config_.angle_max) continue;
-        
-        Point2D local_point = scanPointToCartesian(scan, i);
-        
-        Point2D global_point = math::localToGlobal(local_point, robot_pose);
-        
-        BoundaryPoint bp;
-        bp.position = global_point;
-        bp.timestamp = timestamp;
-        bp.is_left_wall = (angle > 0);  // Positive angles are left side
-        bp.confidence = 1.0;
-        
-        boundary_points.push_back(bp);
-    }
-    
-    return boundary_points;
-}
-
 }  // namespace f1tenth_control

@@ -4,11 +4,8 @@ gpu_amcl_cpp:
     odom_frame_id: odom
     global_frame_id: map
     scan_topic: /autodrive/roboracer_1/lidar
-    # Stock practice player holds periodic range snapshots but the 40 Hz bridge
-    # stamps packet receipt. Two independent scan/map timing checks support
-    # 17.5 ms effective age. Full-speed ten-lap times are 49.588/49.467 s.
-    # This is sensor-age calibration, not a pose offset or a PhysX parameter.
-    # Revalidate when player/sensor cadence/bridge timing changes.
+    # Unity holds periodic range snapshots. AMCL subtracts the calibrated
+    # acquisition delay from the bridge request stamp.
     scan_acquisition_delay_s: 0.0175
     # AMCL consumes the timestamped trust-filter output. The raw /odom topic
     # remains available for diagnostics and offline odometry scoring.
@@ -158,10 +155,8 @@ gpu_amcl_cpp:
     # raceline and pose-jump checks.
     local_scan_correction_xy_gain: 1.0
     local_scan_correction_cross_track_only: false
-    # Slow-motion scan tangent innovations help
-    # remove accumulated phase drift; fast-motion innovations are less reliable.
-    # Measured ten-lap forward pose RMS is 3.04–3.19 cm with these gains and
-    # acquisition epochs. Cluster, association, raceline and pose-jump checks apply.
+    # Attenuate ambiguous tangent innovations, especially at speed. Strong
+    # endpoint support can confirm the full tangent correction.
     local_scan_correction_along_track_gain: 0.15
     local_scan_correction_fast_speed_threshold_mps: 3.0
     local_scan_correction_fast_along_track_gain: 0.01

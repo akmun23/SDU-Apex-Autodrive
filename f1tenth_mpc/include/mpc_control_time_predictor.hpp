@@ -14,6 +14,15 @@ namespace f1tenth_mpc {
 constexpr std::size_t kMpcCommandHistoryCapacity = 16;
 
 
+// A sensor-corrected observation newer than the seed's source continues the
+// seed. The cycle shifts the plan by the elapsed command stages and starts a
+// new seed once the gap leaves the horizon.
+inline bool mpc_observation_uses_warm_start(
+    bool corrected, int64_t source_ns, int64_t seed_ns)
+{
+    return corrected && seed_ns > 0 && source_ns > seed_ns;
+}
+
 struct MpcCommandHistoryEntry {
     int64_t stamp_ns{};
     double steering_command_rad{};
@@ -26,8 +35,7 @@ struct MpcCommandHistoryEntry {
 
 /* Fixed-capacity causal command history. Persistent runtime entries come from
  * exact /odom/bridge_request_command payloads, never publication receipts.
- * A prediction copy may append the controller's already-issued command for
- * its gated future request, until the bridge confirms consumption.
+ * A prediction copy includes the issued schedule through the target epoch.
  * Entries must be ordered by request stamp; overflow replaces the oldest. */
 class MpcCommandHistory {
 public:

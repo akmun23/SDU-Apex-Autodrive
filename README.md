@@ -51,7 +51,9 @@ suspension, motor torque and the steering rack. Forward-mode automatic different
 supplies derivatives; OpenMP workers evaluate stages and an Eigen-based solver handles
 the QP. Exact model rollouts check cost reduction and constraint violations before
 acceptance. Publication separately checks the horizon against wall and speed bounds,
-including the competition profile's far-stage wall tolerance. The cycle budget is 22 ms.
+including the competition profile's far-stage wall tolerance. The controller issues
+only the executable prefix, and the bridge plays its timed stages during dropouts.
+The cycle budget is 22 ms.
 The model approximates Unity's physics; closed-loop trials test how well it drives.
 
 The [localization package](f1tenth_localization/) builds odometry from the permitted
@@ -210,6 +212,7 @@ documentation-link check ([.github/workflows/ci.yml](.github/workflows/ci.yml)).
 | [docs/mapping.md](docs/mapping.md) | Mapping an unknown track |
 | [docs/trials.md](docs/trials.md) | Running and evaluating simulator trials |
 | [docs/competition-runtime.md](docs/competition-runtime.md) | Competition image: startup order, CPU layout, bridge socket, recording |
+| [docs/gui-testing.md](docs/gui-testing.md) | Running and measuring the graphical Unity player without a human |
 | [docs/competition-tuner.md](docs/competition-tuner.md) | Graphical MPC weight tuning against the Unity GUI |
 | [docs/latency-calibration.md](docs/latency-calibration.md) | Matching development and graphical transport latency |
 | [docs/development.md](docs/development.md) | Build flags, benchmarks, diagnostics, tests |

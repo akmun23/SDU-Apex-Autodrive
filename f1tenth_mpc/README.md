@@ -16,11 +16,14 @@ and limits are in [../docs/mpc.md](../docs/mpc.md).
 * `util/`: development tools only, such as the frozen-problem export and the solver benchmark.
   Nothing in the control path depends on them; see [util/README.md](util/README.md).
 
-Output is `sdu_apex_msgs/DriveCommand`: steering angle in radians and normalized throttle in
-[0.001, 1].
+The controller publishes a timed `sdu_apex_msgs/DriveCommand` plan with steering in
+radians and normalized throttle in [0.001, 1]. The bridge executes its validated
+25 ms stages and brakes when they expire. At standstill the first plan solves
+to the startup cost tolerance before it receives a bridge epoch. Racing solves
+use the 22 ms callback budget.
 
 ```bash
-source /opt/ros/humble/setup.bash
+source /opt/ros/jazzy/setup.bash
 colcon build --merge-install --packages-up-to f1tenth_mpc
 ctest --test-dir build/f1tenth_mpc --output-on-failure
 ```

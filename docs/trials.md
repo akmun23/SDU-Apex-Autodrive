@@ -51,6 +51,8 @@ are unchanged.
 
 ## CPU isolation
 
+Trials run on the host Performance power profile only. `run_trial.sh` refuses to start otherwise and records the profile in `cpu_isolation.txt`. `sudo tools/sim/pin_cpu_frequency.sh on` additionally pins every CPU at its maximum frequency and disables the deep idle state.
+
 When it detects six P-cores and four E-cores with 16 logical CPUs, the runner reserves
 `0,2,4,6,8,10` for MPC, `9,11` for other ROS nodes/supervision and `12-15` for
 Unity/Xvfb and recording. It applies Docker cpusets and process affinity because
@@ -62,6 +64,12 @@ On that topology, MPC uses six Jacobian workers, bound OpenMP places, active
 waiting and `GOMP_SPINCOUNT=1000000`. Explicit overlays take precedence.
 Each run records its allocation in `cpu_isolation.txt`. The base MPC profiles
 specify eight workers when this trial override does not apply.
+
+`host_scheduler.jsonl` samples Linux scheduler counters every 50 ms. It
+records CPU usage ticks, run-queue wait time and scheduled-task counts per MPC
+core, alongside host-wide CPU pressure and context switches. The monotonic
+timestamp aligns the samples with MPC callback diagnostics. Per-core
+scheduled-task counts come from `/proc/schedstat`.
 
 The reported worker comparison makes a cold first iteration about 16% faster
 with six workers than four; a seventh on a hyperthread sibling is slower.
@@ -85,6 +93,8 @@ python3 tools/analysis/evaluate_mpc_bag.py "$run_dir/run"
 ```
 
 The summary reports outcome, deferrals, solve/publication timing and QP accuracy.
+`evaluate_mpc_bag.py` takes the bag directory and prints localization, actuator,
+encoder and controller measurements from its recorded topics.
 `watcher.log` contains `LAP_TIME lap=N time_s=T` beside lap counts; lap 1 is
 warm-up. Distinguish zero completed laps from missing evidence. The generated
 run directory retains the bag, map/trajectory copies, actual base/overlay parameters,
@@ -233,6 +243,29 @@ status. Its same-origin JSON retry endpoint queues only failed, source-certified
 candidates, deduplicates requests and cannot execute commands.
 Pausing its display does not stop IPOPT or Unity. Completion does not establish
 identity with Unity's private native solver.
+
+## Estimator hairpin gate
+
+Run two sequential 11-lap competition trials in Unity batchmode on the host
+Performance power profile. The scoring window is lap position 14–20.5 m.
+Each trial must complete ten scored laps after warm-up. For each scored lap,
+take the minimum plan `physical_clearance_m` in the window. The median of
+these ten minima must be 61–69 mm. At least 97% of the scored plans in the
+window must report `desired_clearance_reserve_satisfied`. Offline replay
+checks state estimates and timing. Gate approval requires both batch trials.
+
+```bash
+(
+  set -e
+  powerprofilesctl set performance
+  for trial in 1 2; do
+    SDU_APEX_TRIAL_TOTAL_LAPS=11 tools/sim/run_trial.sh competition "task9_gate_${trial}"
+  done
+  python3 tools/analysis/mpc_state_error.py live_runs/task9_gate_{1,2} \
+    --trajectory f1tenth_planning/trajectories/competition/raceline.csv \
+    --hairpin-gate --output /tmp/task9_hairpin_gate.json
+)
+```
 
 ## Competition image and cleanup
 

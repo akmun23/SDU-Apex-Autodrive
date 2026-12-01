@@ -48,16 +48,6 @@ public:
     
     size_t findClosestPoint(const ProcessedScan& scan);
 
-    /** Cartesian point in the robot frame. */
-    Point2D scanPointToCartesian(const ProcessedScan& scan, size_t index);
-    
-    /** Map-frame boundary points with the supplied timestamp. */
-    std::vector<BoundaryPoint> extractBoundaryPoints(
-        const ProcessedScan& scan,
-        const Pose2D& robot_pose,
-        double timestamp
-    );
-
 private:
     LidarProcessorConfig config_;
     

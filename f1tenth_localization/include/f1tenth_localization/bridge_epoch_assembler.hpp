@@ -3,6 +3,7 @@
 #include "f1tenth_localization/bridge_request_command_history.hpp"
 #include "f1tenth_localization/sensor_packet_assembler.hpp"
 
+#include <algorithm>
 #include <deque>
 #include <stdexcept>
 
@@ -30,8 +31,7 @@ public:
   {
     if (!packet.complete() || packet.stamp_ns <= last_packet_stamp_)
       throw std::runtime_error("non-increasing or incomplete Bridge sensor epoch");
-    if (packets_.size() >= BridgeRequestCommandHistory::kCapacity)
-      throw std::runtime_error("Bridge actuator/sensor epoch join overflow");
+    if (packets_.size() == BridgeRequestCommandHistory::kCapacity) packets_.pop_front();
     last_packet_stamp_ = packet.stamp_ns;
     packets_.push_back(packet);
   }
@@ -39,11 +39,25 @@ public:
   bool pop_ready(SensorPacket * packet, Command * command, Command * feedback)
   {
     if (!packet || !command || !feedback || packets_.empty()) return false;
-    const auto & front = packets_.front();
-    if (!commands_.find_exact(front.stamp_ns, command) ||
-        !feedback_.find_exact(front.stamp_ns, feedback)) return false;
-    *packet = front;
-    packets_.pop_front();
+    const auto ready = std::find_if(packets_.begin(), packets_.end(), [&](const auto & p) {
+        return commands_.find_exact(p.stamp_ns, command) &&
+               feedback_.find_exact(p.stamp_ns, feedback);
+      });
+    if (ready == packets_.end()) return false;
+
+    // A later complete epoch bounds the gap. Advance any known intervening
+    // commands without inventing missing sensor or actuator feedback.
+    Command missing{};
+    if (last_output_stamp_ && commands_.find_next(last_output_stamp_, ready->stamp_ns, &missing)) {
+      *packet = SensorPacket{};
+      packet->stamp_ns = missing.stamp_ns;
+      *command = missing;
+      *feedback = {};
+    } else {
+      *packet = *ready;
+      packets_.erase(packets_.begin(), std::next(ready));
+    }
+    last_output_stamp_ = packet->stamp_ns;
     return true;
   }
 
@@ -52,6 +66,7 @@ private:
   BridgeRequestCommandHistory feedback_;
   std::deque<SensorPacket> packets_;
   int64_t last_packet_stamp_{};
+  int64_t last_output_stamp_{};
 };
 
 }  // namespace f1tenth_localization

@@ -4,6 +4,7 @@ No Unity, ROS graph, official bridge module or game reset is needed.
 """
 import ast
 from collections import deque
+from typing import Any
 import math
 import os
 from pathlib import Path
@@ -19,7 +20,7 @@ def selected_namespace():
     chosen = ast.Module(body=[n for n in tree.body
                               if isinstance(n, (ast.FunctionDef, ast.ClassDef))
                               and n.name in names], type_ignores=[])
-    scope = {"deque": deque, "math": math, "os": os}
+    scope = {"deque": deque, "math": math, "os": os, "Any": Any}
     exec(compile(chosen, str(BRIDGE), "exec"), scope)
     return scope
 
@@ -27,16 +28,18 @@ def selected_namespace():
 class DevLatencyModelTests(unittest.TestCase):
     def test_timestamps_and_zero_order_hold(self):
         delay = selected_namespace()["DevCommandDelayBuffer"](40)
-        delay.append(100_000_000, "0.12", "0.5")
+        delay.append(100_000_000, ("0.12", "0.5"))
         self.assertIsNone(delay.mature(139_999_999))
         self.assertEqual(delay.mature(140_000_000),
-                         (100_000_000, "0.12", "0.5"))
+                         (100_000_000, ("0.12", "0.5")))
         self.assertIsNone(delay.mature(150_000_000))
-        delay.append(160_000_000, "-0.42", "0.1")
-        delay.append(170_000_000, "-0.43", "0.08")
+        delay.append(160_000_000, ("-0.42", "0.1"))
+        delay.append(170_000_000, ("-0.43", "0.08"))
         self.assertIsNone(delay.mature(190_000_000))
         self.assertEqual(delay.mature(230_000_000),
-                         (170_000_000, "-0.43", "0.08"))
+                         (160_000_000, ("-0.42", "0.1")))
+        self.assertEqual(delay.mature(230_000_000),
+                         (170_000_000, ("-0.43", "0.08")))
 
     def test_40hz_steps_apply_only_matured_command(self):
         buffer = selected_namespace()["DevCommandDelayBuffer"](30)
@@ -44,7 +47,7 @@ class DevLatencyModelTests(unittest.TestCase):
         applied="0.0"
         for step in range(6):
             t=step*25_000_000
-            buffer.append(t,str(step/10),"0.3")
+            buffer.append(t,str(step/10))
             item=buffer.mature(t)
             if item is not None:applied=item[1]
             outputs.append(applied)
@@ -52,13 +55,13 @@ class DevLatencyModelTests(unittest.TestCase):
 
     def test_reset_clears_unapplied_commands(self):
         buffer=selected_namespace()["DevCommandDelayBuffer"](25)
-        buffer.append(0,"1.0","1.0")
+        buffer.append(0,("1.0","1.0"))
         buffer.clear()
         self.assertIsNone(buffer.mature(100_000_000))
         with self.assertRaises(ValueError):
             buffer=selected_namespace()["DevCommandDelayBuffer"](25)
-            buffer.append(10,"0","0")
-            buffer.append(5,"1","1")
+            buffer.append(10,("0","0"))
+            buffer.append(5,("1","1"))
 
     def test_strict_parsing_and_zero_default(self):
         fn=selected_namespace()["_parse_dev_delay_ms"]
@@ -84,7 +87,7 @@ class DevLatencyModelTests(unittest.TestCase):
                         handler.index('original_handler(sid, data)'))
         sender=source[source.index('def _run_command_sender('):source.index('def _install_packet_contract(')]
         self.assertLess(sender.index('_dev_command_delay_buffer.mature('),
-                        sender.index('command = dict(_latest_command)'))
+                        sender.index('_request_commands.select('))
         self.assertIn('next_send += period',sender)
 
 

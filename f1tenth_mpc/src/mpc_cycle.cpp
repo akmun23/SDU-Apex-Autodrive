@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "mpc_cycle_internal.hpp"
+#include "mpc_corridor_recovery.hpp"
 #include "mpc_source_sqp.hpp"
 #include "vehicle_model.h"
 
@@ -374,35 +375,10 @@ static void align_yaw_rate_references(
     MpcCycleReference_t references[PREDICTION_HORIZON + 1],
     int horizon)
 {
-    for (int k = 0; k < horizon; ++k) {
+    for (int k = 0; k <= horizon; ++k) {
         if (!references[k].source_witness_valid)
             references[k].r = references[k].path_curvature * references[k].u;
     }
-    if (!references[horizon].source_witness_valid)
-        references[horizon].r = references[horizon].path_curvature *
-            references[horizon].u;
-}
-
-int mpc_cycle_references_from_exact_nominal(
-    const MpcCycleNominal_t *nominal,
-    const MpcTrajectorySample_t *trajectory, size_t trajectory_count,
-    double lap_length, const MpcSolverConfiguration_t *model,
-    MpcCycleReference_t references[PREDICTION_HORIZON + 1])
-{
-    if(!nominal || !nominal->valid ||
-       (nominal->horizon<1 || nominal->horizon>PREDICTION_HORIZON) ||
-       !trajectory || trajectory_count < 3 || !model || !references ||
-       !isfinite(lap_length) || lap_length <= 0.)
-        return 0;
-    for(int k=0;k<=nominal->horizon;++k) {
-        if(!isfinite(nominal->progress[k]) ||
-           !mpc_cycle_reference_at_progress(trajectory,trajectory_count,lap_length,
-               nominal->progress[k],model,&references[k]))
-            return 0;
-    }
-    references[0].u = nominal->states[0].plant.u;
-    align_yaw_rate_references(references,nominal->horizon);
-    return 1;
 }
 
 static MpcCorridorMargins corridor_margin_for_state(
@@ -467,25 +443,22 @@ static int corridor_reference_width_slopes(
         }
     };
     const auto &center=samples.center;
-    MpcTrajectoryProgressDifferential_t cs{};
-    if(!mpc_trajectory_sample_progress_differential(
-            track,count,lap,progress,&cs))return 0;
+    double slopes[2][2];
+    if(!mpc_trajectory_corridor_slopes(track,count,lap,progress,slopes))return 0;
     ActiveWidth left{float(center.left_bound),
-                     cs.forward.left_bound,cs.backward.left_bound};
+                     slopes[0][0],slopes[1][0]};
     ActiveWidth right{float(center.right_bound),
-                      cs.forward.right_bound,cs.backward.right_bound};
+                      slopes[0][1],slopes[1][1]};
     const double half=cfg->corridor_preview_halfwidth_m;
     if(half>0.) {
         for(int endpoint=0;endpoint<2;++endpoint) {
             const double q=endpoint==0?progress-half:progress+half;
             const auto &p=samples.endpoints[endpoint];
-            MpcTrajectoryProgressDifferential_t dp{};
-            if(!mpc_trajectory_sample_progress_differential(
-                    track,count,lap,q,&dp))return 0;
+            if(!mpc_trajectory_corridor_slopes(track,count,lap,q,slopes))return 0;
             update(left,float(p.left_bound),
-                   dp.forward.left_bound,dp.backward.left_bound);
+                   slopes[0][0],slopes[1][0]);
             update(right,float(p.right_bound),
-                   dp.forward.right_bound,dp.backward.right_bound);
+                   slopes[0][1],slopes[1][1]);
         }
         double wrapped=fmod(progress-track[0].s,lap);
         if(wrapped<0.)wrapped+=lap;
@@ -494,6 +467,7 @@ static int corridor_reference_width_slopes(
         const double first=track[0].s;
         const double window_start=wrapped-half;
         const double window_end=wrapped+half;
+        const double edge_tolerance=1.e-11*std::max(1.,lap);
         const auto knots=[&](double lo,double hi) {
             size_t first_index=0,last_index=count;
             while(first_index<last_index) {
@@ -501,6 +475,12 @@ static int corridor_reference_width_slopes(
                 if(track[mid].s<lo)first_index=mid+1;
                 else last_index=mid;
             }
+            const bool moving_lower=
+                std::abs(lo-window_start)<=edge_tolerance ||
+                std::abs(lo-(window_start+lap))<=edge_tolerance;
+            const bool moving_upper=
+                std::abs(hi-window_end)<=edge_tolerance ||
+                std::abs(hi-(window_end-lap))<=edge_tolerance;
             for(size_t i=first_index;i<count && track[i].s<=hi;++i) {
                 const double knot_s=track[i].s;
                 // A knot exactly at a moving preview endpoint is the endpoint:
@@ -509,13 +489,6 @@ static int corridor_reference_width_slopes(
                 // (a slope of zero would be wrong in the direction the knot leaves).
                 // The periodic lap seam is an artificial split of the
                 // preview window, not a moving preview endpoint.
-                const double edge_tolerance=1.e-11*std::max(1.,lap);
-                const bool moving_lower=
-                    std::abs(lo-window_start)<=edge_tolerance ||
-                    std::abs(lo-(window_start+lap))<=edge_tolerance;
-                const bool moving_upper=
-                    std::abs(hi-window_end)<=edge_tolerance ||
-                    std::abs(hi-(window_end-lap))<=edge_tolerance;
                 if((moving_lower && std::abs(knot_s-lo)<=edge_tolerance) ||
                    (moving_upper && std::abs(knot_s-hi)<=edge_tolerance)) {
                     left.value=std::min(left.value,float(track[i].left_bound));
@@ -560,7 +533,7 @@ static int corridor_corners_with_reference(
     const auto &ref=stage.reference;
     auto physical = *configuration;
     physical.corridor_margin_m = physical.first_prediction_corridor_margin_m = 0.f;
-    physical.nonlinear_corridor_tolerance_m = 0.f;
+    physical.nonlinear_corridor_tolerance_m = physical.far_stage_corridor_tolerance_m = 0.f;
     float physical_right, physical_left;
     if(!mpc_cycle_compute_corridor_slack(state,ref.left_bound,
             ref.right_bound,&physical,prediction_index,
@@ -1006,9 +979,10 @@ static MpcCycleRolloutStatus_t rollout_candidate_impl(
     const MpcSolverConfiguration_t *configuration,
     MpcCycleState_t states[PREDICTION_HORIZON + 1],
     double progress[PREDICTION_HORIZON + 1],
-    int *failure_stage)
+    int *failure_stage, int *executable_control_count)
 {
     if (failure_stage) *failure_stage = -1;
+    *executable_control_count = horizon;
 
     if (!finite_cycle_state(initial_state) || !isfinite(initial_progress) ||
         !controls || !trajectory || trajectory_count < 3 ||
@@ -1028,8 +1002,15 @@ static MpcCycleRolloutStatus_t rollout_candidate_impl(
             NULL))
         return MPC_CYCLE_ROLLOUT_INVALID_INPUT;
 
-    /* x0 is measured and immutable. The QP applies corridor constraints only
-     * to x1..xN, so exact validation follows that same convention. */
+    auto physical = *configuration;
+    physical.corridor_margin_m = physical.first_prediction_corridor_margin_m = 0.f;
+    physical.nonlinear_corridor_tolerance_m = physical.far_stage_corridor_tolerance_m = 0.f;
+    float right, left;
+    if (!mpc_cycle_compute_corridor_slack(&states[0].plant, candidate_reference.left_bound,
+            candidate_reference.right_bound, &physical, 0, &right, &left))
+        return MPC_CYCLE_ROLLOUT_INVALID_INPUT;
+    MpcCorridorRecovery recovery(right, left);
+    auto executable = recovery;
 
     if (progress) progress[0] = initial_progress;
 
@@ -1103,22 +1084,18 @@ static MpcCycleRolloutStatus_t rollout_candidate_impl(
             return MPC_CYCLE_ROLLOUT_INVALID_INPUT;
         }
 
-        const MpcCorridorMargins margin = corridor_margin_for_state(configuration,
-            &states[k + 1].plant, k + 1);
-        const float tolerance = corridor_tolerance_at_prediction(configuration, k + 1);
-        const float lower_bound = margin.right - candidate_reference.right_bound -
-            tolerance;
-        const float upper_bound = candidate_reference.left_bound - margin.left +
-            tolerance;
-
-        int in_corridor = isfinite(lower_bound) && isfinite(upper_bound) &&
-            lower_bound <= upper_bound &&
-            states[k + 1].plant.e_y >= lower_bound &&
-            states[k + 1].plant.e_y <= upper_bound;
-        if (!in_corridor) {
+        const float reserve = corridor_margin_at_prediction(configuration, k + 1);
+        if (!mpc_cycle_compute_corridor_slack(&states[k + 1].plant,
+                candidate_reference.left_bound, candidate_reference.right_bound,
+                &physical, k + 1, &right, &left) ||
+            !recovery.accepts(right, left, corridor_tolerance_at_prediction(configuration, k + 1) - reserve,
+                k + 1 == horizon)) {
             if (failure_stage) *failure_stage = k;
             return MPC_CYCLE_ROLLOUT_CORRIDOR;
         }
+        if (*executable_control_count == horizon &&
+            !executable.accepts(right, left, -reserve, k + 1 == horizon))
+            *executable_control_count = k;
     }
     return MPC_CYCLE_ROLLOUT_OK;
 }
@@ -1177,7 +1154,7 @@ static int valid_cycle_configuration(
 {
     if(!cfg || cfg->command_epoch_ns<0 ||
        !valid_configuration(&cfg->model) ||
-       cfg->sqp_iterations<1 || cfg->sqp_iterations>MPC_CYCLE_SOURCE_TRACE_CAPACITY ||
+       cfg->sqp_iterations<1 || cfg->sqp_iterations>MPC_CYCLE_MAX_SQP_ITERATIONS ||
        !isfinite(cfg->sqp_violation_penalty) ||
        cfg->sqp_violation_penalty<=0.f ||
        cfg->sqp_violation_penalty>1.e9f ||
@@ -1449,11 +1426,12 @@ MpcCycleRolloutStatus_t mpc_cycle_validate_candidate_plan(
     memset(validated_plan, 0, sizeof(*validated_plan));
     validated_plan->horizon = horizon;
     validated_plan->speed_reference_valid = 0;
+    int executable_control_count;
     MpcCycleRolloutStatus_t status = rollout_candidate_impl(
         initial_state, initial_progress, controls, trajectory,
         trajectory_count, lap_length, horizon,
         prediction_dt, &configuration->model, validated_plan->states,
-        validated_plan->progress, failure_stage);
+        validated_plan->progress, failure_stage, &executable_control_count);
     if (status != MPC_CYCLE_ROLLOUT_OK) return status;
     memcpy(validated_plan->controls, controls,
         (size_t)horizon * sizeof(validated_plan->controls[0]));
@@ -1465,11 +1443,11 @@ MpcCycleRolloutStatus_t mpc_cycle_validate_candidate_plan(
     float minimum_corridor_slack = 0.0f;
     if (!evaluate_nonlinear_candidate(validated_plan, trajectory,
             trajectory_count, lap_length, &local_configuration, &objective,
-            &minimum_corridor_slack)) {
+            &minimum_corridor_slack, 1)) {
         validated_plan->valid = 0;
         return MPC_CYCLE_ROLLOUT_INVALID_MODEL;
     }
-    if (metrics) *metrics = {objective, minimum_corridor_slack};
+    if (metrics) *metrics = {objective, minimum_corridor_slack, executable_control_count};
     return MPC_CYCLE_ROLLOUT_OK;
 }
 
@@ -1519,7 +1497,8 @@ MpcCycleCycleStatus_t mpc_cycle_solve(
 
     MpcCycleConfiguration_t aligned_configuration=*configuration;
     configuration=&aligned_configuration;
-    const double deadline_us =
+    const bool startup = configuration->solve_to_stationarity;
+    const double deadline_us = startup ? 0. :
         configuration->absolute_deadline_monotonic_us > 0.0
         ? configuration->absolute_deadline_monotonic_us
         : (configuration->max_cycle_time_us > 0.0
@@ -1566,7 +1545,7 @@ MpcCycleCycleStatus_t mpc_cycle_solve(
     const double solve_begin = monotonic_microseconds();
 
     sdu_apex::source_sqp::Options options{};
-    options.maximum_iterations = configuration->sqp_iterations;
+    options.maximum_iterations = startup ? 1024 : configuration->sqp_iterations;
     options.same_epoch_nominal = &nominal;
     options.violation_penalty = configuration->sqp_violation_penalty;
     options.accuracy_tolerance = configuration->sqp_accuracy_tolerance;
@@ -1574,7 +1553,7 @@ MpcCycleCycleStatus_t mpc_cycle_solve(
         ? std::max(0., deadline_us - kPublishReserveUs) : 0.;
     if (memory->sqp_radius > 0.) options.radius = memory->sqp_radius;
     options.exact_derivatives = memory->sqp_exact_derivative_cycles > 0;
-    options.curvature_cache = &memory->curvature_cache;
+    options.curvature_cache = startup ? nullptr : &memory->curvature_cache;
     options.command_epoch_ns = configuration->command_epoch_ns;
     auto solved = std::make_unique<sdu_apex::source_sqp::Result>();
     const bool seeded = sdu_apex::source_sqp::solve(
@@ -1607,7 +1586,7 @@ MpcCycleCycleStatus_t mpc_cycle_solve(
         out.feasible_before = in.feasible_before;
         out.accurate = in.accurate;
         out.accepted = in.accepted;
-        out.trial_evaluated = in.cost_trial > 0.;
+        out.trial_evaluated = in.trial_evaluated;
         out.rejected_trials = in.rejected_trials;
         out.qp_rounds = in.qp_rounds;
         out.qp_iterations = in.qp_iterations;
@@ -1630,17 +1609,17 @@ MpcCycleCycleStatus_t mpc_cycle_solve(
     result->sqp_iterations_attempted = static_cast<int>(solved->history.size());
     result->sqp_restarted = solved->restarted ? 1 : 0;
     result->sqp_seed_failure = static_cast<int>(solved->seed_failure);
+    result->sqp_radius_collapsed = seeded &&
+        solved->termination == sdu_apex::source_sqp::Termination::RadiusCollapsed;
 
     result->total_cycle_us = monotonic_microseconds() - cycle_start_us;
-    if (!seeded) {
+    if (!seeded || (startup && (!solved->converged || !solved->final_feasible))) {
         *memory = memory_before;
         result->status = MPC_CYCLE_CYCLE_REJECTED_SOLVER;
         return result->status;
     }
-    // Clearance is a reserve to restore, not permission to cross a physical
-    // wall. Independently validate every publication against all zero-reserve,
-    // physical rows (zero tolerance up to the far-stage ramp), including a
-    // reserve-restoration iterate.
+    // Independently validate physical bounds, including an inward return
+    // from an outside initial footprint and the far-stage tolerance.
     auto physical_configuration = comparison_configuration;
     physical_configuration.model.corridor_margin_m = 0.f;
     physical_configuration.model.first_prediction_corridor_margin_m = 0.f;
@@ -1674,7 +1653,12 @@ MpcCycleCycleStatus_t mpc_cycle_solve(
     result->validation_us = monotonic_microseconds() - validation_begin;
     result->nonlinear_rollout_status = physical_validation;
     result->nonlinear_failure_stage = failure_stage;
-    const bool feasible = physical_validation == MPC_CYCLE_ROLLOUT_OK && checked->valid;
+    if (physical_validation == MPC_CYCLE_ROLLOUT_OK &&
+        validation_metrics.executable_control_count == 0) {
+        result->nonlinear_rollout_status = MPC_CYCLE_ROLLOUT_CORRIDOR;
+        result->nonlinear_failure_stage = 0;
+    }
+    const bool feasible = result->nonlinear_rollout_status == MPC_CYCLE_ROLLOUT_OK && checked->valid;
     float physical_margin = validation_metrics.minimum_corridor_slack_m;
     if (!feasible) {
         *checked = solved->optimal;
@@ -1691,7 +1675,7 @@ MpcCycleCycleStatus_t mpc_cycle_solve(
     }
     result->source_exact_nlp_final_physical_margin_m = physical_margin;
     result->source_exact_nlp_final_source_feasible = feasible && physical_margin >= 0.f;
-    if (!feasible || physical_margin < 0.f) {
+    if (!feasible) {
         *memory = memory_before;
         result->status = MPC_CYCLE_CYCLE_REJECTED_NONLINEAR_ROLLOUT;
         result->total_cycle_us = monotonic_microseconds() - cycle_start_us;
@@ -1708,8 +1692,8 @@ MpcCycleCycleStatus_t mpc_cycle_solve(
         result->status = MPC_CYCLE_CYCLE_WAITING_FOR_SOLVER_BUDGET;
         return result->status;
     }
-    result->candidate_control_count = horizon;
-    std::copy_n(final_controls, horizon, result->candidate_controls);
+    result->candidate_control_count = validation_metrics.executable_control_count;
+    std::copy_n(final_controls, result->candidate_control_count, result->candidate_controls);
     result->first_control = result->candidate_controls[0];
     result->published_steering_command = result->first_control.steering_target_rad;
     result->published_throttle = result->first_control.throttle_command;
@@ -1720,7 +1704,7 @@ MpcCycleCycleStatus_t mpc_cycle_solve(
     memory->sqp_exact_derivative_cycles = solved->exact_derivatives ? kExactDerivativeCycles :
         std::max(0, memory->sqp_exact_derivative_cycles - 1);
     if (!mpc_cycle_memory_set_warm_start_controls_at_epoch(
-            memory, result->candidate_controls, horizon,
+            memory, final_controls, horizon,
             configuration->command_epoch_ns)) {
         *memory = memory_before;
         result->candidate_control_count = 0;

@@ -20,6 +20,7 @@ float64 longitudinal_velocity_mps
 float64 lateral_velocity_com_mps
 float64 lateral_velocity_rear_axle_mps
 float64 yaw_rate_radps
+# Raw packet gyro is diagnostic; prediction-only epochs use propagated yaw_rate_radps.
 float64 gyro_yaw_rate_radps
 # Rear-axle position predicted by the 1 ms public-PhysX source model, relative
 # to its first odometry epoch. Diagnostic only; /odom pose uses the
@@ -66,8 +67,8 @@ float64[4] suspension_force_n
 float64[4] suspension_jounce_rate_mps
 float64[4] tire_longitudinal_force_n
 float64[4] tire_lateral_force_n
-# Gravity-compensated IMU inertial acceleration in the vehicle body frame.
-# Values are the latest 1 ms Unity FixedUpdate sample, not a 25 ms average.
+# Estimated inertial acceleration in the vehicle body frame. Fresh epochs use
+# the latest 1 ms IMU sample; prediction-only epochs use the latest 1 ms plant step.
 float64 longitudinal_acceleration_mps2
 float64 lateral_acceleration_mps2
 # Derived yaw-rate change from the same 1 ms source-plant sample interval.

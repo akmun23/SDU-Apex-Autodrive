@@ -19,13 +19,12 @@ For IROS runs with the practice image digest `sha256:b4bb...` in
   the simulator request timestamp has been assigned. This models older sensor
   information arriving at the MPC. Additional serialization within the packet
   callback can change packet delivery cadence at high delays.
-- `SDU_APEX_DEV_ACTUATOR_DELAY_MS=0..75` delays actuator setpoint selection at
-  the existing 40 Hz Bridge request clock. This is a zero-order hold on the
-  latest old-enough ROS command; actual added delay is quantized by the Bridge
-  request schedule. It does not delay or modify Unity's physics integrator.
-- Both default to 0. The official competition image does not read these
-  variables and remains unchanged. Reset and socket reconnect flush command
-  queues so controls from one run do not carry into another.
+- `SDU_APEX_DEV_ACTUATOR_DELAY_MS=0..75` delays availability of a ROS plan at
+  the existing 40 Hz Bridge request clock. A plan that misses its start
+  request expires as an update. The bridge can continue its active schedule
+  until the executable prefix ends.
+- Both delays default to zero. A reset or socket reconnect clears the command
+  schedule and pending updates.
 
 Development-only test (do not run alongside graphical Unity):
 

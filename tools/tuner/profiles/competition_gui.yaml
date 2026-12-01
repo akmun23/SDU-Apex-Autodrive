@@ -16,8 +16,6 @@
     maximum_command_publication_lead_s: 0.5
     command_actuation_delay_s: 0.0
     end_to_end_cycle_budget_ms: 22.0
-    max_command_start_lateness_ms: 2.0
-    initial_command_publication_lead_ms: 15.0
     unity_plant_state_topic: /odom/unity_plant_state
     drive_command_topic: /mpc/drive_command
     pose_odom_max_skew_s: 0.12

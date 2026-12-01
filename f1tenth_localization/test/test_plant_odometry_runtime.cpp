@@ -248,5 +248,36 @@ TEST(SourceDerivedOdomRuntime, SeparatesSteeringRampReversalAndSettledYawForecas
   (void)first;
 }
 
+TEST(SourceDerivedOdomRuntime, HoldDoesNotLearnGyroInnovation)
+{
+  SourceDerivedOdomRuntime runtime(0.15532);
+  runtime.advance(0.0, 0.0, true, 0.0);
+  runtime.correct(1.0, 0.0, 0.1, 0.3, 0.0, 0.0, 0.0,
+    0.0, 0.0, {30.0, 30.0, 30.0, 30.0});
+  runtime.advance(0.0, 0.0, true, 0.06);
+  runtime.correct(1.0, 0.0, 0.2, 0.3, 0.0, 0.0, 0.0,
+    0.0, 0.0, {30.0, 30.0, 30.0, 30.0});
+  const double residual = runtime.yaw_rate_prediction_residual_radps();
+  runtime.invalidate_measurement_history();
+  const auto held = runtime.advance(0.0, 0.0, false, 0.06);
+  EXPECT_FALSE(runtime.yaw_rate_prediction_residual_valid());
+  EXPECT_DOUBLE_EQ(runtime.yaw_rate_prediction_residual_radps(), residual);
+  EXPECT_EQ(held.yaw_rate_prediction_mode, 0);
+  EXPECT_NE(held.yaw_rad, 0.3);
+
+  const auto recovery = runtime.advance(0.0, 0.0, true, 0.12);
+  EXPECT_EQ(recovery.yaw_rate_prediction_mode, 0);
+  runtime.correct(1.0, 0.0, 0.6, 0.3, 0.0, 0.0, 0.0,
+    0.0, 0.0, {30.0, 30.0, 30.0, 30.0});
+  EXPECT_TRUE(runtime.yaw_rate_prediction_residual_valid());
+  const auto adjacent = runtime.advance(0.0, 0.0, true, 0.18);
+  EXPECT_NE(adjacent.yaw_rate_prediction_mode, 2);
+  runtime.correct(1.0, 0.0, 0.7, 0.3, 0.0, 0.0, 0.0,
+    0.0, 0.0, {30.0, 30.0, 30.0, 30.0});
+  const auto rearmed = runtime.advance(0.0, 0.0, true, 0.24);
+  EXPECT_EQ(rearmed.yaw_rate_prediction_mode, 2);
+  EXPECT_NEAR(rearmed.corrected_yaw_rate_prediction_radps, 0.8, 1.0e-12);
+}
+
 }  // namespace
 }  // namespace f1tenth_localization

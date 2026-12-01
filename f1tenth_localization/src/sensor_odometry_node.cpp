@@ -230,6 +230,9 @@ private:
     const double pitch = pitch_from_quaternion(message.orientation);
     if (!std::isfinite(yaw) || !std::isfinite(message.linear_acceleration.x) ||
       !std::isfinite(message.linear_acceleration.y) ||
+      !std::isfinite(message.linear_acceleration.z) ||
+      !std::isfinite(message.orientation.x) || !std::isfinite(message.orientation.y) ||
+      !std::isfinite(message.orientation.z) || !std::isfinite(message.orientation.w) ||
       !std::isfinite(message.angular_velocity.x) ||
       !std::isfinite(message.angular_velocity.y) ||
       !std::isfinite(message.angular_velocity.z) ||
@@ -242,7 +245,9 @@ private:
     packet_assembler_.add_imu_sample(
       stamp_ns(message.header.stamp), message.linear_acceleration.x,
       message.linear_acceleration.y, message.angular_velocity.z, yaw,
-      roll, pitch, message.angular_velocity.x, message.angular_velocity.y);
+      roll, pitch, message.angular_velocity.x, message.angular_velocity.y,
+      message.orientation.x, message.orientation.y, message.orientation.z,
+      message.orientation.w, message.linear_acceleration.z);
     } catch (const std::exception & error) {
       RCLCPP_FATAL(get_logger(), "sensor epoch assembly failed: %s", error.what());
       rclcpp::shutdown();
@@ -305,14 +310,15 @@ private:
     const double throttle_command = command.throttle_normalized;
     const double steering_feedback = measured_feedback.steering_normalized * kMaxSteeringRad;
     const double throttle_feedback = measured_feedback.throttle_normalized;
-    constexpr bool feedback_valid = true;
+    const bool feedback_valid = measured_feedback.stamp_ns != 0;
 
     const auto step = pipeline_->step(
       packet, steering_command, throttle_command, steering_feedback, throttle_feedback);
+    if (!step.estimate.valid) return;
     publish(step.estimate, packet, steering_command, throttle_command,
       steering_feedback, throttle_feedback, feedback_valid, packet_start,
       step.plant_advance_us, step.observer_update_us, step.plant_correction_us,
-      step.raw_plant);
+      step.raw_plant, step.freshness);
   }
 
   void publish(
@@ -323,7 +329,8 @@ private:
     std::chrono::steady_clock::time_point packet_start,
     double plant_advance_us, double observer_update_us,
     double plant_correction_us,
-    const f1tenth_localization::PredictedPlantState & raw_plant)
+    const f1tenth_localization::PredictedPlantState & raw_plant,
+    f1tenth_localization::MotionFreshness freshness)
   {
     const auto publish_start = diagnostics_pub_
       ? std::chrono::steady_clock::now()
@@ -352,10 +359,11 @@ private:
     state.state_schema_version = 11;
     state.state_origin = 1;
     state.suspension_history_initialized = pipeline_->plant().suspension_history_initialized;
-    state.sensor_corrected_state_mask =
+    const bool fresh = freshness == f1tenth_localization::MotionFreshness::Fresh;
+    state.sensor_corrected_state_mask = fresh ?
       (1u << 0) | (1u << 1) | (1u << 2) | (1u << 5) | (1u << 6) |
       (1u << 9) | (1u << 10) | (1u << 11) | (1u << 12) |
-      (feedback_valid ? (1u << 13) : 0u);
+      (feedback_valid ? (1u << 13) : 0u) : 0u;
     state.longitudinal_velocity_mps = estimate.body_u_mps;
     state.lateral_velocity_com_mps = estimate.body_v_com_mps;
     state.lateral_velocity_rear_axle_mps = estimate.body_v_mps;
@@ -406,8 +414,8 @@ private:
     state.suspension_jounce_rate_mps = pipeline_->plant().suspension_jounce_rate_mps;
     state.tire_longitudinal_force_n = pipeline_->plant().tire_longitudinal_force_n;
     state.tire_lateral_force_n = pipeline_->plant().tire_lateral_force_n;
-    state.longitudinal_acceleration_mps2 = packet.ax_mps2;
-    state.lateral_acceleration_mps2 = packet.ay_mps2;
+    state.longitudinal_acceleration_mps2 = fresh ? packet.ax_mps2 : estimate.ax_mps2;
+    state.lateral_acceleration_mps2 = fresh ? packet.ay_mps2 : estimate.ay_mps2;
     state.yaw_acceleration_radps2 = pipeline_->plant().yaw_acceleration_radps2;
     // Publish the hidden state before odometry triggers the MPC callback.
     // DDS does not guarantee order across topics, so the MPC also accepts a
@@ -435,7 +443,7 @@ private:
         estimate.body_v_mps, estimate.body_v_com_mps,
         estimate.yaw_rate_radps, estimate.speed_mps,
         estimate.encoder_rear_axle_speed_mps,
-        packet.ax_mps2, packet.ay_mps2,
+        estimate.ax_mps2, estimate.ay_mps2,
         raw_plant.state[0], raw_plant.state[1],
         raw_plant.raw_yaw_rate_prediction_radps,
         steering_command, throttle_command,

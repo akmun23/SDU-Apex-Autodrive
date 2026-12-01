@@ -11,6 +11,13 @@ from tools.analysis import evaluate_mpc_bag as evaluator
 
 
 class UnitySteeringSourceDiagnosticTest(unittest.TestCase):
+    def test_motion_oracle_only_replaces_selected_com_coordinates(self) -> None:
+        state = [1., 2., 3., 4.]
+        truth = {"u": 7., "v": 8., "r": 9.}
+        self.assertEqual(evaluator.apply_initial_motion_oracle(state, truth, set()), state)
+        self.assertEqual(evaluator.apply_initial_motion_oracle(state, truth, {"v", "r"}),
+                         [1., 8., 9., 4.])
+
     def test_local_ekf_pose_is_not_scored_as_absolute_world_pose(self) -> None:
         truth = [{"stamp": 1.0, "bag_time": 1.0, "x": 100., "y": 200., "yaw": 1.0}]
         local = [{"stamp": 1.0, "bag_time": 1.0, "x": 0., "y": 0., "yaw": 0.0}]

@@ -42,7 +42,6 @@ protected:
 
         config_.disparity_threshold = 0.5;
         config_.wall_margin = 0.0;  // Disable for tests
-        config_.gap_threshold = 0.8;
         config_.min_gap_width = 0.10;
 
         config_.lidar_config.range_min = 0.1;
@@ -143,7 +142,7 @@ TEST_F(FollowTheGapTest, NoEmergencyStopWhenFarEnough) {
 TEST_F(FollowTheGapTest, DetectsGaps) {
     auto ranges = createCorridorScan(NUM_POINTS);
     auto output = ftg_->compute(ranges, ANGLE_MIN, ANGLE_MAX, ANGLE_INC);
-    EXPECT_FALSE(output.all_gaps.empty());
+    EXPECT_TRUE(output.has_selected_drivable_gap);
 }
 
 

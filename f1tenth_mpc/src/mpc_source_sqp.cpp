@@ -1,3 +1,4 @@
+#include "mpc_corridor_recovery.hpp"
 #include "mpc_source_sqp.hpp"
 #include "mpc_source_qp.hpp"
 #include "mpc_cycle_internal.hpp"
@@ -11,12 +12,10 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
-#include <string>
 #include <vector>
 #ifdef _OPENMP
 #include <omp.h>
@@ -31,6 +30,7 @@ using Core = Eigen::Matrix<double, kCore, 1>;
 using Full = Eigen::Matrix<double, kState, 1>;
 using Expansion = Eigen::Matrix<double, kExpansion, kExpansion>;
 
+constexpr int kSpeculativeTrials = 4;
 constexpr double kRearAxleToCom = 0.15532;
 constexpr double kBoxTolerance = 1.e-7;
 constexpr double kScale[2] = {kSteeringScale, kThrottleScale};
@@ -154,7 +154,15 @@ bool evaluate(const Problem &p, MpcCycleNominal_t &nominal, Evaluation *out)
     }
     out->minimum_corner = INFINITY;
     out->minimum_physical = INFINITY;
-    double minimum_tolerated = INFINITY;
+    auto physical = model;
+    physical.corridor_margin_m = physical.first_prediction_corridor_margin_m = 0.f;
+    physical.nonlinear_corridor_tolerance_m = physical.far_stage_corridor_tolerance_m = 0.f;
+    float initial_right, initial_left;
+    if (!mpc_cycle_compute_corridor_slack(&nominal.states[0].plant,
+            references[0].reference.left_bound, references[0].reference.right_bound,
+            &physical, 0, &initial_right, &initial_left)) return false;
+    MpcCorridorRecovery recovery(initial_right, initial_left);
+    bool corridor_publishable = true;
     double parity = 0.;
     for (int k = 1; k <= kStages; ++k) {
         auto &g = out->corners[k - 1];
@@ -163,16 +171,17 @@ bool evaluate(const Problem &p, MpcCycleNominal_t &nominal, Evaluation *out)
             return false;
         }
         double right = INFINITY, left = INFINITY;
+        double physical_right = INFINITY, physical_left = INFINITY;
         for (int corner = 0; corner < 4; ++corner) {
             right = std::min(right, g.right[corner]);
             left = std::min(left, g.left[corner]);
             out->violation += std::max(0., -g.right[corner]) + std::max(0., -g.left[corner]);
-            out->minimum_physical = std::min({out->minimum_physical,
-                g.physical_left[corner], g.physical_right[corner]});
-            minimum_tolerated = std::min({minimum_tolerated,
-                g.physical_left[corner] + publication_tolerance(*p.configuration, k),
-                g.physical_right[corner] + publication_tolerance(*p.configuration, k)});
+            physical_left = std::min(physical_left, g.physical_left[corner]);
+            physical_right = std::min(physical_right, g.physical_right[corner]);
         }
+        out->minimum_physical = std::min({out->minimum_physical, physical_left, physical_right});
+        corridor_publishable = corridor_publishable && recovery.accepts(
+            physical_right, physical_left, publication_tolerance(*p.configuration, k), k == kStages);
         out->minimum_corner = std::min({out->minimum_corner, right, left});
         parity = std::max({parity, std::abs(right - double(corridor[k][0])),
                            std::abs(left - double(corridor[k][1]))});
@@ -186,7 +195,7 @@ bool evaluate(const Problem &p, MpcCycleNominal_t &nominal, Evaluation *out)
                              out->minimum_speed >= 0. &&
                              out->minimum_box >= -kBoxTolerance;
     out->feasible = out->physical_feasible && out->minimum_corner >= 0.;
-    out->publishable = minimum_tolerated >= 0. && out->minimum_speed >= 0. &&
+    out->publishable = corridor_publishable && out->minimum_speed >= 0. &&
                        out->minimum_box >= -kBoxTolerance;
     return true;
 }
@@ -243,22 +252,13 @@ bool rollout(const Problem &p, const MpcModelControl_t controls[kStages],
 struct Stage {
     double A[kState][kState]{};
     double B[kState][2]{};
-    // Worst grip loss over the stage's substeps, less the tolerance, and its tangent.
-    double grip_residual[4]{};
+    // Tangent of worst grip loss over the stage's substeps.
     double grip_state[4][kState]{};
     double grip_control[4][2]{};
     // Exact second derivatives in (full state, steering target, throttle).
     std::array<Expansion, kCore> hessian;
     std::array<Expansion, 4> grip_hessian;
 
-    void reset_first_order()
-    {
-        std::memset(A, 0, sizeof A);
-        std::memset(B, 0, sizeof B);
-        std::memset(grip_residual, 0, sizeof grip_residual);
-        std::memset(grip_state, 0, sizeof grip_state);
-        std::memset(grip_control, 0, sizeof grip_control);
-    }
 };
 
 struct Linearization {
@@ -320,12 +320,6 @@ bool second_order_stage(const Problem &p, const MpcCycleNominal_t &trace, int k,
     return true;
 }
 
-// Wall-clock share of the second-order tasks in one combined pass (their task
-// time spread over the workers).
-struct PassTimes {
-    double curvature_ms{};
-};
-
 // One parallel pass over the exact sensitivities of every stage and, when
 // `curvature_stages` is not empty, the second-order data of those stages.
 // The second-order tasks are about three times as long as the first-order
@@ -336,7 +330,7 @@ struct PassTimes {
 LinearizeStatus linearize(const Problem &p, const MpcCycleNominal_t &trace,
                           int threads, double deadline_us,
                           const std::vector<int> &curvature_stages,
-                          Linearization *out, PassTimes *times)
+                          Linearization *out)
 {
     // The sticky-tire timers are reset every stage at the positive throttle
     // the controller always commands, so they carry no sensitivity: the 18
@@ -371,9 +365,8 @@ LinearizeStatus linearize(const Problem &p, const MpcCycleNominal_t &trace,
         }
         const auto &g = exact.incoming_tracking_jacobian;
         auto &s = out->stages[k];
-        // First-order data is rebuilt every iteration; the second-order data of
-        // this cycle stays in place until the cycle's curvature pass replaces it.
-        s.reset_first_order();
+        // The differentiated entries are overwritten. Timer and tracking
+        // columns outside these assignments stay zero for the solve.
         for (int column = 0; column < tracked + 2; ++column) {
             const bool control_column = column >= tracked;
             const int state_column = control_column ? column - tracked : column;
@@ -397,28 +390,23 @@ LinearizeStatus linearize(const Problem &p, const MpcCycleNominal_t &trace,
             s.A[kPhysical + row][kPhysical + 1] = g[row][1];
             s.A[kPhysical + row][kPhysical + 2] = g[row][5];
         }
-        for (int wheel = 0; wheel < 4; ++wheel) s.grip_residual[wheel] = residual[wheel] - grip_tolerance_squared(p);
     };
     std::atomic<bool> curvature_failed{false};
-    std::array<double, kStages> curvature_us{};
     const int curvature_count = static_cast<int>(curvature_stages.size());
     const auto curvature = [&](int i) {
         if (curvature_failed.load(std::memory_order_relaxed)) return;
         if (deadline_us > 0. && mpc_cycle_monotonic_time_us() >= deadline_us) return;
-        const auto begin = std::chrono::steady_clock::now();
         const int k = curvature_stages[i];
         if (second_order_stage(p, trace, k, &out->stages[k])) out->valid[k] = true;
         else curvature_failed.store(true);
-        curvature_us[i] = 1000. * elapsed_ms(begin);
     };
     const int tasks = curvature_count + kStages;
     const auto task = [&](int i) {
         if (i < curvature_count) curvature(i);
         else stage(i - curvature_count);
     };
-    int workers = 1;
 #ifdef _OPENMP
-    workers = std::min({16, omp_get_max_threads(), std::max(1, threads)});
+    const int workers = std::min({16, omp_get_max_threads(), std::max(1, threads)});
     if (workers > 1) {
 #pragma omp parallel for num_threads(workers) schedule(dynamic, 1)
         for (int i = 0; i < tasks; ++i) task(i);
@@ -427,11 +415,6 @@ LinearizeStatus linearize(const Problem &p, const MpcCycleNominal_t &trace,
     {
         for (int i = 0; i < tasks; ++i) task(i);
     }
-    if (times) {
-        double total_us = 0.;
-        for (int i = 0; i < curvature_count; ++i) total_us += curvature_us[i];
-        times->curvature_ms = total_us / (1000. * workers);
-    }
     if (failed.load() || curvature_failed.load()) return LinearizeStatus::Failed;
     if (late.load()) return LinearizeStatus::Deadline;
     // Chain rule: S[k] = A[k] S[k-1] + B[k] placed at controls (2k, 2k+1),
@@ -439,12 +422,14 @@ LinearizeStatus linearize(const Problem &p, const MpcCycleNominal_t &trace,
     for (int k = 0; k < kStages; ++k) {
         const auto &s = out->stages[k];
         auto &S = out->sensitivity[k];
-        if (k == 0) S.setZero();
-        else {
+        const int past_controls = 2 * k;
+        if (k > 0) {
             const Eigen::Map<const Eigen::Matrix<double, kState, kState, Eigen::RowMajor>>
                 A(&s.A[0][0]);
-            S.noalias() = A * out->sensitivity[k - 1];
+            S.leftCols(past_controls).noalias() =
+                A * out->sensitivity[k - 1].leftCols(past_controls);
         }
+        S.rightCols(kControls - past_controls).setZero();
         for (int i = 0; i < kState; ++i) {
             S(i, 2 * k) += s.B[i][0] * kSteeringScale;
             S(i, 2 * k + 1) += s.B[i][1] * kThrottleScale;
@@ -534,6 +519,7 @@ struct GripRow {
     double weight;   // cost = weight * max(0, residual + slope.x)^2
     double residual; // signed peak residual at the iterate
     double clipped;  // max(0, residual)
+    double reach_per_radius;
     Row slope;
 };
 
@@ -547,6 +533,7 @@ struct Model {
     bool physical_feasible{};
     Matrix hessian;  // True selected-branch cost curvature, excluding grip GN epigraph.
     Matrix direction_hessian;  // Convex direction metric; never used for prediction.
+    Matrix curvature;
     Vector gradient;
     std::vector<PhysicalRow> physical;
     std::vector<GripRow> grip;
@@ -584,8 +571,8 @@ bool build_model(const Problem &p, const Snapshot &at, const Linearization &lin,
     const auto &nominal = at.nominal;
     const auto &evaluation = at.evaluation;
     model->physical_feasible = evaluation.physical_feasible;
-    model->hessian = Matrix::Zero(kControls, kControls);
-    model->gradient = Vector::Zero(kControls);
+    model->hessian.setZero(kControls, kControls);
+    model->gradient.setZero(kControls);
     model->physical.clear();
     model->grip.clear();
     model->nominal_grip_cost = 0.;
@@ -669,6 +656,7 @@ bool build_model(const Problem &p, const Snapshot &at, const Linearization &lin,
     }
 
     // Grip loss: one cut per wheel and stage on the worst-substep residual.
+    const double grip_threshold = grip_tolerance_squared(p);
     for (int k = 0; k < kStages; ++k) {
         const auto &stage = lin.stages[k];
         const double weight = grip_weight(p, k + 1);
@@ -676,7 +664,7 @@ bool build_model(const Problem &p, const Snapshot &at, const Linearization &lin,
         for (int wheel = 0; wheel < 4; ++wheel) {
             GripRow row;
             row.weight = weight;
-            row.residual = stage.grip_residual[wheel];
+            row.residual = nominal.states[k + 1].incoming_wheel_grip_loss[wheel] - grip_threshold;
             row.clipped = std::max(0., row.residual);
             row.slope = Row::Zero();
             if (k > 0)
@@ -686,6 +674,9 @@ bool build_model(const Problem &p, const Snapshot &at, const Linearization &lin,
             row.slope(2 * k) += stage.grip_control[wheel][0] * kSteeringScale;
             row.slope(2 * k + 1) += stage.grip_control[wheel][1] * kThrottleScale;
             if (!row.slope.allFinite() || !std::isfinite(row.residual)) return false;
+            // Round outward to bound every dot product in the trust box.
+            row.reach_per_radius = row.slope.lpNorm<1>() *
+                (1. + 2. * kControls * std::numeric_limits<double>::epsilon());
             model->nominal_grip_cost += row.weight * row.clipped * row.clipped;
             model->grip.push_back(std::move(row));
         }
@@ -723,8 +714,8 @@ bool build_model(const Problem &p, const Snapshot &at, const Linearization &lin,
         }
     }
     // Physical command interval, separate from the step bound.
-    model->lower = Vector(kControls);
-    model->upper = Vector(kControls);
+    model->lower.resize(kControls);
+    model->upper.resize(kControls);
     for (int k = 0; k < kStages; ++k)
         for (int axis = 0; axis < 2; ++axis) {
             const int j = 2 * k + axis;
@@ -755,28 +746,32 @@ bool build_model(const Problem &p, const Snapshot &at, const Linearization &lin,
             // gradient weights the curvature of every upstream stage.
             for (int w = 0; w < 4; ++w) {
                 const auto &stage = lin.stages[k];
-                const double multiplier = 2. * grip_weight(p, k + 1) * std::max(0., stage.grip_residual[w]);
+                const double multiplier = 2. * grip_weight(p, k + 1) *
+                    evaluation.grip.excess[k][w];
                 for (int i = 0; i < kPhysical; ++i) lambda[k](i) += multiplier * stage.grip_state[w][i];
             }
         }
-        Matrix curvature = Matrix::Zero(kControls, kControls);
+        auto &curvature = model->curvature;
+        curvature.setZero(kControls, kControls);
+        Eigen::Matrix<double, kExpansion, kControls> map;
         for (int k = 0; k < kStages; ++k) {
             const auto &stage = lin.stages[k];
             Expansion q = Expansion::Zero();
             for (int m = 0; m < kCore; ++m) q += lambda[k + 1](kCoreIndex[m]) * stage.hessian[m];
             for (int wheel = 0; wheel < 4; ++wheel) {
-                const double multiplier = 2. * grip_weight(p, k + 1) * std::max(0., stage.grip_residual[wheel]);
+                const double multiplier = 2. * grip_weight(p, k + 1) *
+                    evaluation.grip.excess[k][wheel];
                 if (multiplier > 0.) q += multiplier * stage.grip_hessian[wheel];
             }
             const int columns = 2 * k + 2;
-            Eigen::Matrix<double, kExpansion, Eigen::Dynamic> map =
-                Eigen::Matrix<double, kExpansion, Eigen::Dynamic>::Zero(kExpansion, columns);
+            auto active = map.leftCols(columns);
+            active.setZero();
             if (k > 0)
                 for (int i = 0; i < kCore; ++i)
-                    map.row(i) = lin.sensitivity[k - 1].row(kCoreIndex[i]).leftCols(columns);
+                    active.row(i) = lin.sensitivity[k - 1].row(kCoreIndex[i]).leftCols(columns);
             map(kCore, 2 * k) = kSteeringScale;
             map(kCore + 1, 2 * k + 1) = kThrottleScale;
-            curvature.topLeftCorner(columns, columns).noalias() += map.transpose() * q * map;
+            curvature.topLeftCorner(columns, columns).noalias() += active.transpose() * q * active;
         }
         model->hessian += 0.5 * (curvature + curvature.transpose());
     }
@@ -809,7 +804,7 @@ double linearized_violation(const Model &model, const Vector &x)
 }
 
 struct Step {
-    Vector x;
+    Vector x = Vector(kControls);
     bool deadline{};
     int iterations{};
     int rounds{};
@@ -832,30 +827,34 @@ bool solve_step(const Model &model, bool feasible, const Options &options,
     constexpr double kInitialReach = 0.25;  // wall rows this close are started with
     constexpr double kInitialGripReach = 0.05;  // grip rows (loss^2 units) likewise
     const int n = kControls;
-    std::vector<char> physical_in(model.physical.size(), 0), grip_in(model.grip.size(), 0);
+    std::array<bool, 10 * kStages> physical_in{};
+    enum class GripCut : unsigned char { Inactive, Omitted, Included };
+    std::array<GripCut, 4 * kStages> grip_cut{};
     for (size_t i = 0; i < model.physical.size(); ++i)
         physical_in[i] = model.physical[i].margin < kInitialReach;
-    // Grip cuts remain active during restoration.
-    for (size_t i = 0; i < model.grip.size(); ++i)
-        grip_in[i] = model.grip[i].residual > -kInitialGripReach;
+    for (size_t i = 0; i < model.grip.size(); ++i) {
+        const auto &row = model.grip[i];
+        if (row.residual + radius * row.reach_per_radius < 0.) continue;
+        grip_cut[i] = row.residual > -kInitialGripReach ? GripCut::Included : GripCut::Omitted;
+    }
     const Vector lower = model.lower.cwiseMax(-radius), upper = model.upper.cwiseMin(radius);
     const double tolerance =
         std::max(1.e-4, std::min(1.e-2, 1.e-4 * model.gradient.lpNorm<Eigen::Infinity>()));
+    ConvexQp qp;
+    qp.hessian = model.direction_hessian;
+    qp.gradient = model.gradient;
+    qp.lower = lower;
+    qp.upper = upper;
     for (int round = 0; round < 12; ++round) {
         int physical = 0, grip = 0;
-        for (char in : physical_in) physical += in;
-        for (char in : grip_in) grip += in;
+        for (bool in : physical_in) physical += in;
+        for (auto cut : grip_cut) grip += cut == GripCut::Included;
         const int hard = feasible || model.physical_feasible ? physical : 0;
         const int elastic = grip + (feasible ? 0 : physical);
-        ConvexQp qp;
         // The same tracking, command-slew and grip model regularizes
         // restoration. A Euclidean minimum-control correction can move along
         // cost-sensitive null directions and destroy grip while reducing a
         // wall violation. The L1 wall penalty still gives feasibility priority.
-        qp.hessian = model.direction_hessian;
-        qp.gradient = model.gradient;
-        qp.lower = lower;
-        qp.upper = upper;
         qp.hard_jacobian.resize(hard, n);
         qp.hard_margin.resize(hard);
         qp.elastic_jacobian.resize(elastic, n);
@@ -864,7 +863,7 @@ bool solve_step(const Model &model, bool feasible, const Options &options,
         qp.elastic_linear_cost = Vector::Zero(elastic);
         int e = 0, h = 0;
         for (size_t i = 0; i < model.grip.size(); ++i) {
-            if (!grip_in[i]) continue;
+            if (grip_cut[i] != GripCut::Included) continue;
             // t >= residual + slope.x  <=>  -slope.x - residual + t >= 0
             qp.elastic_jacobian.row(e) = -model.grip[i].slope.transpose();
             qp.elastic_margin(e) = -model.grip[i].residual;
@@ -905,9 +904,9 @@ bool solve_step(const Model &model, bool feasible, const Options &options,
                 complete = false;
             }
         for (size_t i = 0; i < model.grip.size(); ++i)
-            if (!grip_in[i] &&
+            if (grip_cut[i] == GripCut::Omitted &&
                 model.grip[i].residual + model.grip[i].slope.dot(step->x) > 0.) {
-                grip_in[i] = 1;
+                grip_cut[i] = GripCut::Included;
                 complete = false;
             }
         if (complete) break;
@@ -1011,21 +1010,25 @@ struct SpeculativeRadius {
     int first;
 };
 
-std::vector<SpeculativeRadius> speculative_radii(bool feasible, double radius,
-                                                const Options &options)
+std::array<SpeculativeRadius, kSpeculativeTrials> speculative_radii(
+    bool feasible, double radius, double minimum_radius, double maximum_radius)
 {
-    std::vector<SpeculativeRadius> radii;
-    radii.reserve(options.speculative_trials);
-    for (int j = 0; j < options.speculative_trials; ++j) {
-        const int exponent = feasible ? -j : options.speculative_trials - 1 - 2 * j;
-        const double value = std::clamp(radius * std::pow(2., exponent),
-            options.minimum_radius, options.maximum_radius);
-        int first = 0;
-        while (first < j && radii[first].value != value) ++first;
-        radii.push_back({value, first});
+    std::array<SpeculativeRadius, kSpeculativeTrials> radii;
+    for (int j = 0; j < kSpeculativeTrials; ++j) {
+        const int exponent = feasible ? -j : kSpeculativeTrials - 1 - 2 * j;
+        const double value = std::clamp(std::ldexp(radius, exponent),
+            minimum_radius, maximum_radius);
+        const int first = j > 0 && radii[j - 1].value == value ? radii[j - 1].first : j;
+        radii[j] = {value, first};
     }
     return radii;
 }
+struct Candidate {
+    double radius{}, predicted{}, actual{-INFINITY}, error{INFINITY};
+    Step step;
+    std::unique_ptr<Snapshot> after = std::make_unique<Snapshot>();
+    bool solved{}, evaluated{};
+};
 } // namespace
 
 // One local search from `seed`.
@@ -1054,6 +1057,9 @@ static bool solve_from_seed(const MpcCycleState_t &initial, double initial_progr
     auto fallback = std::make_unique<Snapshot>();
     auto lin = std::make_unique<Linearization>();
     auto model = std::make_unique<Model>();
+    model->physical.reserve(10 * kStages);
+    model->grip.reserve(4 * kStages);
+    std::array<Candidate, kSpeculativeTrials> candidates;
     if (!rollout(problem, seed, options.same_epoch_nominal, current.get())) {
         result->seed_failure = current->evaluation.failure;
         return false;
@@ -1062,17 +1068,18 @@ static bool solve_from_seed(const MpcCycleState_t &initial, double initial_progr
     result->initial_feasible = current->evaluation.feasible;
     result->initial_cost = current->evaluation.objective;
     result->initial_violation = current->evaluation.violation;
+    result->history.reserve(options.maximum_iterations);
 
     // The radius is the extent over which an exact rollout last confirmed
     // the physical model. Keep it as the search center on a merit change;
     // restoration probes both larger and smaller steps and verifies them.
     double radius = std::clamp(options.radius, options.minimum_radius, options.maximum_radius);
-    double measured_iteration_us = 0.;
+    double minimum_radius = options.minimum_radius;
     bool curvature_done = false;
     load_curvature(options, dt, lin.get());
-    const auto late = [&](double needed_us) {
+    const auto late = [&] {
         return options.deadline_us > 0. &&
-               mpc_cycle_monotonic_time_us() + needed_us >= options.deadline_us;
+               mpc_cycle_monotonic_time_us() >= options.deadline_us;
     };
     // Capped derivative passes are cheap but can misdescribe the plant below a few
     // m/s, where every trial is then rejected; an iteration that no trial survives
@@ -1082,15 +1089,16 @@ static bool solve_from_seed(const MpcCycleState_t &initial, double initial_progr
     exact_configuration->derivative_force_substeps = 0;
     Problem exact_problem = problem;
     exact_problem.configuration = exact_configuration.get();
-    bool exact_derivatives = configuration.derivative_force_substeps == 0 || options.exact_derivatives;
+    const bool startup = configuration.solve_to_stationarity;
+    bool exact_derivatives = startup || configuration.derivative_force_substeps == 0 ||
+        options.exact_derivatives;
+    double regular_pass_us = 0.;
     result->termination = Termination::IterationLimit;
     for (int iteration = 0; iteration < options.maximum_iterations; ++iteration) {
         const bool feasible = current->evaluation.feasible;
-        // Backtracking is charged to the previous iteration. Its elapsed
-        // time is not a lower bound on the next restoration iteration.
-        // Restoration gets the remaining hard budget; stage AD and the QP
-        // still check their absolute deadlines.
-        if (late(feasible && iteration > 0 ? measured_iteration_us : 0.)) {
+        // Stage derivatives, QPs and rollout trials share one absolute deadline.
+        if (late() || (regular_pass_us > 0. && options.deadline_us > 0. &&
+            mpc_cycle_monotonic_time_us() + regular_pass_us >= options.deadline_us)) {
             result->termination = Termination::Deadline;
             break;
         }
@@ -1109,20 +1117,26 @@ static bool solve_from_seed(const MpcCycleState_t &initial, double initial_progr
         // the first iteration's sensitivities; later racing iterations reuse it
         // with refreshed first-order data.
         const bool refresh_curvature = feasible && !curvature_done;
-        PassTimes pass;
         const LinearizeStatus status = linearize(
             exact_derivatives ? exact_problem : problem, current->nominal,
             configuration.model.jacobian_threads,
             options.deadline_us,
             refresh_curvature ? stages_to_expand(options, *lin) : std::vector<int>{},
-            lin.get(), &pass);
-        const double curvature_ms = pass.curvature_ms;
+            lin.get());
         curvature_done = curvature_done || refresh_curvature;
         lin->curvature = feasible;
         record.linearization_ms = elapsed_ms(lin_begin);
         if (status != LinearizeStatus::Ok) {
             result->termination = status == LinearizeStatus::Deadline
                                       ? Termination::Deadline : Termination::LinearizationFailed;
+            record.total_ms = elapsed_ms(begin);
+            result->history.push_back(record);
+            break;
+        }
+        if (late()) {
+            result->termination = Termination::Deadline;
+            record.total_ms = elapsed_ms(begin);
+            result->history.push_back(record);
             break;
         }
         const auto model_begin = std::chrono::steady_clock::now();
@@ -1130,7 +1144,13 @@ static bool solve_from_seed(const MpcCycleState_t &initial, double initial_progr
         record.model_ms = elapsed_ms(model_begin);
         if (!modelled) {
             result->termination = Termination::LinearizationFailed;
+            record.total_ms = elapsed_ms(begin);
+            result->history.push_back(record);
             break;
+        }
+        if (!refresh_curvature) {
+            const double pass_us = (record.linearization_ms + record.model_ms) * 1000.;
+            regular_pass_us = regular_pass_us > 0. ? std::min(regular_pass_us, pass_us) : pass_us;
         }
         // Use the QP's same objective during exact acceptance. Judging only
         // wall violation can trade a fraction of a millimeter of reserve for
@@ -1145,24 +1165,16 @@ static bool solve_from_seed(const MpcCycleState_t &initial, double initial_progr
             // accurate decrease; restoration takes a feasible trial with the
             // lowest cost. Otherwise measured cost curvature (racing only) and
             // wall secants correct the model before the radius is shrunk.
-            struct Candidate {
-                double radius{}, predicted{}, actual{-INFINITY}, error{INFINITY};
-                Step step;
-                std::unique_ptr<Snapshot> after = std::make_unique<Snapshot>();
-                bool solved{}, evaluated{};
-            };
-            std::vector<Candidate> candidates(options.speculative_trials);
-            Model corrected;
-            const Model *active = model.get();
             int corrections = 0;
+            double largest_radius = radius;
+            bool exploring_larger_radii = false;
             // Retain the best exact decrease while searching: racing can fall
             // back outside the accuracy gate; restoration can return its best
             // merit-decreasing trial if no feasible step fits before the deadline.
-            int fallback_from = -1;
             double fallback_actual = 0.;
             Iteration fallback_record;
-            double round_ms_seen = 0.;
             const auto fill = [&](const Candidate &c, Iteration *out) {
+                out->trial_evaluated = true;
                 out->radius = c.radius;
                 out->step_inf = c.step.x.lpNorm<Eigen::Infinity>();
                 out->radius_active = out->step_inf >= 0.99 * c.radius;
@@ -1181,40 +1193,44 @@ static bool solve_from_seed(const MpcCycleState_t &initial, double initial_progr
                 // the measured error; it may grow at most fourfold per step.
                 const double fit = r.step_inf * std::sqrt(
                     .5 * options.accuracy_tolerance / std::max(error, 1.e-3 * options.accuracy_tolerance));
-                return std::clamp(std::min(4. * r.radius, fit), options.minimum_radius,
+                return std::clamp(std::min(4. * r.radius, fit), minimum_radius,
                                   options.maximum_radius);
             };
             for (int round = 0; round < options.maximum_rounds && !accepted && !stop; ++round) {
-                if (late(1000. * round_ms_seen)) {
+                if (late()) {
                     result->termination = Termination::Deadline;
                     stop = true;
                     break;
                 }
                 const auto round_begin = std::chrono::steady_clock::now();
                 // Equal clamped radii share their first trial; candidate order
-                // still governs ties, corrections and logical trial counts.
-                const auto radii = speculative_radii(feasible, radius, options);
-                for (int j = 0; j < options.speculative_trials; ++j) {
+                // still governs ties and corrections.
+                const auto radii = speculative_radii(feasible, radius, minimum_radius,
+                                                     options.maximum_radius);
+                largest_radius = std::max(largest_radius, radii[0].value);
+                for (int j = 0; j < kSpeculativeTrials; ++j) {
                     auto &c = candidates[j];
                     // A changed measurement can require a correction larger
                     // than the last racing step. Probe on both sides of that
                     // earned radius instead of resetting it to a fixed value
                     // or only shrinking a step that cannot reach feasibility.
                     c.radius = radii[j].value;
-                    c.step = Step{};
+                    c.step.iterations = c.step.rounds = 0;
+                    c.step.qp_ms = 0.;
+                    c.step.deadline = false;
                     c.solved = c.evaluated = false;
                     c.actual = -INFINITY;
                     c.error = INFINITY;
                 }
-#pragma omp parallel for num_threads(options.speculative_trials) schedule(static, 1)
-                for (int j = 0; j < options.speculative_trials; ++j) {
+#pragma omp parallel for num_threads(kSpeculativeTrials) schedule(static, 1)
+                for (int j = 0; j < kSpeculativeTrials; ++j) {
                     if (radii[j].first != j) continue;
                     auto &c = candidates[j];
-                    c.solved = solve_step(*active, feasible, options, c.radius, &c.step);
+                    c.solved = solve_step(*model, feasible, options, c.radius, &c.step);
                     if (!c.solved) continue;
                     c.predicted = c.step.predicted_reduction + (feasible ? 0. :
                         options.violation_penalty * (current->evaluation.violation -
-                            linearized_violation(*active, c.step.x)));
+                            linearized_violation(*model, c.step.x)));
                     if (!(c.predicted > 1.e-9 * scale_value)) continue;
                     MpcModelControl_t controls[kStages];
                     controls_after_step(*current, c.step.x, 1., configuration.model, controls);
@@ -1222,17 +1238,20 @@ static bool solve_from_seed(const MpcCycleState_t &initial, double initial_progr
                     if (!c.evaluated) continue;
                     c.actual = feasible
                         ? (c.after->evaluation.feasible ? origin - c.after->evaluation.objective : -INFINITY)
-                        : (current->evaluation.physical_feasible && !c.after->evaluation.physical_feasible
+                        : ((current->evaluation.physical_feasible && !c.after->evaluation.physical_feasible) ||
+                           (current->evaluation.publishable && !c.after->evaluation.publishable)
                             ? -INFINITY : origin - c.after->evaluation.objective -
                                 options.violation_penalty * c.after->evaluation.violation);
                     c.error = std::abs(c.predicted - c.actual) / scale_value;
                 }
-                round_ms_seen = elapsed_ms(round_begin);
                 record.attempts = round + 1;
-                record.rollout_ms += round_ms_seen;
+                record.rollout_ms += elapsed_ms(round_begin);
                 bool deadline = false;
-                for (int j = 0; j < options.speculative_trials; ++j) {
-                    const auto &c = candidates[radii[j].first];
+                int distinct_trials = 0;
+                for (int j = 0; j < kSpeculativeTrials; ++j) {
+                    if (radii[j].first != j) continue;
+                    ++distinct_trials;
+                    const auto &c = candidates[j];
                     record.qp_ms = std::max(record.qp_ms, c.step.qp_ms);
                     record.qp_iterations += c.step.iterations;
                     record.qp_rounds = std::max(record.qp_rounds, c.step.rounds);
@@ -1242,47 +1261,53 @@ static bool solve_from_seed(const MpcCycleState_t &initial, double initial_progr
                 record.qp_converged = candidates[0].solved;
                 // A trial abandoned inside its rollout is the same event as a
                 // QP stopped by the clock.
-                deadline = deadline || late(0.);
+                deadline = deadline || late();
                 if (deadline) {
                     result->termination = Termination::Deadline;
                     stop = true;
                     // Other workers may already have verified a usable step.
                     // Keep those results before honoring the batch deadline.
                 }
-                if (candidates[0].solved &&
-                    !(candidates[0].predicted > 1.e-9 * scale_value)) {
-                    // Nothing is left that the local model can improve.
+                const auto &head = candidates[0];
+                const double cost_tolerance = 1.e-3 * scale_value;
+                const bool stationary_cost = head.evaluated &&
+                    head.radius == minimum_radius &&
+                    std::abs(head.predicted) <= cost_tolerance &&
+                    std::abs(head.actual) <= cost_tolerance;
+                const bool converged = startup
+                    ? feasible && fallback_actual <= cost_tolerance &&
+                        (std::abs(head.predicted) <= 1.e-9 * scale_value || stationary_cost)
+                    : !(head.predicted > 1.e-9 * scale_value);
+                if (head.solved && converged) {
+                    // At the minimum radius the exact and model costs agree
+                    // with the incumbent to the startup cost tolerance.
                     result->termination = Termination::Converged;
                     result->converged = true;
                     stop = true;
                     break;
                 }
-                int chosen = -1, lead = -1;
-                for (int j = 0; j < options.speculative_trials; ++j) {
-                    const auto &c = candidates[radii[j].first];
+                int chosen = -1, lead = -1, retained = -1;
+                for (int j = 0; j < kSpeculativeTrials; ++j) {
+                    if (radii[j].first != j) continue;
+                    const auto &c = candidates[j];
                     if (!c.evaluated) continue;
-                    if (lead < 0 || (!feasible && c.actual > candidates[radii[lead].first].actual)) lead = j;
+                    if (lead < 0 || (!feasible && c.actual > candidates[lead].actual)) lead = j;
                     const bool decrease = c.actual > options.sufficient_decrease * c.predicted &&
                         c.actual > 32. * std::numeric_limits<double>::epsilon() * scale_value;
                     const bool qualified = feasible ? c.error <= options.accuracy_tolerance
-                                                     : c.after->evaluation.feasible;
+                        : (current->evaluation.publishable ? c.after->evaluation.feasible
+                                                          : c.after->evaluation.publishable);
                     if (decrease && qualified &&
-                        (chosen < 0 || (feasible ? c.actual > candidates[radii[chosen].first].actual
-                            : c.after->evaluation.objective < candidates[radii[chosen].first].after->evaluation.objective)))
+                        (chosen < 0 || (feasible ? c.actual > candidates[chosen].actual
+                            : c.after->evaluation.objective < candidates[chosen].after->evaluation.objective)))
                         chosen = j;
                     else if (decrease && !qualified && c.actual > fallback_actual) {
-                        fill(c, &fallback_record);
-                        // Keep the measured trial intact: this same candidate
-                        // supplies the wall secants below when the round has
-                        // no accurate step. Copy its snapshot so both paths
-                        // use the evaluated rollout.
-                        *fallback = *c.after;
+                        retained = j;
                         fallback_actual = c.actual;
-                        fallback_from = j;
                     }
                 }
                 if (chosen >= 0) {
-                    auto &c = candidates[radii[chosen].first];
+                    auto &c = candidates[chosen];
                     fill(c, &record);
                     std::swap(trial, c.after);
                     if (feasible)
@@ -1293,33 +1318,59 @@ static bool solve_from_seed(const MpcCycleState_t &initial, double initial_progr
                     accepted = true;
                     break;
                 }
-                if (stop) break;
-                // Restoration takes the best verified merit decrease as soon as no trial
-                // reaches feasibility: further rounds cost a whole iteration each.
-                if (!feasible && fallback_from >= 0) break;
-                if (lead >= 0 && corrections < options.maximum_corrections &&
-                    (feasible || candidates[radii[lead].first].actual > 0.)) {
-                    const auto &c = candidates[radii[lead].first];
-                    if (corrections == 0) corrected = *model;
-                    if (feasible) {
-                        add_measurement(*c.after, c.step.x, c.predicted, c.actual, &corrected);
-                        reflect(&corrected);
+                const bool restored_merit = !feasible && fallback_actual > 0.;
+                if (!stop && !restored_merit) {
+                    const double contracted = std::max(minimum_radius,
+                        std::ldexp(radius, -kSpeculativeTrials));
+                    if (!startup && (exploring_larger_radii || (contracted == radius &&
+                        fallback_actual <= 0.))) {
+                        // A branch change can make all representable small steps
+                        // increase the exact merit. Probe the untested part of
+                        // the trust box with the same local model and acceptance.
+                        const double expanded = std::min(options.maximum_radius,
+                            std::ldexp(largest_radius, kSpeculativeTrials));
+                        record.rejected_trials += distinct_trials;
+                        if (expanded <= largest_radius || round + 1 == options.maximum_rounds)
+                            break;
+                        if (corrections && !build_model(problem, *current, *lin, model.get())) {
+                            result->termination = Termination::LinearizationFailed;
+                            stop = true;
+                            break;
+                        }
+                        corrections = 0;
+                        radius = expanded;
+                        exploring_larger_radii = true;
+                    } else if (lead >= 0 && corrections < options.maximum_corrections &&
+                        (feasible || candidates[lead].actual > 0.)) {
+                        const auto &c = candidates[lead];
+                        if (feasible) {
+                            add_measurement(*c.after, c.step.x, c.predicted, c.actual, model.get());
+                            reflect(model.get());
+                        } else {
+                            correct_wall_rows(*c.after, c.step.x, model.get());
+                        }
+                        ++corrections;
+                        record.rejected_trials += distinct_trials;
+                    } else if (contracted < radius) {
+                        radius = contracted;
+                        record.rejected_trials += distinct_trials;
                     } else {
-                        correct_wall_rows(*c.after, c.step.x, &corrected);
+                        record.rejected_trials += distinct_trials;
+                        if (fallback_actual <= 0.) break;
                     }
-                    active = &corrected;
-                    ++corrections;
-                } else {
-                    radius = std::max(options.minimum_radius,
-                                      radius * std::pow(.5, options.speculative_trials));
                 }
-                record.rejected_trials += options.speculative_trials;
+                if (retained >= 0) {
+                    fill(candidates[retained], &fallback_record);
+                    std::swap(fallback, candidates[retained].after);
+                }
+                if (stop || restored_merit) break;
             }
             record.corrections = corrections;
-            if (!accepted && fallback_from >= 0) {
+            if (!accepted && fallback_actual > 0.) {
                 // Neither merit may discard its best verified improvement
                 // merely because the fully qualified search ran out of time.
                 std::swap(trial, fallback);
+                record.trial_evaluated = true;
                 record.radius = fallback_record.radius;
                 record.step_inf = fallback_record.step_inf;
                 record.radius_active = fallback_record.radius_active;
@@ -1335,18 +1386,21 @@ static bool solve_from_seed(const MpcCycleState_t &initial, double initial_progr
                                      scale_value;
                 if (feasible)
                     radius = std::clamp(std::min(.9 * record.step_inf, carried(record, error)),
-                                        options.minimum_radius, options.maximum_radius);
+                                        minimum_radius, options.maximum_radius);
                 else
                     radius = std::clamp(record.ratio < .25 ? .25 * record.step_inf
                         : (record.ratio > .75 && record.radius_active ? 2. * record.radius
                                                                      : record.radius),
-                        options.minimum_radius, options.maximum_radius);
+                        minimum_radius, options.maximum_radius);
                 accepted = true;
+            } else if (!accepted && record.attempts && candidates[0].evaluated) {
+                fill(candidates[0], &record);
             }
         }
         record.accepted = accepted;
         record.accurate = accepted && (!feasible || std::abs(record.predicted_reduction -
             record.actual_reduction) <= options.accuracy_tolerance * scale_value);
+        record.total_ms = elapsed_ms(begin);
         if (accepted) {
             std::swap(current, trial);
             ++result->accepted_iterations;
@@ -1357,13 +1411,16 @@ static bool solve_from_seed(const MpcCycleState_t &initial, double initial_progr
             radius = radius_before;
             result->history.push_back(record);
             continue;
+        } else if (!stop && startup && minimum_radius == options.minimum_radius) {
+            // Verify stationarity at a finer radius if the startup plan
+            // reaches a plant branch boundary on the racing grid.
+            minimum_radius *= .5;
+            radius = minimum_radius;
+            result->history.push_back(record);
+            continue;
         } else if (!stop) {
             result->termination = Termination::RadiusCollapsed;
         }
-        record.total_ms = elapsed_ms(begin);
-        // The next iteration resembles this one without the cycle's one-off
-        // curvature refresh.
-        measured_iteration_us = 1150. * (record.total_ms - curvature_ms);
         result->history.push_back(record);
         if (stop || !accepted) break;
     }
@@ -1391,11 +1448,10 @@ bool solve(const MpcCycleState_t &initial, double initial_progress,
     // The warm start can sit in a basin whose restoration stalls outside the
     // wall (the L1 correction stops at a local infeasible stationary point) while a
     // feasible plan exists: a coasting plan usually is one. Restart from it when the
-    // search ended with a plan the publication check would reject, even out of time
-    // (the seed is integrated whatever the clock says, which alone can yield a
-    // publishable plan). A plan that misses only the clearance reserve stays: the
-    // coasting plan is much slower. Every other cycle pays nothing.
-    if (result->final_publishable) return true;
+    // search ends with an unpublishable plan and time remains for restoration.
+    if (configuration.solve_to_stationarity || result->final_publishable ||
+        (options.deadline_us > 0. && mpc_cycle_monotonic_time_us() >= options.deadline_us))
+        return true;
     MpcModelControl_t coasting[kStages];
     std::copy_n(seed, kStages, coasting);
     for (auto &control : coasting) control.throttle_command = MPC_THROTTLE_MIN_DRIVE;

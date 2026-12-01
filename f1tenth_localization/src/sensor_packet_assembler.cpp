@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <iterator>
-#include <stdexcept>
 
 namespace f1tenth_localization
 {
@@ -15,11 +14,9 @@ void SensorPacketAssembler::set_packet_callback(PacketCallback callback)
 void SensorPacketAssembler::reset()
 {
   pending_.clear();
-  has_processed_packet_ = false;
   packet_drop_count_ = 0;
   packet_coherence_fault_count_ = 0;
   diagnostics_ = {};
-  highest_emitted_source_stamp_ns_ = 0;
 }
 
 std::uint64_t SensorPacketAssembler::packet_drop_count() const noexcept
@@ -52,7 +49,9 @@ void SensorPacketAssembler::update_packet(int64_t source_stamp_ns, Update && upd
   process_ready_packets();
   if (pending_.size() > kMaximumPendingPackets) {
     ++packet_coherence_fault_count_;
-    throw std::runtime_error("sensor epoch backlog overflow; cannot skip a physical interval");
+    pending_.erase(pending_.begin());
+    ++packet_drop_count_;
+    ++diagnostics_.incomplete_packet_drop_count;
   }
 }
 
@@ -72,9 +71,16 @@ void SensorPacketAssembler::add_encoder_sample(
 
 void SensorPacketAssembler::add_imu_sample(
   int64_t source_stamp_ns, double ax, double ay, double yaw_rate, double yaw,
-  double roll, double pitch, double roll_rate, double pitch_rate)
+  double roll, double pitch, double roll_rate, double pitch_rate,
+  double quaternion_x, double quaternion_y, double quaternion_z, double quaternion_w,
+  double az)
 {
   update_packet(source_stamp_ns, [=](SensorPacket & packet) {
+    packet.quaternion_x = quaternion_x;
+    packet.quaternion_y = quaternion_y;
+    packet.quaternion_z = quaternion_z;
+    packet.quaternion_w = quaternion_w;
+    packet.az_mps2 = az;
     packet.ax_mps2 = ax;
     packet.ay_mps2 = ay;
     packet.yaw_rate_radps = yaw_rate;
@@ -89,59 +95,28 @@ void SensorPacketAssembler::add_imu_sample(
 
 void SensorPacketAssembler::process_ready_packets()
 {
-  for (auto it = pending_.begin(); it != pending_.end();) {
-    if (!it->second.complete()) {
-      ++it;
-      continue;
-    }
-    const SensorPacket packet = it->second;
+  const auto ready = std::find_if(pending_.begin(), pending_.end(),
+      [](const auto & entry) {return entry.second.complete();});
+  if (ready == pending_.end()) return;
 
-    const auto reorder_depth = static_cast<std::uint64_t>(std::distance(pending_.begin(), it));
-    diagnostics_.maximum_reorder_depth = std::max(
-      diagnostics_.maximum_reorder_depth, reorder_depth);
-    if (reorder_depth > 0) {
-      const auto reorder_time_ns = packet.stamp_ns - pending_.begin()->first;
-      diagnostics_.maximum_reorder_time_ns = std::max(
-        diagnostics_.maximum_reorder_time_ns, reorder_time_ns);
-      // The source observer integrates one 25 ms physical interval per
-      // packet. Bypassing an earlier incomplete packet loses that interval;
-      // dropping its later completion cannot repair the hidden state.
-      ++it;
-      continue;
-    }
-
-    bool stale_packet = false;
-    if (diagnostics_.last_emitted_source_stamp_ns > 0) {
-      if (packet.stamp_ns < diagnostics_.last_emitted_source_stamp_ns) {
-        ++diagnostics_.source_reversal_count;
-        stale_packet = true;
-      } else if (packet.stamp_ns == diagnostics_.last_emitted_source_stamp_ns) {
-        ++diagnostics_.duplicate_source_count;
-        stale_packet = true;
-      }
-    }
-    if (highest_emitted_source_stamp_ns_ > 0 &&
-      packet.stamp_ns < highest_emitted_source_stamp_ns_)
-    {
-      ++diagnostics_.late_completed_packet_count;
-    }
-    it = pending_.erase(it);
-    if (stale_packet) {
-      ++packet_drop_count_;
-      continue;
-    }
-    highest_emitted_source_stamp_ns_ = packet.stamp_ns;
-    diagnostics_.last_emitted_source_stamp_ns = packet.stamp_ns;
-    process_packet(packet);
+  const SensorPacket packet = ready->second;
+  const auto depth = static_cast<std::uint64_t>(std::distance(pending_.begin(), ready));
+  diagnostics_.maximum_reorder_depth = std::max(diagnostics_.maximum_reorder_depth, depth);
+  diagnostics_.maximum_reorder_time_ns = std::max(
+    diagnostics_.maximum_reorder_time_ns, packet.stamp_ns - pending_.begin()->first);
+  const auto last = diagnostics_.last_emitted_source_stamp_ns;
+  pending_.erase(pending_.begin(), std::next(ready));
+  packet_drop_count_ += depth;
+  diagnostics_.incomplete_packet_drop_count += depth;
+  if (packet.stamp_ns <= last) {
+    diagnostics_.source_reversal_count += packet.stamp_ns < last;
+    diagnostics_.late_completed_packet_count += packet.stamp_ns < last;
+    diagnostics_.duplicate_source_count += packet.stamp_ns == last;
+    ++packet_drop_count_;
+    return;
   }
-}
-
-void SensorPacketAssembler::process_packet(const SensorPacket & packet)
-{
-  has_processed_packet_ = true;
-  if (packet_callback_) {
-    packet_callback_(packet);
-  }
+  diagnostics_.last_emitted_source_stamp_ns = packet.stamp_ns;
+  if (packet_callback_) packet_callback_(packet);
 }
 
 }  // namespace f1tenth_localization

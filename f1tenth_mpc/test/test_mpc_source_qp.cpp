@@ -63,6 +63,26 @@ TEST(SourceQp, HardRowIsRespected)
     EXPECT_NEAR(result.step(1), 1., 1.e-6);
 }
 
+TEST(SourceQp, PredictorCorrectorHandlesHardAndElasticRowsTogether)
+{
+    ConvexQp qp = unconstrained(Eigen::Vector2d(1., 1.), Eigen::Vector2d(.3, -2.));
+    qp.hard_jacobian.resize(1, 2);
+    qp.hard_jacobian << 1., 0.;
+    qp.hard_margin = VectorXd::Constant(1, -.8);
+    qp.elastic_jacobian.resize(1, 2);
+    qp.elastic_jacobian << 0., -1.;
+    qp.elastic_margin = VectorXd::Zero(1);
+    qp.elastic_weight = VectorXd::Constant(1, 2.);
+    qp.elastic_linear_cost = VectorXd::Zero(1);
+    ConvexQpResult result;
+    ASSERT_TRUE(solve_convex_qp(qp, 60, 1.e-9, &result));
+    ASSERT_TRUE(result.converged);
+    EXPECT_NEAR(result.step(0), .8, 1.e-8);
+    EXPECT_NEAR(result.step(1), 2. / 3., 1.e-8);
+    EXPECT_LE(result.primal_residual, 1.e-8);
+    EXPECT_LE(result.dual_residual, 1.e-9);
+}
+
 TEST(SourceQp, ElasticRowWithoutLinearCostIsAnExactSquaredHinge)
 {
     // minimize 1/2 x^2 - x + 1/2 w max(0, x - 0.5)^2 with the row

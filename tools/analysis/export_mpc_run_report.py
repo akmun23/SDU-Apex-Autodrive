@@ -20,9 +20,7 @@ from typing import Any
 try:
     from tools.analysis import evaluate_mpc_bag as evaluator
 except ModuleNotFoundError:
-    # Preserve the established `python tools/analysis/export_mpc_run_report.py ...`
-    # invocation where the script directory, rather than the repo root, is
-    # sys.path[0].
+    # Direct script execution imports the evaluator from the same directory.
     import evaluate_mpc_bag as evaluator
 
 
@@ -389,7 +387,7 @@ def _cycle_row(
         "throttle_command_delta": (throttle - nominal_throttle
             if throttle is not None and nominal_throttle is not None else None),
         "solver_status": termination,
-        "solver_stop_reason": termination,
+        "solver_stop_reason": "radius_collapsed" if solver.get("radius_collapsed") else termination,
         "sqp_iterations_attempted": solver.get("sqp_iterations_attempted"),
         "sqp_iterations_accepted": solver.get("sqp_iterations_accepted"),
         "source_trials": solver.get("source_exact_nlp_source_trials"),

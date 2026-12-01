@@ -47,6 +47,19 @@ case "$track" in
     ;;
   *) echo "Unknown track: $track" >&2; exit 2 ;;
 esac
+# The hardware is compute constrained: trials never run on a throttled profile.
+if command -v powerprofilesctl >/dev/null &&
+    [[ "$(powerprofilesctl get)" != performance ]]; then
+  echo "Trials require the host Performance power profile (powerprofilesctl set performance)." >&2
+  exit 2
+fi
+# An experiment overlay replaces the track's AMCL overlay. It must be a complete overlay
+# (for the competition track it includes the amcl_iros.yaml spawn prior).
+if [[ -n "${SDU_APEX_TRIAL_AMCL_OVERLAY:-}" ]]; then
+  [[ -f "$SDU_APEX_TRIAL_AMCL_OVERLAY" ]] || { echo 'Missing AMCL experiment overlay' >&2; exit 2; }
+  amcl_overlay="$SDU_APEX_TRIAL_AMCL_OVERLAY"
+  [[ "$track" == competition ]] && amcl_config="$amcl_overlay"
+fi
 # This profile belongs to the trial supervisor, which owns all three containers.
 # Reserve complete physical cores; never assume this numbering on another host.
 trial_cpu_topology_supported() {
@@ -139,6 +152,7 @@ PY_LATENCY_MANIFEST
 set -- --config "mpc=$mpc_config" --config "amcl=$amcl_config"
 cp -- "$mpc_config" "$run_dir/mpc_parameters.yaml"
 cp -- "$amcl_config" "$run_dir/amcl_parameters.yaml"
+[[ -n "${SDU_APEX_TRIAL_AMCL_OVERLAY:-}" ]] && cp -- "$amcl_overlay" "$run_dir/amcl_overlay.yaml"
 mpc_overlay="${SDU_APEX_MPC_PARAMETER_OVERLAY:-}"
 if [[ -n "$mpc_overlay" ]]; then
   [[ -f "$mpc_overlay" ]] || { echo 'Missing MPC overlay' >&2; exit 2; }
@@ -164,6 +178,7 @@ PY
   printf 'controller_container=%s\nros_background=%s\nmpc=%s\nsimulator=%s\nrecorder=%s\njacobian_workers=%s\n' \
     "$controller_cpuset" "$runtime_affinity" "${SDU_APEX_MPC_CPUSET_CPUS:-}" \
     "${SDU_APEX_SIM_RUNTIME_AFFINITY_CPUS:-}" "${SDU_APEX_RECORDER_CPUSET_CPUS:-}" "$jacobian_workers"
+  printf 'power_profile=%s\n' "$(powerprofilesctl get 2>/dev/null || echo unavailable)"
   env | sort | rg '^(OMP_|GOMP_)' || true
 } > "$run_dir/cpu_isolation.txt"
 # The manifest records the simulator image the run actually uses: the IROS
@@ -189,6 +204,10 @@ python3 tools/analysis/write_run_manifest.py --run-id "$run_id" \
   --jacobian-workers "$jacobian_workers"
 
 cleanup() {
+  if [[ -n "${host_monitor_job:-}" ]]; then
+    kill "$host_monitor_job" 2>/dev/null || true
+    wait "$host_monitor_job" 2>/dev/null || true
+  fi
   docker stop --timeout 0 "$simulator" >/dev/null 2>&1 || true
   docker kill --signal SIGINT "$recorder" "$controller" >/dev/null 2>&1 || true
 }
@@ -235,6 +254,16 @@ docker exec "$controller" "${reset_prefix[@]}" bash -lc \
   >"$run_dir/reset.log" 2>&1 &
 reset_job=$!
 wait_log "$run_dir/controller.log" 'reset ROS callback: True'
+monitor_args=()
+if [[ -n "${SDU_APEX_MPC_CPUSET_CPUS:-}" ]]; then
+  monitor_args+=(--mpc-cpus "$SDU_APEX_MPC_CPUSET_CPUS")
+fi
+if [[ -n "${SDU_APEX_SIM_RUNTIME_AFFINITY_CPUS:-}" ]]; then
+  monitor_args+=(--monitor-cpus "$SDU_APEX_SIM_RUNTIME_AFFINITY_CPUS")
+fi
+python3 tools/sim/monitor_trial_host.py "${monitor_args[@]}" "$run_dir/host_scheduler.jsonl" \
+  >"$run_dir/host_scheduler.log" 2>&1 &
+host_monitor_job=$!
 sim_track=practice
 [[ "$track" == competition ]] && sim_track=iros
 env SDU_APEX_SIM_TRACK="$sim_track" SDU_APEX_SIM_MODE=batchmode \

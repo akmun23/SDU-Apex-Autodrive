@@ -72,6 +72,11 @@ exec docker run --rm --log-driver=none --name "${container}" \
       /odom/unity_plant_state \
       /odom/bridge_request_command \
       /odom/bridge_actuator_feedback \
+      /odom/bridge_stats \
+      /mpc/diagnostics \
+      /autodrive/roboracer_1/lap_count \
+      /autodrive/roboracer_1/last_lap_time \
+      /autodrive/roboracer_1/collision_count \
       /mpc/drive_command \
       /actuators/drive_command \
       /map >/dev/null 2>&1

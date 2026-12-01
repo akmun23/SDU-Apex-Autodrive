@@ -101,18 +101,6 @@ typedef struct
 extern "C" {
 #endif
 
-/* Canonical physical MPC <-> 26-coordinate source conversion.
- * The vehicle dynamics use this same conversion. Import
- * changes only physical state coordinates; path errors, actuator history
- * and source-initialized flags remain owned by the caller.
- */
-int vehicle_model_pack_source_state(
-    const MpcModelState_t *state,
-    double source_state[UNITY_SOURCE_PLANT_STATE_SIZE]);
-int vehicle_model_inject_source_state(
-    MpcModelState_t *state,
-    const double source_state[UNITY_SOURCE_PLANT_STATE_SIZE]);
-
 /* Full 26-channel source-plant tangent integration in 28 independent
  * directions. The caller seeds and receives all wheel/suspension/sticky-tire
  * history coordinates plus body displacement. grip_residual[w] is the signed
@@ -163,9 +151,7 @@ int vehicle_model_queue_command(
     float throttle_command,
     int throttle_valid);
 
-VehicleParameters_t vehicle_model_default_parameters(void);
 VehicleParameters_t vehicle_model_get_parameters(void);
-int vehicle_model_set_parameters(const VehicleParameters_t *parameters);
 
 /* Geometric initial steering seed. The four-wheel plant computes yaw response. */
 float vehicle_model_steering_for_curvature(float curvature_radpm);

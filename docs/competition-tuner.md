@@ -14,7 +14,7 @@ By default, the controller uses `sdu-apex-autodrive:competition`, the image buil
 
 Unity's Restart button does not reload MPC parameters. The controller declares these ROS 2 parameters at startup and does not update them through runtime parameter callbacks. The tuner restarts the complete controller process to load the parameters and avoid reusing a solver warm start after changing the objective.
 
-If Unity requires reconnection after a controller restart, press Connect again. Unity may keep applying an old command until the bridge reconnects. Apply changes only when the car is stopped.
+If Unity requires reconnection after a controller restart, press Connect again. Unity may hold the last command until the bridge reconnects. Apply changes only when the car is stopped.
 
 ## Files and controls
 

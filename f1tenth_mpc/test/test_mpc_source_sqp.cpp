@@ -401,7 +401,6 @@ TEST(SourceSqp, SinglePassGripAndCachedModelCostMatchExplicitArithmetic)
             for (int wheel = 0; wheel < 4; ++wheel) {
                 const double residual = (k + wheel) % 3 == 0 ? -.01 : .0013 * (k + 1) * (wheel + 1);
                 at->nominal.states[k + 1].incoming_wheel_grip_loss[wheel] = tolerance + residual;
-                lin->stages[k].grip_residual[wheel] = residual;
                 lin->stages[k].grip_control[wheel][1] = .01 * (wheel + 1);
             }
         ExplicitPlanMetrics expected;
@@ -413,6 +412,7 @@ TEST(SourceSqp, SinglePassGripAndCachedModelCostMatchExplicitArithmetic)
             for (int wheel = 0; wheel < 4; ++wheel)
                 EXPECT_EQ(at->evaluation.grip.excess[k][wheel], expected.grip.excess[k][wheel]);
         ASSERT_TRUE(build_model(p, *at, *lin, &model));
+        EXPECT_EQ(model.nominal_grip_cost, at->evaluation.grip.cost);
         double explicit_nominal_cost = 0.;
         for (const auto &row : model.grip)
             explicit_nominal_cost += row.weight * row.clipped * row.clipped;
@@ -425,10 +425,10 @@ TEST(SourceSqp, SinglePassGripAndCachedModelCostMatchExplicitArithmetic)
             Step step;
             Options options;
             ASSERT_TRUE(solve_step(corrected, true, options, radius, &step));
-            const double old_prediction = -(corrected.gradient.dot(step.x) +
+            const double explicit_prediction = -(corrected.gradient.dot(step.x) +
                 0.5 * step.x.dot(corrected.hessian * step.x) +
                 grip_model_cost(corrected, step.x) - explicit_nominal_cost);
-            EXPECT_EQ(step.predicted_reduction, old_prediction);
+            EXPECT_EQ(step.predicted_reduction, explicit_prediction);
         }
     }
 }
@@ -450,7 +450,7 @@ TEST(SourceSqp, ValidationMetricsAndGeometryMatchExplicitScoring)
         auto checked = std::make_unique<MpcCycleNominal_t>(exact->nominal);
         checked->states[1].plant.u = NAN;
         checked->progress[1] = NAN;
-        MpcCyclePlanMetrics_t metrics{-1., -1.f};
+        MpcCyclePlanMetrics_t metrics{-1., -1.f, 0};
         int failed = 99;
         ASSERT_EQ(mpc_cycle_validate_candidate_plan(&start.initial, p.progress, start.controls,
             p.trajectory, p.trajectory_count, p.lap_length, kStages, p.dt, &start.cfg,
@@ -508,7 +508,7 @@ TEST(SourceSqp, ValidationFailuresKeepTheirStageAndLeaveMetricsUnwritten)
         MpcModelControl_t controls[kStages];
         std::copy_n(start.controls, kStages, controls);
         controls[stage].throttle_command = 2.f;
-        MpcCyclePlanMetrics_t metrics{3.125, .25f};
+        MpcCyclePlanMetrics_t metrics{3.125, .25f, 0};
         int failed = 99;
         EXPECT_EQ(mpc_cycle_validate_candidate_plan(&start.initial, p.progress, controls,
             p.trajectory, p.trajectory_count, p.lap_length, kStages, p.dt, &start.cfg,
@@ -519,7 +519,7 @@ TEST(SourceSqp, ValidationFailuresKeepTheirStageAndLeaveMetricsUnwritten)
         EXPECT_EQ(metrics.minimum_corridor_slack_m, .25f);
     }
     start.schedule.valid = 0;
-    MpcCyclePlanMetrics_t metrics{3.125, .25f};
+    MpcCyclePlanMetrics_t metrics{3.125, .25f, 0};
     int failed = 99;
     EXPECT_EQ(mpc_cycle_validate_candidate_plan(&start.initial, p.progress, start.controls,
         p.trajectory, p.trajectory_count, p.lap_length, kStages, p.dt, &start.cfg,
@@ -551,10 +551,10 @@ TEST(SourceSqp, PublicationMatchesIndependentValidationAndExplicitRescoring)
         const Problem p{&start.initial, .5, start.track, start.count, start.lap, .025f, &physical};
         auto checked = std::make_unique<MpcCycleNominal_t>();
         int failed = -1;
-        const auto old_validation = mpc_cycle_validate_candidate_plan(&start.initial, .5,
+        const auto validation = mpc_cycle_validate_candidate_plan(&start.initial, .5,
             result->source_optimized_controls, start.track, start.count, start.lap,
             kStages, .025f, &physical, checked.get(), nullptr, &failed);
-        const bool feasible = old_validation == MPC_CYCLE_ROLLOUT_OK && checked->valid;
+        const bool feasible = validation == MPC_CYCLE_ROLLOUT_OK && checked->valid;
         if (!feasible) {
             auto fallback = std::make_unique<Snapshot>();
             ASSERT_TRUE(rollout(p, result->source_optimized_controls, nullptr, fallback.get()));
@@ -562,13 +562,13 @@ TEST(SourceSqp, PublicationMatchesIndependentValidationAndExplicitRescoring)
         }
         ExplicitPlanMetrics rescored;
         explicit_plan_metrics(p, *checked, &rescored);
-        const bool publish = feasible && rescored.minimum_slack >= 0.f;
+        const bool publish = feasible;
         EXPECT_EQ(status, publish ? MPC_CYCLE_CYCLE_ACCEPTED_FEASIBLE
                                  : MPC_CYCLE_CYCLE_REJECTED_NONLINEAR_ROLLOUT);
-        EXPECT_EQ(result->nonlinear_rollout_status, old_validation);
+        EXPECT_EQ(result->nonlinear_rollout_status, validation);
         EXPECT_EQ(result->nonlinear_failure_stage, failed);
         EXPECT_EQ(result->source_exact_nlp_final_physical_margin_m, rescored.minimum_slack);
-        EXPECT_EQ(result->source_exact_nlp_final_source_feasible, publish);
+        EXPECT_EQ(result->source_exact_nlp_final_source_feasible, publish && rescored.minimum_slack >= 0.f);
         EXPECT_EQ(result->candidate_control_count, publish ? kStages : 0);
         if (publish) {
             for (int k = 0; k < kStages; ++k) {
@@ -611,21 +611,23 @@ TEST(SourceSqp, DistinctClampedRadiiMatchEveryExplicitTrial)
     options.maximum_radius = .5;
     for (bool feasible : {true, false}) {
         for (double radius : {.125, .25, .5}) {
-            const auto radii = speculative_radii(feasible, radius, options);
+            const auto radii = speculative_radii(feasible, radius, options.minimum_radius,
+                                                 options.maximum_radius);
             std::array<Step, 4> explicit_steps, distinct_steps;
             std::array<std::unique_ptr<Snapshot>, 4> explicit_plans, distinct_plans;
             int explicit_best = -1, mapped_best = -1;
             int distinct_count = 0;
-            for (int j = 0; j < options.speculative_trials; ++j) {
+            for (int j = 0; j < kSpeculativeTrials; ++j) {
                 // The full search computes and solves every radius in order.
-                const int exponent = feasible ? -j : options.speculative_trials - 1 - 2 * j;
-                const double old_radius = std::clamp(radius * std::pow(2., exponent),
+                constexpr double racing[] = {1., .5, .25, .125};
+                constexpr double restoration[] = {8., 2., .5, .125};
+                const double explicit_radius = std::clamp(radius * (feasible ? racing[j] : restoration[j]),
                     options.minimum_radius, options.maximum_radius);
-                EXPECT_EQ(radii[j].value, old_radius);
+                EXPECT_EQ(radii[j].value, explicit_radius);
                 int first = 0;
-                while (first < j && radii[first].value != old_radius) ++first;
+                while (first < j && radii[first].value != explicit_radius) ++first;
                 EXPECT_EQ(radii[j].first, first);
-                ASSERT_TRUE(solve_step(model, feasible, options, old_radius, &explicit_steps[j]));
+                ASSERT_TRUE(solve_step(model, feasible, options, explicit_radius, &explicit_steps[j]));
                 MpcModelControl_t controls[kStages];
                 controls_after_step(*at, explicit_steps[j].x, 1., start.cfg.model, controls);
                 explicit_plans[j] = std::make_unique<Snapshot>();
@@ -637,33 +639,33 @@ TEST(SourceSqp, DistinctClampedRadiiMatchEveryExplicitTrial)
                     distinct_plans[j] = std::make_unique<Snapshot>();
                     ASSERT_TRUE(rollout(p, controls, &at->nominal, distinct_plans[j].get()));
                 }
-                const auto &old_step = explicit_steps[j];
+                const auto &explicit_step = explicit_steps[j];
                 const auto &mapped_step = distinct_steps[first];
-                EXPECT_EQ(mapped_step.predicted_reduction, old_step.predicted_reduction);
-                EXPECT_EQ(mapped_step.model_grip_cost, old_step.model_grip_cost);
-                EXPECT_EQ(mapped_step.iterations, old_step.iterations);
-                EXPECT_EQ(mapped_step.rounds, old_step.rounds);
-                for (int i = 0; i < kControls; ++i) EXPECT_EQ(mapped_step.x(i), old_step.x(i));
-                const auto &old_plan = *explicit_plans[j];
+                EXPECT_EQ(mapped_step.predicted_reduction, explicit_step.predicted_reduction);
+                EXPECT_EQ(mapped_step.model_grip_cost, explicit_step.model_grip_cost);
+                EXPECT_EQ(mapped_step.iterations, explicit_step.iterations);
+                EXPECT_EQ(mapped_step.rounds, explicit_step.rounds);
+                for (int i = 0; i < kControls; ++i) EXPECT_EQ(mapped_step.x(i), explicit_step.x(i));
+                const auto &explicit_plan = *explicit_plans[j];
                 const auto &mapped_plan = *distinct_plans[first];
-                EXPECT_EQ(mapped_plan.evaluation.objective, old_plan.evaluation.objective);
-                EXPECT_EQ(mapped_plan.evaluation.violation, old_plan.evaluation.violation);
-                EXPECT_EQ(mapped_plan.evaluation.feasible, old_plan.evaluation.feasible);
+                EXPECT_EQ(mapped_plan.evaluation.objective, explicit_plan.evaluation.objective);
+                EXPECT_EQ(mapped_plan.evaluation.violation, explicit_plan.evaluation.violation);
+                EXPECT_EQ(mapped_plan.evaluation.feasible, explicit_plan.evaluation.feasible);
                 for (int k = 0; k < kStages; ++k) {
                     EXPECT_EQ(mapped_plan.nominal.controls[k].steering_target_rad,
-                              old_plan.nominal.controls[k].steering_target_rad);
+                              explicit_plan.nominal.controls[k].steering_target_rad);
                     EXPECT_EQ(mapped_plan.nominal.controls[k].throttle_command,
-                              old_plan.nominal.controls[k].throttle_command);
+                              explicit_plan.nominal.controls[k].throttle_command);
                 }
                 // Both merits use strict comparisons, retaining the first tie.
-                const double old_actual = at->evaluation.objective - old_plan.evaluation.objective -
-                    (feasible ? 0. : options.violation_penalty * old_plan.evaluation.violation);
+                const double explicit_actual = at->evaluation.objective - explicit_plan.evaluation.objective -
+                    (feasible ? 0. : options.violation_penalty * explicit_plan.evaluation.violation);
                 const double mapped_actual = at->evaluation.objective - mapped_plan.evaluation.objective -
                     (feasible ? 0. : options.violation_penalty * mapped_plan.evaluation.violation);
-                EXPECT_EQ(mapped_actual, old_actual);
+                EXPECT_EQ(mapped_actual, explicit_actual);
                 if (explicit_best < 0 || (feasible
-                        ? old_actual > at->evaluation.objective - explicit_plans[explicit_best]->evaluation.objective
-                        : old_plan.evaluation.objective < explicit_plans[explicit_best]->evaluation.objective))
+                        ? explicit_actual > at->evaluation.objective - explicit_plans[explicit_best]->evaluation.objective
+                        : explicit_plan.evaluation.objective < explicit_plans[explicit_best]->evaluation.objective))
                     explicit_best = j;
                 if (mapped_best < 0 || (feasible
                         ? mapped_actual > at->evaluation.objective - distinct_plans[radii[mapped_best].first]->evaluation.objective
@@ -676,7 +678,9 @@ TEST(SourceSqp, DistinctClampedRadiiMatchEveryExplicitTrial)
                 EXPECT_EQ(distinct_count, 1);
                 EXPECT_EQ(mapped_best, 0);
             }
-            if (!feasible && radius == options.maximum_radius) EXPECT_EQ(distinct_count, 3);
+            if (!feasible && radius == options.maximum_radius) {
+                EXPECT_EQ(distinct_count, 3);
+            }
         }
     }
 }
@@ -891,29 +895,18 @@ TEST(SourceSqp, ASolveWhoseDeadlinePassedKeepsAFeasibleSeedAndStartsNoTrial)
     EXPECT_EQ(result->rollouts, 1);  // the seed's own integration; no trial was started
 }
 
-TEST(SourceSqp, AnInfeasibleSearchRestartsFromACoastingPlanEvenOutOfTime)
+TEST(SourceSqp, ExpiredDeadlineStopsInfeasibleSearchAfterTheSeed)
 {
     UnsafeFastStart start;
-    auto at = std::make_unique<Snapshot>();
-    const Problem p = start.problem();
-    MpcModelControl_t coasting[kStages];
-    std::copy_n(start.controls, kStages, coasting);
-    for (auto &u : coasting) u.throttle_command = MPC_THROTTLE_MIN_DRIVE;
-    ASSERT_TRUE(rollout(p, start.controls, nullptr, at.get()));
-    ASSERT_FALSE(at->evaluation.feasible);
-    ASSERT_TRUE(rollout(p, coasting, nullptr, at.get()));
-    ASSERT_TRUE(at->evaluation.feasible);
     Options options;
-    options.maximum_iterations = 4;
     options.deadline_us = mpc_cycle_monotonic_time_us() - 1.;
     auto result = std::make_unique<Result>();
     ASSERT_TRUE(solve(start.initial, .5, start.track, start.count, start.lap, .025f, start.cfg,
                       start.controls, options, result.get()));
-    EXPECT_TRUE(result->restarted);
+    EXPECT_FALSE(result->restarted);
     EXPECT_FALSE(result->initial_feasible);
-    EXPECT_TRUE(result->final_feasible);
-    EXPECT_EQ(result->rollouts, 2);  // both seeds are integrated; no trial was started
-    for (const auto &u : result->optimal.controls) EXPECT_EQ(u.throttle_command, MPC_THROTTLE_MIN_DRIVE);
+    EXPECT_FALSE(result->final_feasible);
+    EXPECT_EQ(result->rollouts, 1);
 }
 
 TEST(SourceSqp, RestorationRetainsTrackingAndDiscoversSlipCrossings)
@@ -934,6 +927,7 @@ TEST(SourceSqp, RestorationRetainsTrackingAndDiscoversSlipCrossings)
     grip.weight = 1000.;
     grip.slope = Row::Zero();
     grip.slope(1) = 1.;
+    grip.reach_per_radius = 1.;
     model.grip.push_back(grip);
     Options options;
     Step step;
@@ -1138,7 +1132,7 @@ TEST(SourceSqp, CommandQuadraticMatchesExactRolledOutCost)
     auto lin = std::make_unique<Linearization>();
     Model model;
     ASSERT_TRUE(rollout(p,controls,nullptr,at.get()));
-    ASSERT_EQ(linearize(p,at->nominal,1,0.,all_stages(),lin.get(),nullptr),LinearizeStatus::Ok);
+    ASSERT_EQ(linearize(p,at->nominal,1,0.,all_stages(),lin.get()),LinearizeStatus::Ok);
     ASSERT_TRUE(build_model(p,*at,*lin,&model));
     // Small rack targets are reached within each stage. All nonzero costs
     // are therefore exactly quadratic in the commands, even though the full

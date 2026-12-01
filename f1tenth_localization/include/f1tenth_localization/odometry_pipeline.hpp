@@ -9,6 +9,7 @@ namespace f1tenth_localization
 
 struct OdometryPipelineStep
 {
+  MotionFreshness freshness{MotionFreshness::Invalid};
   OdometryEstimate estimate;
   // Source-plant prediction before the observer correction.
   PredictedPlantState raw_plant;
@@ -17,15 +18,11 @@ struct OdometryPipelineStep
   double plant_correction_us{0.0};
 };
 
-// One sensor packet in, one corrected estimate out: advance the source plant
-// 25 Unity ticks, correct it with the packet's measurements, and re-seed the
-// plant with the corrected state. The odometry node and the offline replay
-// tool both run exactly this sequence.
+// Each request advances elapsed 1 ms Unity ticks and consumes its command epoch.
+// Only a changed finite motion payload corrects and reseeds the plant.
 class OdometryPipeline final
 {
 public:
-  static constexpr double kPacketPeriodS = 0.025;
-
   explicit OdometryPipeline(const OdometryObserverConfig & config);
 
   OdometryPipelineStep step(
@@ -41,8 +38,10 @@ private:
   OdometryObserver observer_;
   SourceDerivedOdomRuntime runtime_;
   PredictedPlantState plant_{};
-  bool started_{false};
-  double stamp_s_{0.0};
+  SensorPacket accepted_packet_{};
+  bool have_accepted_packet_{false};
+  int64_t origin_ns_{0};
+  int64_t elapsed_ticks_{0};
 };
 
 }  // namespace f1tenth_localization

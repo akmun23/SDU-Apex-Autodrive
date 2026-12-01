@@ -39,9 +39,9 @@ if [[ "${SDU_APEX_COMPETITION_CPU_ISOLATION:-auto}" == auto ]]; then
   if [[ "$topology_ok" == true ]]; then
     competition_runtime_cpus=9,11
     competition_mpc_cpus=0,2,4,6,8,10
-    competition_openmp_args=(-e OMP_NUM_THREADS=6 -e OMP_PROC_BIND=spread
+    competition_openmp_args=(-e "OMP_NUM_THREADS=${OMP_NUM_THREADS:-6}" -e OMP_PROC_BIND=spread
       -e 'OMP_PLACES={0},{2},{4},{6},{8},{10}'
-      -e OMP_WAIT_POLICY=active -e GOMP_SPINCOUNT=1000000)
+      -e "OMP_WAIT_POLICY=${OMP_WAIT_POLICY:-active}" -e "GOMP_SPINCOUNT=${GOMP_SPINCOUNT:-1000000}")
   fi
 elif [[ "${SDU_APEX_COMPETITION_CPU_ISOLATION}" != off ]]; then
   echo 'SDU_APEX_COMPETITION_CPU_ISOLATION must be auto or off' >&2
@@ -61,6 +61,19 @@ if [[ -n "${SDU_APEX_MPC_CONFIG_OVERRIDE:-}" ]]; then
   fi
   tuner_args+=(--mount "type=bind,source=$config_override,target=/workspace/install/share/f1tenth_mpc/config/mpc_competition.yaml,readonly")
 fi
+if [[ -n "${SDU_APEX_AMCL_CONFIG_OVERRIDE:-}" ]]; then
+  amcl_override="$(realpath -- "${SDU_APEX_AMCL_CONFIG_OVERRIDE}")"
+  [[ -f "$amcl_override" && -r "$amcl_override" ]] || {
+    echo "AMCL override must be a readable regular file: $amcl_override" >&2; exit 2; }
+  tuner_args+=(--mount "type=bind,source=$amcl_override,target=/workspace/install/share/f1tenth_localization/config/gpu_amcl_cpp_params.yaml,readonly")
+fi
+# Experiments only: extra container environment, e.g.
+# SDU_APEX_CONTROLLER_EXTRA_ENV="SDU_APEX_DEV_SENSOR_DELAY_MS=12".
+for assignment in ${SDU_APEX_CONTROLLER_EXTRA_ENV:-}; do
+  [[ "$assignment" =~ ^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*$ ]] || {
+    echo "Invalid SDU_APEX_CONTROLLER_EXTRA_ENV entry: $assignment" >&2; exit 2; }
+  tuner_args+=(-e "$assignment")
+done
 if [[ -n "${SDU_APEX_TUNER_SESSION:-}" ]]; then
   if [[ ! "${SDU_APEX_TUNER_SESSION}" =~ ^[a-zA-Z0-9_-]{8,80}$ ]]; then
     echo 'Invalid tuner session identifier' >&2

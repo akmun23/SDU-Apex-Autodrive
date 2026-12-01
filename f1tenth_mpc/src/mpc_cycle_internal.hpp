@@ -20,6 +20,11 @@ struct MpcCycleStageReference {
     MpcCycleReferenceSamples samples;
 };
 
+// Forward and backward slopes, each ordered left/right.
+bool mpc_trajectory_corridor_slopes(
+    const MpcTrajectorySample_t *points, size_t count, double lap, double progress,
+    double (*slopes)[2]);
+
 int mpc_cycle_sample_stage_reference(
     const MpcTrajectorySample_t *trajectory, size_t trajectory_count,
     double lap_length, double progress,

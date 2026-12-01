@@ -40,34 +40,10 @@ int main(int argc, char **argv)
         { std::ifstream in(argv[1]); in >> record; }
         const json &live = record.contains("payload") ? record.at("payload") : record;
         sdu_apex::mpc_util::Case c;
-        const auto &state = live.at("state"), &internal = live.at("plant_internal_state");
-        if (state.size() != 10 || internal.size() != MPC_PLANT_INTERNAL_STATE_COUNT)
-            throw std::runtime_error("record lacks the plant state channels");
-        auto &s = c.initial_state.plant;
-        s.e_y = state[0].get<float>(); s.e_psi = state[1].get<float>();
-        s.u = state[2].get<float>(); s.v = state[3].get<float>(); s.r = state[4].get<float>();
-        s.delayed_steering_command_1 = state[5].get<float>();
-        s.delayed_steering_command_2 = state[6].get<float>();
-        s.actual_steering_angle = state[7].get<float>();
-        s.delayed_throttle_command_1 = state[8].get<float>();
-        s.delayed_throttle_command_2 = state[9].get<float>();
-        for (size_t i = 0; i < MPC_PLANT_INTERNAL_STATE_COUNT; ++i)
-            s.source_plant_internal_state[i] = internal[i].get<double>();
-        const auto &f = live.at("plant_state_flags");
-        s.source_plant_initialized = f.at(0).get<int>();
-        s.source_suspension_history_initialized = f.at(1).get<int>();
-        s.source_imu_state_initialized = f.at(2).get<int>();
-        c.progress_m = live.at("progress_m").get<double>();
-        c.command_epoch_ns = live.at("candidate_command_stamp_ns").get<std::int64_t>();
-        c.prediction_dt = PREDICTION_DT_SECONDS;
+        sdu_apex::mpc_util::read_recorded_seed(live, c);
         const auto &frozen = live.at("frozen_source_problem");
         from_hex(frozen.at("model_pod_hex").get<std::string>(), &c.model);
         from_hex(frozen.at("objective_pod_hex").get<std::string>(), &c.objective);
-        const auto &nominal = live.at("nominal_controls");
-        for (int k = 0; k < PREDICTION_HORIZON; ++k) {
-            c.controls[k].steering_target_rad = nominal.at(k).at(0).get<float>();
-            c.controls[k].throttle_command = nominal.at(k).at(1).get<float>();
-        }
         std::ifstream csv(argv[2]);
         if (!csv) throw std::runtime_error("cannot open raceline");
         c.trajectory = f1tenth_mpc::read_mpc_controller_trajectory(csv, &c.lap_length_m);

@@ -18,8 +18,6 @@
     maximum_command_publication_lead_s: 0.5
     command_actuation_delay_s: 0.0
     end_to_end_cycle_budget_ms: 22.0
-    max_command_start_lateness_ms: 2.0
-    initial_command_publication_lead_ms: 15.0
     unity_plant_state_topic: /odom/unity_plant_state
     drive_command_topic: /mpc/drive_command
     pose_odom_max_skew_s: 0.12
@@ -27,7 +25,7 @@
     startup_path_heading_tolerance_rad: 0.75
     weight_e_y: 5500.0
     weight_e_psi: 1500.0
-    weight_u: 50.0
+    weight_u: 160.0
     # Corner-entry overspeed demands braking from saturated front tires.
     # Curvature raises overspeed, position and heading weights; see
     # docs/mpc.md#problem-formulation.

@@ -16,6 +16,7 @@ struct PredictedPlantState
   // remains the uncorrected source-plant state. The causal corrected forecast
   // is separate so it cannot silently alter other state estimates.
   std::array<double, UNITY_SOURCE_PLANT_STATE_SIZE> state{};
+  double yaw_rad{0.0};
   double raw_yaw_rate_prediction_radps{0.0};
   double corrected_yaw_rate_prediction_radps{0.0};
   double yaw_rate_prediction_correction_radps{0.0};
@@ -58,8 +59,10 @@ public:
     double steering_command_norm, double throttle_command_norm,
     bool steering_feedback_valid, double steering_feedback_rad,
     bool throttle_feedback_valid = false,
-    double throttle_feedback_norm = 0.0);
+    double throttle_feedback_norm = 0.0, int64_t ticks = 25);
 
+  // A prediction-only epoch breaks adjacent measured-gyro history.
+  void invalidate_measurement_history() noexcept;
   double yaw_rate_prediction_residual_radps() const;
   bool yaw_rate_prediction_residual_valid() const;
 

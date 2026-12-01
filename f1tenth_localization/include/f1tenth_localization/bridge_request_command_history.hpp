@@ -59,6 +59,20 @@ public:
     return false;
   }
 
+  bool find_next(int64_t after_ns, int64_t before_ns, Command * output) const noexcept
+  {
+    const Command * next = nullptr;
+    for (const auto & sample : samples_) {
+      if (sample.stamp_ns > after_ns && sample.stamp_ns < before_ns &&
+        (!next || sample.stamp_ns < next->stamp_ns))
+      {
+        next = &sample;
+      }
+    }
+    if (next) *output = *next;
+    return next != nullptr;
+  }
+
 private:
   std::array<Command, kCapacity> samples_{};
   std::size_t next_{0};

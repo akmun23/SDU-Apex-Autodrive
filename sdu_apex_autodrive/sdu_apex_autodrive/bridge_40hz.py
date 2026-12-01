@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import gzip
 import json
 import math
 import os
@@ -29,6 +31,8 @@ from rclpy.qos import (
 
 from autodrive_roboracer import autodrive_bridge as official_bridge
 
+from .request_commands import RequestCommands
+
 
 EXPECTED_RATE_HZ = 40.0
 DEFAULT_RATE_HZ = EXPECTED_RATE_HZ
@@ -36,6 +40,8 @@ PACKET_TIMING_TOPIC = "/autodrive/roboracer_1/bridge_packet_timing"
 # Team-generated, request-stamped source of truth for actuator input.
 BRIDGE_REQUEST_COMMAND_TOPIC = "/odom/bridge_request_command"
 BRIDGE_ACTUATOR_FEEDBACK_TOPIC = "/odom/bridge_actuator_feedback"
+# Once-per-second summary of the request/response pipeline (JSON in a String).
+BRIDGE_STATS_TOPIC = "/odom/bridge_stats"
 _bridge_actuator_feedback_publisher: Any = None
 TIMING_FAULT_TOPIC = "/autodrive/roboracer_1/bridge_timing_fault"
 TIMING_FAULT_DETAIL_TOPIC = "/autodrive/roboracer_1/bridge_timing_fault_detail"
@@ -72,15 +78,15 @@ def _env_enabled(name: str, default: bool) -> bool:
     return value.strip().lower() not in {"0", "false", "no", "off"}
 
 
-def _parse_dev_delay_ms(name: str, maximum_ms: float = 75.0) -> float:
+def _parse_dev_delay_ms(name: str) -> float:
     """Parse explicit development delay; never silently clamp invalid inputs."""
     raw = os.environ.get(name, "0")
     try:
         delay = float(raw)
     except ValueError as exc:
-        raise ValueError(f"{name} must be a finite number in [0,{maximum_ms}]") from exc
-    if not math.isfinite(delay) or not 0.0 <= delay <= maximum_ms:
-        raise ValueError(f"{name} must be a finite number in [0,{maximum_ms}]")
+        raise ValueError(f"{name} must be a finite number in [0,75.0]") from exc
+    if not 0.0 <= delay <= 75.0:
+        raise ValueError(f"{name} must be a finite number in [0,75.0]")
     return delay
 
 
@@ -115,19 +121,17 @@ class DevCommandDelayBuffer:
         if not math.isfinite(delay_ms) or not 0.0 <= delay_ms <= 75.0:
             raise ValueError("invalid development command delay")
         self.delay_ns = round(delay_ms * 1e6)
-        self.queue: deque[tuple[int, str, str]] = deque()
+        self.queue: deque[tuple[int, Any]] = deque()
 
-    def append(self, received_ns: int, steering: str, throttle: str) -> None:
+    def append(self, received_ns: int, command: Any) -> None:
         if self.queue and received_ns < self.queue[-1][0]:
             raise ValueError("command event timestamps must be monotonic")
-        self.queue.append((received_ns, steering, throttle))
+        self.queue.append((received_ns, command))
 
-    def mature(self, now_ns: int) -> tuple[int, str, str] | None:
-        selected = None
-        threshold = now_ns - self.delay_ns
-        while self.queue and self.queue[0][0] <= threshold:
-            selected = self.queue.popleft()
-        return selected
+    def mature(self, now_ns: int) -> tuple[int, Any] | None:
+        if self.queue and self.queue[0][0] <= now_ns - self.delay_ns:
+            return self.queue.popleft()
+        return None
 
     def clear(self) -> None:
         self.queue.clear()
@@ -137,12 +141,7 @@ class DevCommandDelayBuffer:
 # command-listener thread. Use an OS-thread lock at that boundary; the other
 # bridge locks remain gevent-local.
 _command_lock = threading.Lock()
-_latest_command: dict[str, str] = {
-    "V1 Throttle": "0.0",
-    "V1 Steering": "0.0",
-    "V1 Reset": "False",
-}
-_latest_steering_update_monotonic_ns: int | None = None
+_request_commands = RequestCommands()
 _reset_level = False
 _reset_deadline_monotonic: float | None = None
 _RESET_HOLD_SEC = 0.75
@@ -206,32 +205,155 @@ _shutdown_requested = False
 _STARTUP_REQUIRED_KEYS = ("V1 LIDAR Range Array",)
 
 
+class _WindowStats:
+    """Counters for one reporting window of the request/response pipeline.
+
+    All fields are updated from the gevent loop that also runs the sender and the
+    packet handler, so no lock is needed. ``take`` returns the window and resets it.
+    """
+
+    _MAXIMA = ("emit_ms", "request_late_ms", "decode_ms", "response_gap_ms",
+               "pending_depth", "oldest_pending_ms", "publish_ms",
+               "motion_equal_run", "time_since_motion_payload_changed_ms")
+    _SUMS = ("emit_ms", "decode_ms")
+    _EQUALITY_COUNTS = ("motion_payload_equal_count", "comparable_motion_packets",
+                        "imu_payload_equal_count", "encoder_pair_equal_count",
+                        "lidar_payload_equal_count", "comparable_lidar_packets")
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self.previous_motion = None
+        self.previous_lidar = None
+        self.motion_equal_run = 0
+        self.motion_changed_ns = None
+        self._reset_window()
+
+    def _reset_window(self) -> None:
+        self.equality = {name: 0 for name in self._EQUALITY_COUNTS}
+        self.requests = 0
+        self.responses = 0
+        self.unsolicited = 0
+        self.max = {name: 0.0 for name in self._MAXIMA}
+        self.sum = {name: 0.0 for name in self._SUMS}
+        self.last_response_ns: int | None = None
+
+    def note_max(self, name: str, value: float) -> None:
+        if value > self.max[name]:
+            self.max[name] = value
+
+    def note_payload(self, data: dict[str, Any], now_ns: int) -> None:
+        """Compare finite decoded motion channels and independent decoded LiDAR ranges."""
+        try:
+            encoders = tuple(float(x) for x in data["V1 Encoder Angles"].split())
+            quaternion = tuple(float(x) for x in data["V1 Orientation Quaternion"].split())
+            angular = tuple(float(x) for x in data["V1 Angular Velocity"].split())
+            acceleration = tuple(float(x) for x in data["V1 Linear Acceleration"].split())
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return
+        if (tuple(map(len, (encoders, quaternion, angular, acceleration))) != (2, 4, 3, 3) or
+                not all(math.isfinite(x) for x in encoders + quaternion + angular + acceleration)):
+            return
+        motion = encoders + quaternion + angular + acceleration
+        if self.previous_motion is not None:
+            self.equality["comparable_motion_packets"] += 1
+            equal = motion == self.previous_motion
+            self.equality["motion_payload_equal_count"] += int(equal)
+            self.equality["imu_payload_equal_count"] += int(motion[2:] == self.previous_motion[2:])
+            self.equality["encoder_pair_equal_count"] += int(encoders == self.previous_motion[:2])
+            self.motion_equal_run = self.motion_equal_run + 1 if equal else 0
+            if not equal:
+                self.motion_changed_ns = now_ns
+            self.note_max("motion_equal_run", self.motion_equal_run)
+            self.note_max("time_since_motion_payload_changed_ms",
+                          (now_ns - self.motion_changed_ns) * 1e-6)
+        else:
+            self.motion_changed_ns = now_ns
+        self.previous_motion = motion
+        try:
+            # DataCompressor serializes newline-separated ranges inside GZip/Base64.
+            # Scan geometry is fixed in the bridge; the packet carries only ranges.
+            text = gzip.decompress(base64.b64decode(data["V1 LIDAR Range Array"],
+                                                   validate=True)).decode("utf-8")
+            ranges = tuple(float(x) for x in text.split())
+        except (KeyError, TypeError, ValueError, OSError, EOFError, UnicodeError):
+            return
+        if not ranges or any(math.isnan(x) or x < 0.0 for x in ranges):
+            return
+        if self.previous_lidar is not None:
+            self.equality["comparable_lidar_packets"] += 1
+            self.equality["lidar_payload_equal_count"] += int(ranges == self.previous_lidar)
+        self.previous_lidar = ranges
+
+    def take(self) -> dict[str, float]:
+        window = {"requests": self.requests, "responses": self.responses,
+                  "unsolicited": self.unsolicited, **self.equality}
+        for name, value in self.max.items():
+            window[name + "_max"] = round(value, 2)
+        if self.requests:
+            window["emit_ms_mean"] = round(self.sum["emit_ms"] / self.requests, 3)
+        if self.responses:
+            window["decode_ms_mean"] = round(self.sum["decode_ms"] / self.responses, 3)
+        last = self.last_response_ns
+        self._reset_window()
+        self.last_response_ns = last
+        return window
+
+
+_stats = _WindowStats()
+_stats_publisher: Any = None
+
+
+def _publish_stats_window(node: Any, window_s: float) -> None:
+    """Publish and reset the current window; create the publisher on first use."""
+    global _stats_publisher
+    if _stats_publisher is None:
+        _stats_publisher = node.create_publisher(String, BRIDGE_STATS_TOPIC, 10)
+    window = _stats.take()
+    window["window_s"] = round(window_s, 3)
+    window["connected"] = _client_connected.is_set()
+    message = String()
+    message.data = json.dumps(window, separators=(",", ":"))
+    _stats_publisher.publish(message)
+
+
+def _run_stats_reporter() -> None:
+    """Report the pipeline counters once per second until the sender stops."""
+    last = time.monotonic()
+    while not _stop_sender.is_set():
+        gevent.sleep(1.0)
+        node = getattr(official_bridge, "autodrive_bridge", None)
+        if node is None:
+            continue
+        now = time.monotonic()
+        try:
+            _publish_stats_window(node, now - last)
+        except Exception as exc:
+            print(f"[autodrive_bridge_40hz] stats publisher unavailable: {exc}", flush=True)
+            return
+        last = now
+
+
 def _copy_stamp(stamp: Any) -> Any:
     """Copy a ROS time value without sharing a mutable message object."""
     return copy(stamp)
 
 
 def _set_pending_request(
-        slot_pool: Semaphore | None,
+        stamp: Any,
         generation: int,
         request_sequence: int,
         command: dict[str, str],
         steering_update_monotonic_ns: int | None) -> Any | None:
     """Record one request boundary for FIFO response association."""
     global _pending_request_started_ns, _first_request_sent
-    node = getattr(official_bridge, "autodrive_bridge", None)
-    if node is None:
-        return None
-    try:
-        stamp = node.get_clock().now().to_msg()
-    except Exception:
-        return None
     request_ns = time.monotonic_ns()
     with _pending_request_lock:
         if (not _client_connected.is_set() or
                 generation != _connection_generation):
             return None
-        _pending_requests.append((_copy_stamp(stamp), request_ns, slot_pool,
+        _pending_requests.append((_copy_stamp(stamp), request_ns, None,
                                   generation, request_sequence, dict(command),
                                   steering_update_monotonic_ns))
         _pending_request_started_ns = _pending_requests[0][1]
@@ -290,12 +412,12 @@ def _reset_request_pipeline() -> None:
         _active_steering_update_monotonic_ns = None
         _active_simulator_packet = {}
         _active_request_slot_pool = None
+    _stats.reset()
     _bootstrap_packet_seen.clear()
-    if _dev_command_delay_buffer is not None:
-        with _command_lock:
+    with _command_lock:
+        _request_commands.clear()
+        if _dev_command_delay_buffer is not None:
             _dev_command_delay_buffer.clear()
-            _latest_command["V1 Steering"] = "0.0"
-            _latest_command["V1 Throttle"] = "0.0"
     with _packet_stamp_lock:
         _packet_stamp = None
 
@@ -439,13 +561,11 @@ def _trigger_timing_fault(reason: str) -> None:
         _timing_fault = True
         _timing_fault_reason = reason
     with _command_lock:
-        _latest_command["V1 Throttle"] = "0.0"
-        _latest_command["V1 Steering"] = "0.0"
-        _latest_command["V1 Reset"] = "False"
+        _request_commands.clear()
     _stop_sender.set()
     print(
         "[autodrive_bridge_40hz] FATAL timing fault: " + reason +
-        "; stream stopped and neutral command latched",
+        "; stream stopped",
         flush=True,
     )
     node = getattr(official_bridge, "autodrive_bridge", None)
@@ -505,11 +625,10 @@ def _on_reset_command(message: Bool) -> None:
         _reset_level = next_level
         _reset_deadline_monotonic = (
             time.monotonic() + _RESET_HOLD_SEC if _reset_level else None)
-        _latest_command["V1 Reset"] = "True" if _reset_level else "False"
-        if changed and next_level and _dev_command_delay_buffer is not None:
-            _dev_command_delay_buffer.clear()
-            _latest_command["V1 Steering"] = "0.0"
-            _latest_command["V1 Throttle"] = "0.0"
+        if changed and next_level:
+            _request_commands.clear()
+            if _dev_command_delay_buffer is not None:
+                _dev_command_delay_buffer.clear()
     if changed and next_level:
         # Do not publish packets while reset is asserted. The first matched
         # packet after release starts a fresh request-time epoch.
@@ -604,6 +723,7 @@ def _capture_competition_packet(data: Any) -> bool:
             bootstrap_packet = False
 
     if not has_pending_request:
+        _stats.unsolicited += 1
         if bootstrap_packet:
             _bootstrap_packet_seen.set()
             print(
@@ -627,6 +747,14 @@ def _capture_competition_packet(data: Any) -> bool:
     simulator_packet = _development_packet_details(data)
 
     with _pending_request_lock:
+        _stats.responses += 1
+        _stats.note_max("pending_depth", len(_pending_requests))
+        _stats.note_max("oldest_pending_ms",
+                        (arrival_ns - _pending_requests[0][1]) * 1e-6)
+        if _stats.last_response_ns is not None:
+            _stats.note_max("response_gap_ms",
+                            (arrival_ns - _stats.last_response_ns) * 1e-6)
+        _stats.last_response_ns = arrival_ns
         (request_stamp, request_ns, slot_pool, _, request_sequence,
          command, steering_update_monotonic_ns) = _pending_requests.popleft()
         _pending_request_started_ns = (
@@ -788,7 +916,7 @@ def _rate_hz() -> float:
 
 def _run_command_sender(original_emit: Any, rate_hz: float) -> None:
     """Keep the nominal request cadence without response-age stop gates."""
-    global _connection_generation, _latest_steering_update_monotonic_ns
+    global _reset_level, _reset_deadline_monotonic
     period = 1.0 / rate_hz
     next_send = time.monotonic()
     settled_generation: int | None = None
@@ -802,6 +930,7 @@ def _run_command_sender(original_emit: Any, rate_hz: float) -> None:
             gevent.sleep(wait_time)
             continue
 
+        _stats.note_max("request_late_ms", (now - next_send) * 1e3)
         next_send += period
         if next_send < now:
             missed = int((now - next_send) / period) + 1
@@ -823,28 +952,27 @@ def _run_command_sender(original_emit: Any, rate_hz: float) -> None:
             gevent.sleep(min(period, settle_until - now))
             continue
 
+        node = getattr(official_bridge, "autodrive_bridge", None)
+        if node is None:
+            continue
+        stamp = node.get_clock().now()
         with _command_lock:
-            global _reset_level, _reset_deadline_monotonic
             if (_reset_level and _reset_deadline_monotonic is not None and
                     now >= _reset_deadline_monotonic):
                 _reset_level = False
                 _reset_deadline_monotonic = None
-                _latest_command["V1 Reset"] = "False"
             if _dev_command_delay_buffer is not None:
-                mature = _dev_command_delay_buffer.mature(time.monotonic_ns())
-                if mature is not None:
-                    stamped_ns, steer, throttle = mature
-                    _latest_command["V1 Steering"] = steer
-                    _latest_command["V1 Throttle"] = throttle
-                    _latest_steering_update_monotonic_ns = stamped_ns
-            command = dict(_latest_command)
-            steering_update_monotonic_ns = (
-                _latest_steering_update_monotonic_ns)
-            command["V1 Reset"] = "True" if _reset_level else "False"
+                received_by_ns = time.monotonic_ns()
+                while mature := _dev_command_delay_buffer.mature(received_by_ns):
+                    _request_commands.update(mature[1], mature[0])
+            steer, throttle, steering_update_monotonic_ns = _request_commands.select(
+                stamp.nanoseconds)
+            command = {"V1 Steering": steer, "V1 Throttle": throttle,
+                       "V1 Reset": "True" if _reset_level else "False"}
 
         request_sequence = _next_request_sequence()
         request_stamp = _set_pending_request(
-            None, generation, request_sequence, command,
+            stamp.to_msg(), generation, request_sequence, command,
             steering_update_monotonic_ns)
         if request_stamp is None:
             continue
@@ -858,6 +986,10 @@ def _run_command_sender(original_emit: Any, rate_hz: float) -> None:
             with _emit_lock:
                 emitted_at = time.monotonic()
                 original_emit("Bridge", data=command)
+                emit_ms = (time.monotonic() - emitted_at) * 1e3
+                _stats.requests += 1
+                _stats.sum["emit_ms"] += emit_ms
+                _stats.note_max("emit_ms", emit_ms)
                 # Keep the nominal 25 ms phase schedule, but do not issue a
                 # catch-up request less than 24 ms after an actual send. This
                 # avoids the observed 16--20 ms bursts without accumulating
@@ -890,6 +1022,7 @@ def _install_packet_contract() -> None:
             return _packet_handler_body(sid, data)
 
     def _packet_handler_body(sid: Any, data: Any) -> Any:
+        packet_generation = _connection_generation
         try:
             if _shutdown_requested:
                 return None
@@ -937,7 +1070,13 @@ def _install_packet_contract() -> None:
                     if hold_s > 0.0:
                         gevent.sleep(hold_s)
                 _publish_packet_actuator_feedback(_active_request_stamp, data)
+                decode_started = time.monotonic_ns()
                 result = original_handler(sid, data)
+                decode_ms = (time.monotonic_ns() - decode_started) * 1e-6
+                _stats.sum["decode_ms"] += decode_ms
+                _stats.note_max("decode_ms", decode_ms)
+                if packet_generation == _connection_generation:
+                    _stats.note_payload(data, _active_packet_arrival_ns or time.monotonic_ns())
             except Exception as exc:
                 # Report decoder failures explicitly so a partial recording cannot
                 # appear complete after the Socket.IO callback stops.
@@ -1051,26 +1190,14 @@ def _disable_restricted_bridge_subscriptions() -> None:
 
 
 def _update_drive_command(message: Any) -> None:
-    """Capture one validated physical command pair under the request lock."""
-    global _latest_steering_update_monotonic_ns
-    steering = float(message.steering_angle_rad)
-    throttle = float(message.throttle_normalized)
-    maximum_steering = math.pi / 6.0
-    if (not math.isfinite(steering) or abs(steering) > maximum_steering + 1.e-6 or
-            not math.isfinite(throttle) or not 0.0 <= throttle <= 1.0):
-        return
     with _command_lock:
-        steering_normalized = str(round(
-            max(-1.0, min(1.0, steering / maximum_steering)), 3))
-        throttle_normalized = str(round(throttle, 3))
+        if _reset_level:
+            return
         received_ns = time.monotonic_ns()
         if _dev_command_delay_buffer is not None:
-            _dev_command_delay_buffer.append(
-                received_ns, steering_normalized, throttle_normalized)
+            _dev_command_delay_buffer.append(received_ns, message)
         else:
-            _latest_command["V1 Steering"] = steering_normalized
-            _latest_command["V1 Throttle"] = throttle_normalized
-            _latest_steering_update_monotonic_ns = received_ns
+            _request_commands.update(message, received_ns)
 
 
 def _run_command_listener() -> None:
@@ -1087,12 +1214,10 @@ def _run_command_listener() -> None:
                 "autodrive_bridge_command_input", use_global_arguments=False,
                 enable_rosout=False)
             qos = QoSProfile(
-                depth=1,
-                # These are latest-value actuator setpoints, not an event
-                # history. If the listener is briefly delayed, retransmitting
-                # an old steering/throttle sample is less safe than taking the
-                # newest one on the next bridge request.
-                reliability=QoSReliabilityPolicy.BEST_EFFORT,
+                # Consecutive plans can start at separate upcoming requests.
+                # The scheduler checks every received plan against its start slot.
+                depth=2,
+                reliability=QoSReliabilityPolicy.RELIABLE,
                 durability=QoSDurabilityPolicy.VOLATILE,
                 history=QoSHistoryPolicy.KEEP_LAST,
             )
@@ -1214,6 +1339,7 @@ def main() -> None:
     # Bridge event that starts telemetry.
     sender = official_bridge.sio.start_background_task(
         _run_command_sender, original_emit, rate_hz)
+    stats_reporter = official_bridge.sio.start_background_task(_run_stats_reporter)
     print(
         f"[autodrive_bridge_40hz] nominal request pacing enabled at {rate_hz:g} Hz "
         "with non-blocking response timing and stock-image FIFO association")
@@ -1230,6 +1356,7 @@ def main() -> None:
         _client_connected.clear()
         _reset_request_pipeline()
         sender.join(timeout=max(1.0, 2.0 / rate_hz))
+        stats_reporter.join(timeout=2.0)
         official_bridge.sio.emit = original_emit
 
 
