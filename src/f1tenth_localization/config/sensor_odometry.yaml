@@ -1,0 +1,18 @@
+sensor_odometry:
+  ros__parameters:
+    left_encoder_topic: /autodrive/roboracer_1/left_encoder
+    right_encoder_topic: /autodrive/roboracer_1/right_encoder
+    imu_topic: /autodrive/roboracer_1/imu
+    bridge_request_command_topic: /odom/bridge_request_command
+    bridge_actuator_feedback_topic: /odom/bridge_actuator_feedback
+    odom_topic: /odom
+    unity_plant_state_topic: /odom/unity_plant_state
+
+    odom_frame: odom
+    base_frame: base_link
+
+    wheel_radius_m: 0.059
+    encoder_ticks_per_revolution: 1920.0
+    imu_reference_forward_m: 0.15532
+    maximum_packet_dt_s: 0.10
+    lateral_acceleration_residual_gain: 1.0
