@@ -97,6 +97,19 @@ scouts and selected warm continuations. After a stall it widens to untried
 durations until its configured round budget. It does not enable experimental
 spatial/homotopy adapters by default.
 
+Optional `--deduplicate-scouts` omits a plain scout only when its fully
+prepared physical and scaled guesses, effective constraints, backend, and
+solver policy and budget match an already solved and independently replayed
+scout. The omission is recorded in `search.json` with a pointer to that
+attempt. A skipped scout is not a new replay, does not use a solver job slot,
+and says nothing about infeasibility. New prepared seeds, explicit longer
+continuations, and interrupted warm restarts still run. The default does not
+omit anything. Use `--duplicate-scout-retries 1` with the flag to allow one
+extra exact repeat per identity: a CPU limit can produce another iterate even
+from an identical prepared problem. Unknown/custom native backends use the
+normal solve path, as does a local `ipopt.opt`. Keep the chosen repeat policy
+unchanged when resuming.
+
 
 ### Experimental same-time spatial proposer (V5 opt-in)
 

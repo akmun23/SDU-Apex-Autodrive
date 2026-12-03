@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import casadi as ca
 import numpy as np
 
+from scout_dedup import native_backend_identity, prepared_fingerprint
 from command_realizability import periodic, time_grid
 from map_track import (MapGrid, _FOOTPRINT_LOCAL, _FOOTPRINT_UNSAMPLED_CORRECTION,
                        CLEARANCE_NUMERICAL_TOLERANCE_M, clearance_passes)
@@ -30,6 +31,7 @@ from optimizer_solver import solve_with_controlled_stop
 
 STATE_SCALES = np.array([1., 1., 1., 2., 1., 2., *([150.]*4),
                           .02, 1., .12, 2., .1, 2., .35, *([.04]*4)])
+CONTROL_SCALES = np.array([.35, .1])
 
 
 def periodic_sector_weights(count: int, sectors: int) -> np.ndarray:
@@ -704,7 +706,7 @@ def command_problem(repo, function, digest, initial_x, initial_u, winding, grid,
     x, u = opti.variable(21, count+1), opti.variable(2, count)
     scales = ca.repmat(ca.DM(STATE_SCALES), 1, count+1)
     opti.set_linear_scale(x, scales)
-    opti.set_linear_scale(u, ca.repmat(ca.DM([.35, .1]), 1, count))
+    opti.set_linear_scale(u, ca.repmat(ca.DM(CONTROL_SCALES), 1, count))
     opti.set_initial(x, initial_x)
     opti.set_initial(u, initial_u)
     packed = ca.vertcat(x[:, :count], u)
@@ -775,7 +777,7 @@ def command_problem(repo, function, digest, initial_x, initial_u, winding, grid,
         # Newton steps from a good witness. Bounds are numerical trust boxes,
         # not vehicle limits; the exact-grid repair retains its original bounds.
         scaled_step = (x-initial_x)/scales
-        control_step = (u-initial_u)/ca.repmat(ca.DM([.35, .1]), 1, count)
+        control_step = (u-initial_u)/ca.repmat(ca.DM(CONTROL_SCALES), 1, count)
         opti.subject_to(opti.bounded(-.25, ca.vec(scaled_step), .25))
         opti.subject_to(opti.bounded(-.25, ca.vec(control_step), .25))
         # Distribute timing gains across sectors; use periodic timing smoothing.
@@ -816,7 +818,8 @@ def solve_witness(*, repo, checkpoint, mesh, audit, map_path, output,
                   command_seed=None, workers=8, clearance_cuts=(),
                   shorten_packet=False, stagnation_iterations=0, cancel_requested=None,
                   recondition_seed=False, objective_mode='repair',
-                  early_clearance_target_m=None, rear_slip_limit=None):
+                  early_clearance_target_m=None, rear_slip_limit=None,
+                  prepared_scout_gate=None):
     margin = validate_margin(margin)
     rear_slip_limit = validate_rear_slip_limit(rear_slip_limit)
     if early_clearance_target_m is not None and (
@@ -854,14 +857,33 @@ def solve_witness(*, repo, checkpoint, mesh, audit, map_path, output,
                 and saved.get('required_margin_m') == margin):
             clearance_cuts = sorted({tuple(c) for c in clearance_cuts} |
                                     {tuple(c) for c in saved['new_cuts']})
-    opti, x, u, _ = command_problem(repo, function, digest, initial_x, initial_u,
-                                   winding, grid, margin, workers, clearance_cuts,
-                                   objective_mode=objective_mode, rear_slip_limit=rear_slip_limit)
     solver_options = {
         'max_iter': iterations, 'max_cpu_time': cpu_seconds,
         'hessian_approximation': 'limited-memory', 'mu_strategy': 'adaptive',
         'bound_relax_factor': 0.,
         'tol': 1.e-6, 'acceptable_tol': 1.e-5, 'print_level': 5}
+    prepared_identity = None
+    native_backend = native_backend_identity(ca) if prepared_scout_gate is not None else None
+    if native_backend is not None:
+        prepared_identity = prepared_fingerprint(initial_x, initial_u, STATE_SCALES,
+            CONTROL_SCALES, grid, map_path,
+            policy=dict(source_plant=digest, count=count, winding=winding, duration_s=.025,
+                        workers=workers, margin_m=margin, rear_slip_limit=rear_slip_limit,
+                        cuts=clearance_cuts, objective_mode=objective_mode,
+                        early_clearance_target_m=early_clearance_target_m,
+                        stagnation_iterations=stagnation_iterations, solver_options=solver_options,
+                        native_backend=native_backend))
+        if cancel_requested is not None and cancel_requested():
+            raise KeyboardInterrupt('scout interrupted before graph construction')
+        duplicate_of = prepared_scout_gate(prepared_identity)
+        if duplicate_of is not None:
+            report = dict(status='duplicate_prepared_scout', duplicate_of=duplicate_of,
+                          prepared_scout_identity=prepared_identity, trial_lap_s=count*.025)
+            save_json_checkpoint(output/'report.json', report)
+            return report
+    opti, x, u, _ = command_problem(repo, function, digest, initial_x, initial_u,
+                                   winding, grid, margin, workers, clearance_cuts,
+                                   objective_mode=objective_mode, rear_slip_limit=rear_slip_limit)
     evaluate_g = ca.Function('command_feasibility', [opti.x], [opti.g])
     evaluate_f = ca.Function('command_objective', [opti.x], [opti.f])
     lower = np.asarray(opti.value(opti.lbg, opti.initial())).reshape(-1)
@@ -1042,6 +1064,10 @@ def solve_witness(*, repo, checkpoint, mesh, audit, map_path, output,
             'Two-metre ordered initial-geometry basin; free pose on the phase cross-section.',
             'Exact production transition is not Unity private native solver parity.',
             'Perimeter checked at every 1 ms source tick; continuous inter-tick contact and Unity remain unvalidated.'])
+    if prepared_identity is not None:
+        report['prepared_scout_identity'] = prepared_identity
+    elif prepared_scout_gate is not None:
+        report['prepared_scout_backend_unverified'] = True
     report['quality'] = witness_quality(output/'witness.npz', report)
     if passed:
         report['reference_export'] = export_reference(output/'source_trace.npz', grid, output)
