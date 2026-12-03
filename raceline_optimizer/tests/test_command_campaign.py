@@ -751,3 +751,43 @@ def test_near_time_packet_removal_runs_before_large_jump_even_with_coarse_budget
     assert calls[1]['count']==39
     assert not calls[1]['shorten_packet']
     assert result['contract']['start_order']=='near-time-before-coarse/drop-first-v2'
+
+
+
+def test_breadth_scout_caps_and_rotates_durations_without_shortcutting_certificate(setup):
+    setup.update(target_seconds=.9, phases=2)
+    calls, certificates = [], []
+
+    def certify(repo, seed, map_path, destination):
+        certificates.append(seed)
+        return checked(repo, seed, map_path, destination)
+
+    def solve(**kwargs):
+        calls.append(kwargs)
+        row = solver_report(kwargs, passed=kwargs["count"] == 36, residual=5.e-4,
+                            cuts=((1, 7),))
+        # Under the normal campaign, an improving iter-limit or new wall cuts
+        # can repeat the same start. The scout must move to the next duration.
+        row.update(ipopt_status='Maximum_Iterations_Exceeded', initial_residual=.02)
+        (kwargs['output']/'report.json').write_text(json.dumps(row))
+        return row
+
+    status = run_campaign(**setup, scout_cpu_seconds=12., coarse_fraction=.1,
+                          solve=solve, certify=certify)
+    assert [c['count'] for c in calls] == [39, 38, 36]
+    assert all(c['cpu_seconds'] == 12. and not c['clearance_cuts'] for c in calls)
+    assert len(certificates) == 2  # starting witness and newly certified witness
+    assert status['best_lap_s'] == pytest.approx(.9)
+    assert not status['runtime_promoted'] and not status['unity_validated']
+
+
+@pytest.mark.parametrize('bad_budget', [0., -1., float('nan'), float('inf')])
+def test_breadth_scout_rejects_nonpositive_or_nonfinite_budget(setup, bad_budget):
+    with pytest.raises(ValueError, match='scout CPU seconds'):
+        run_campaign(**setup, scout_cpu_seconds=bad_budget)
+
+
+def test_breadth_scout_rejects_unbudgeted_nested_search(setup):
+    for settings in (dict(hybrid_time=True), dict(elite_refinements=1)):
+        with pytest.raises(ValueError, match='scouting excludes'):
+            run_campaign(**setup, scout_cpu_seconds=12., **settings)

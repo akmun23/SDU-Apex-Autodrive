@@ -92,6 +92,19 @@ def search_starts(counts, rotations, old_count, include_packet_starts):
                 if include_packet_starts and count==old_count-1 else ('resample',))]
 
 
+def breadth_scout_starts(starts):
+    """Visit each duration before a duplicate phase or seed strategy."""
+    first, rest, seen = [], [], set()
+    for start in starts:
+        count = start[0]
+        if count in seen:
+            rest.append(start)
+        else:
+            seen.add(count)
+            first.append(start)
+    return first + rest
+
+
 def elite_branch_order(candidates):
     """Roomiest seed first, then distinct geometry, without discarding any seed.
 
@@ -223,12 +236,17 @@ def run_campaign(*, repo, seed, map_path, output, target_seconds=4.7,
                  hybrid_time=False, predict=solve_time_predictor,
                  elite_refinements=0, elite_polish=None, elite_first=False,
                  margin=.05, time_sectors=1, adaptive_regions=0,
-                 attempt_slice=None, rear_slip_limit=None):
+                 attempt_slice=None, rear_slip_limit=None, scout_cpu_seconds=None):
     repo, seed, map_path, output = [Path(p).resolve() for p in (repo, seed, map_path, output)]
     margin = validate_margin(margin)
     rear_slip_limit = validate_rear_slip_limit(rear_slip_limit)
     if attempt_slice is not None and (type(attempt_slice) is not int or attempt_slice < 1):
         raise ValueError('attempt slice must be a positive integer')
+    if scout_cpu_seconds is not None and (not math.isfinite(scout_cpu_seconds)
+                                           or scout_cpu_seconds <= 0):
+        raise ValueError('scout CPU seconds must be positive and finite')
+    if scout_cpu_seconds is not None and (hybrid_time or elite_refinements):
+        raise ValueError('breadth scouting excludes predictor and elite refinement passes')
     completed_this_visit = 0
     if not isinstance(time_sectors,int) or not 1 <= time_sectors <= 32:
         raise ValueError('invalid time predictor sector count')
@@ -255,7 +273,10 @@ def run_campaign(*, repo, seed, map_path, output, target_seconds=4.7,
         contract['rear_slip_limit'] = rear_slip_limit
     contract['adaptive_regions'] = adaptive_regions
     contract['elite_first'] = bool(elite_first)
-    contract['start_order'] = 'near-time-before-coarse/drop-first-v2'
+    contract['start_order'] = ('duration-breadth-first-v1' if scout_cpu_seconds is not None
+                               else 'near-time-before-coarse/drop-first-v2')
+    if scout_cpu_seconds is not None:
+        contract['scout_cpu_seconds'] = scout_cpu_seconds
     contract['command_objective_scaling'] = 'periodic-regularizer-v2'
     contract['equal_time_search'] = ('adaptive-regions-v5' if adaptive_regions else 'causal-control-basin-v4')
     if hybrid_time:
@@ -557,6 +578,8 @@ def run_campaign(*, repo, seed, map_path, output, target_seconds=4.7,
             rotations = sorted(set(int(source_count(incumbent)*i/phases) for i in range(phases)))
             improved = False
             starts = search_starts(counts, rotations, old_count, include_packet_starts)
+            if scout_cpu_seconds is not None:
+                starts = breadth_scout_starts(starts)
             prediction = state.get('time_predictions', {}).get(file_hash(incumbent))
             pending_retry = state.get('predictor_retry') or {}
             if hybrid_time and (state.get('active_predictor') or
@@ -613,7 +636,9 @@ def run_campaign(*, repo, seed, map_path, output, target_seconds=4.7,
                               target_lap_s=count*.025, output=str(destination))
                         report = solve(repo=repo, checkpoint=None, mesh=None, audit=None,
                             map_path=map_path, output=destination, count=count,
-                            iterations=iterations, cpu_seconds=1.e20, command_seed=start,
+                            iterations=iterations,
+                            cpu_seconds=1.e20 if scout_cpu_seconds is None else scout_cpu_seconds,
+                            command_seed=start,
                             workers=workers, clearance_cuts=sorted(cuts),
                             shorten_packet=strategy == 'drop-packet' and source_count(start) == count+1,
                             recondition_seed=hybrid_time and source_count(start) != count,
@@ -660,6 +685,10 @@ def run_campaign(*, repo, seed, map_path, output, target_seconds=4.7,
                                 on_improvement(Path(state['best_witness']), state['best_lap_s'])
                             event('faster_source_witness', lap_s=state['best_lap_s'],
                                   witness=state['best_witness'], unity_validated=False)
+                        break
+                    if scout_cpu_seconds is not None:
+                        # Keep the primal/report, but don't repeat an expensive local
+                        # solve before all configured duration starts have a turn.
                         break
                     discovered = reported_clearance_cuts(report)
                     if (report['max_constraint_violation'] <= 1.e-3 and
@@ -749,6 +778,9 @@ def main():
                         help='Optional stop target; default searches until configured starts plateau')
     parser.add_argument('--coarse-fraction', type=float, default=.1,
                         help='Try coarse duration reductions before single-packet refinement')
+    parser.add_argument('--scout-cpu-seconds', type=float,
+                        help='Opt-in breadth pass: one capped exact solve per start, '
+                             'different durations before alternate starts; no hybrid/elite passes')
     parser.add_argument('--phases', type=int, default=8)
     parser.add_argument('--workers', type=int, default=os.cpu_count() or 1)
     parser.add_argument('--iterations', type=int, default=1500)
@@ -784,7 +816,7 @@ def main():
             stagnation_iterations=args.stagnation_iterations, refinements=args.refinements,
             resume=args.resume or (args.resume_if_exists and (args.output/'campaign.json').exists()),
             include_packet_starts=not args.no_packet_starts,
-            coarse_fraction=args.coarse_fraction,
+            coarse_fraction=args.coarse_fraction, scout_cpu_seconds=args.scout_cpu_seconds,
             hybrid_time=args.hybrid_time_search,time_sectors=args.time_sectors,
             margin=args.margin, rear_slip_limit=args.rear_slip_limit,
             cancel_requested=lambda: stop_requested[0])
