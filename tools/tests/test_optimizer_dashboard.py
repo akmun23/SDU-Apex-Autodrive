@@ -247,6 +247,91 @@ class DashboardTest(unittest.TestCase):
             self.assertIn('Fixed-time spatial search (V5)', html)
             self.assertIn('IPOPT CPU cap is a setting, not CPU time used.', html)
 
+    def spatial_portfolio_fixture(self, *, status='minimum_reached', complete=True):
+        folder = self.root/'spatial/portfolio'
+        path = folder/'portfolio.json'
+        schema = 'sdu-spatial-portfolio/v1'
+        limits = dict(attempts=4, cpu_seconds=65, wall_seconds=85)
+        binding = dict(receipt_schema=schema, plan_version='wall-spans-v1', limits=limits)
+        receipt = dict(schema=schema, plan_version=binding['plan_version'], limits=limits,
+            hold_count=194, input_hashes={'witness.npz': 'parent'}, stage='done' if complete else 'branch',
+            result='candidate' if complete else None, elapsed_wall_s=27.37, elapsed_cpu_s=27.08,
+            baseline=dict(clearance_m=.01356), attempts=[dict(branch=0)],
+            research=[dict(witness='/not-a-dashboard-download.npz')], stop_reason='bounded')
+        self.write(path, receipt)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        report = 'spatial/outer-certificate/report.json'
+        state = dict(schema=AUTONOMOUS_SCHEMA, status=status, best=dict(certificate=report),
+            contract=dict(start_count=194, spatial=dict(start_count=194, pinned_parent_sha256='parent',
+                                                        portfolio=binding)),
+            active={} if complete else dict(kind='spatial', producer_dir=str(folder)))
+        if complete:
+            state['spatial'] = dict(status='candidate', mode='portfolio', directory=str(folder), receipt_sha256=digest,
+                certified=True, selected=True, replay_report=report,
+                replay=dict(status='source_witness_passed', slack_m=.01544))
+        self.write('search.json', state)
+        return state, path, receipt
+
+    def test_completed_spatial_portfolio_reads_matching_archive_not_single_format(self):
+        self.spatial_portfolio_fixture()
+        snapshot = self.dashboard.snapshot()
+        self.assertEqual(snapshot['warnings'], [])
+        s = snapshot['spatial']
+        self.assertEqual(s['mode'], 'portfolio')
+        self.assertTrue(s['archive_verified'])
+        self.assertEqual(s['outcome'], 'selected')
+        self.assertTrue(s['current_best'])
+        self.assertEqual(s['parent_slack_m'], .01356)
+        self.assertEqual(s['outer_slack_m'], .01544)
+        self.assertEqual((s['elapsed_wall_s'], s['elapsed_cpu_s']), (27.37, 27.08))
+        self.assertEqual((s['wall_cap_s'], s['cpu_cap_s']), (85, 65))
+        self.assertEqual((s['branches_recorded'], s['branch_cap']), (1, 4))
+        self.assertEqual(s['research_archived'], 1)
+        self.assertEqual(s['stop_reason'], 'bounded')
+        self.assertNotIn('not-a-dashboard-download', json.dumps(snapshot))
+
+    def test_portfolio_partial_checkpoint_has_no_verified_archive_or_research_promotion(self):
+        self.spatial_portfolio_fixture(status='running', complete=False)
+        s = self.dashboard.snapshot()['spatial']
+        self.assertEqual(s['producer_stage'], 'branch')
+        self.assertEqual(s['outcome'], 'running')
+        self.assertEqual(s['elapsed_wall_s'], 27.37)
+        self.assertFalse(s['archive_verified'])
+        self.assertFalse(s['certified'])
+        self.assertFalse(s['selected'])
+        self.assertIsNone(s['research_archived'])
+        self.assertIsNone(s['stop_reason'])
+
+    def test_portfolio_missing_tampered_incompatible_or_symlink_receipt_is_not_verified(self):
+        for fault in ('missing', 'wrong-digest', 'wrong-parent', 'wrong-count', 'wrong-plan', 'symlink'):
+            with self.subTest(fault=fault):
+                state, path, receipt = self.spatial_portfolio_fixture()
+                if fault == 'missing':
+                    path.unlink()
+                    self.write(path.parent/'proposal.json', receipt)
+                elif fault == 'wrong-digest':
+                    path.write_bytes(path.read_bytes()+b' ')
+                elif fault == 'symlink':
+                    sibling = path.with_name('sibling.json')
+                    path.rename(sibling)
+                    path.symlink_to(sibling)
+                else:
+                    if fault == 'wrong-parent':
+                        receipt['input_hashes']['witness.npz'] = 'another-parent'
+                    elif fault == 'wrong-count':
+                        receipt['hold_count'] = 192
+                    else:
+                        receipt['plan_version'] = 'old-plan'
+                    self.write(path, receipt)
+                    state['spatial']['receipt_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+                    self.write('search.json', state)
+                s = Dashboard(self.root).snapshot()
+                self.assertFalse(s['spatial']['archive_verified'])
+                self.assertIsNone(s['spatial']['elapsed_wall_s'])
+                self.assertEqual(s['spatial']['wall_cap_s'], 85)
+                self.assertIsNone(s['spatial']['research_archived'])
+                self.assertIn('Archived spatial receipt unavailable or inconsistent', s['warnings'])
+
     def start_log(self):
         self.log.write_text(json.dumps(dict(event='solve', **self.context))+'\n'+
             json.dumps(dict(stage='production-command witness', trial_lap_s=2.25,
