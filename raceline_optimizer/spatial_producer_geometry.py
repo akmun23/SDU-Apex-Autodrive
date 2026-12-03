@@ -55,18 +55,28 @@ class Spatial:
         eye=np.eye(m); spl=CubicSpline(knots,np.vstack([eye,eye[0]]),bc_type='periodic')
         self.B,self.DB,self.DDB=[spl(q,order) for order in range(3)]
         self.yaw0=np.interp(q,src.s,src.yaw)
-        self.t0=np.arctan2(self.db[:,1],self.db[:,0]);self.calls=0
+        self.t0=np.arctan2(self.db[:,1],self.db[:,0]);self.calls=0;self.proven_losers=0
     def eval(self,co,full=False):
+        return self._eval(co,full,np.inf)
+
+    def _eval(self,co,full,cutoff):
+        """A finite, validated scout may request only a comparison, not a score."""
         self.calls+=1
         h=(self.B@co)[:,None];dh=(self.DB@co)[:,None];ddh=(self.DDB@co)[:,None]
         xy=self.b+self.nz*h;d=self.db+self.dnz*h+self.nz*dh
         dd=self.ddb+self.ddnz*h+2*self.dnz*dh+self.nz*ddh
-        tangent=np.arctan2(d[:,1],d[:,0])
-        yaw=self.yaw0+np.angle(np.exp(1j*(tangent-self.t0)))
         vnorm=np.linalg.norm(d,axis=1)
         k=(d[:,0]*dd[:,1]-d[:,1]*dd[:,0])/vnorm**3
         ds=np.linalg.norm(np.roll(xy,-1,axis=0)-xy,axis=1)
         v,ts=vel(ds,k)
+        # Both footprint penalties and the optional basin cost are nonnegative.
+        # A strictly dominated proxy time cannot win this comparison. Never
+        # prune a tie, a dense diagnostic, or an exact source replay.
+        if not full and np.isfinite(cutoff) and np.isfinite(ts) and ts > cutoff:
+            self.proven_losers+=1
+            return np.inf
+        tangent=np.arctan2(d[:,1],d[:,0])
+        yaw=self.yaw0+np.angle(np.exp(1j*(tangent-self.t0)))
         # Exact repository pointwise metric for this surrogate yaw, not a rollout.
         grid=self.src.grid;pts=_FOOTPRINT_LOCAL
         c,s=np.cos(yaw)[:,None],np.sin(yaw)[:,None]
@@ -85,6 +95,14 @@ def fmt(a):
 def scout(trace, map_path, margin, reserve, seed, basin, poll, *, focus=()):
     src=Source(trace,map_path,margin,reserve);m=18;rng=np.random.default_rng(seed);kn=src.knots(True,m)
     model=Spatial(src,kn,768)
+    # This scout owns its freshly loaded grid. Inspect it once per search, not
+    # per directional evaluation; arbitrary evaluators may produce hidden NaNs,
+    # for which the original ordered minimum is not equivalent to pruning.
+    grid=src.grid
+    can_bound=(type(grid) is MapGrid and np.isfinite(grid.clearance).all()
+               and np.isfinite(grid.origin).all() and np.isfinite(src.yaw).all()
+               and np.isfinite([grid.yaw,grid.resolution,margin,reserve]).all()
+               and grid.resolution>0)
     checks=[Spatial(src,kn,n,off) for n,off in [(1024,0),(2048,0.5),(4096,0.25)]]
     zero=np.zeros(m); phase=2*np.pi*kn[:-1]/src.length
     first=zero if basin==0 else .024*np.sin(2*phase+basin*1.6)+.02*np.sin(3*phase-basin)
@@ -101,10 +119,12 @@ def scout(trace, map_path, margin, reserve, seed, basin, poll, *, focus=()):
     base=model.eval(zero,True)
     base_dense=[fmt(t.eval(zero,True)) for t in checks]
     target = a.copy()
-    def objective(coeff):
-        score = model.eval(coeff)
+    def objective(coeff,cutoff=np.inf):
+        score = model._eval(coeff,False,cutoff if can_bound else np.inf)
         # Mild basin retention only in the proxy, not a physical constraint.
         return score + .25*np.linalg.norm(coeff-target)**2 if focus else score
+    # Saved wall-clock progress can differ if a budget expires earlier/later;
+    # every completed sweep with a fixed seed has the same selection.
     cost=objective(a);start=time.monotonic(); survivors=[]
     def checkpoint(stage):
         b=model.eval(a,True); dense=[fmt(t.eval(a,True)) for t in checks]
@@ -121,8 +141,10 @@ def scout(trace, map_path, margin, reserve, seed, basin, poll, *, focus=()):
         for i in rng.permutation(len(dirs)):
             poll()
             direction=dirs[i]; cand=[]
+            cutoff=cost
             for sign in (-1,1):
-                u=np.clip(a+sign*step*direction,-.24,.24);c=objective(u);cand.append((c,u))
+                u=np.clip(a+sign*step*direction,-.24,.24);c=objective(u,cutoff)
+                cand.append((c,u));cutoff=min(cutoff,c)
             best=min(cand,key=lambda z:z[0])
             if best[0]<cost-1e-10:cost,a=best
         diags.append(checkpoint('sweep_'+str(j)))
@@ -132,6 +154,7 @@ def scout(trace, map_path, margin, reserve, seed, basin, poll, *, focus=()):
     return src, kn, selected, dict(
         reference_dense=base_dense, reference=fmt(base),
         selected_stage=stage, selected_dense=fmt(final), sweeps=diags,
+        proven_losers_before_footprint=model.proven_losers,
         interpretation='Surrogate only; not a model lap, certificate or Unity result.',
     )
 
