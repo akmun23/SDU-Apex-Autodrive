@@ -111,6 +111,10 @@ normal solve path, as does a local `ipopt.opt`. Keep the chosen repeat policy
 unchanged when resuming.
 
 
+### Start an unattended Practice session
+
+See [Unattended Practice optimization](AUTONOMOUS_GUI.md) for the local dashboard, checkpoint/resume controls and supported warm-search policy.
+
 ### Experimental same-time spatial proposer (opt-in)
 
 With `--spatial`, the proposer changes spatial shape and restores exact commands at the externally pinned parent's packet count (30–512 at 25 ms per packet). For example, 192 packets are 4.800 s and 194 are 4.850 s. This stage is not a shorter-lap result. The driver runs it only once against that exact starting parent and records its count in the opt-in search contract. The proposal and its independent outer replay must match the pinned count and initial winding, with the same map, source and clearance/rear-slip policy. The proposer has its own bounded rigid finish, replacing the driver's first rigid-only stage when enabled. The ordinary shorter-time search then starts from the best independently certified result; any later faster incumbent uses the ordinary runner, not a new unpinned spatial attempt. Without `--spatial`, the runner and its resume contract are unchanged.
