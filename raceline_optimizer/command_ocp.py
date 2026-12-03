@@ -401,6 +401,69 @@ def recondition_command_seed(function, state, controls, workers, *, max_laps=12)
         scaled_defect_after=score, prescribed_body_initializer=True, source_certified=False)
 
 
+# Gate the bulk path to the exact stock raster operations. Custom grids and
+# functions (including instrumentation) keep their original scalar calls.
+_SCALAR_REPLAY_RASTER = (MapGrid.footprint_clearance, MapGrid.distance, MapGrid.world_to_pixel)
+_REPLAY_RASTER_BOUND = 1.e100
+_REPLAY_RASTER_FOOTPRINT = _FOOTPRINT_LOCAL
+_REPLAY_RASTER_PROBES = _FOOTPRINT_LOCAL.copy()
+_REPLAY_RASTER_PROBES.flags.writeable = False
+_REPLAY_RASTER_PROBE_BYTES = _REPLAY_RASTER_PROBES.tobytes()
+_REPLAY_RASTER_CORRECTION = _FOOTPRINT_UNSAMPLED_CORRECTION
+_REPLAY_RASTER_NDIMAGE = _SCALAR_REPLAY_RASTER[1].__globals__['ndimage']
+_REPLAY_RASTER_INTERPOLATE = _REPLAY_RASTER_NDIMAGE.map_coordinates
+_REPLAY_RASTER_TRIG = math.cos, math.sin
+_REPLAY_RASTER_SCALAR_ARRAY = np.column_stack, np.min
+
+
+
+def _can_batch_replay_wall(grid, margin):
+    methods = ('footprint_clearance', 'distance', 'world_to_pixel')
+    # A stock bound method still reads module globals at call time. Identity
+    # alone is insufficient if an instrumented caller edits probes in place.
+    scope = _SCALAR_REPLAY_RASTER[0].__globals__
+    probes = scope.get('_FOOTPRINT_LOCAL')
+    correction = scope.get('_FOOTPRINT_UNSAMPLED_CORRECTION')
+    return (type(grid) is MapGrid
+            and scope.get('np') is np and scope.get('math') is math
+            and scope.get('ndimage') is _REPLAY_RASTER_NDIMAGE
+            and _REPLAY_RASTER_NDIMAGE.map_coordinates is _REPLAY_RASTER_INTERPOLATE
+            and math.cos is _REPLAY_RASTER_TRIG[0] and math.sin is _REPLAY_RASTER_TRIG[1]
+            and np.column_stack is _REPLAY_RASTER_SCALAR_ARRAY[0]
+            and np.min is _REPLAY_RASTER_SCALAR_ARRAY[1]
+            and probes is _REPLAY_RASTER_FOOTPRINT
+            and probes.shape == _REPLAY_RASTER_PROBES.shape
+            and probes.dtype == _REPLAY_RASTER_PROBES.dtype
+            and probes.tobytes() == _REPLAY_RASTER_PROBE_BYTES
+            and correction is _REPLAY_RASTER_CORRECTION
+            and all(getattr(getattr(grid, name), '__func__', None) is stock
+                    for name, stock in zip(methods, _SCALAR_REPLAY_RASTER))
+            and type(grid.clearance) is np.ndarray and grid.clearance.ndim == 2
+            and grid.clearance.dtype == np.dtype(float)
+            and type(grid.image) is np.ndarray and grid.image.shape == grid.clearance.shape
+            and min(grid.clearance.shape) >= 2
+            and type(grid.origin) is np.ndarray and grid.origin.shape == (2,)
+            and grid.origin.dtype == np.dtype(float)
+            and (np.abs(grid.origin) < _REPLAY_RASTER_BOUND).all()
+            and type(grid.resolution) is float and 1.e-100 < grid.resolution < _REPLAY_RASTER_BOUND
+            and type(grid.yaw) is float and math.isfinite(grid.yaw)
+            and type(margin) is float and abs(margin) < _REPLAY_RASTER_BOUND
+            and np.geterr()['under'] == 'ignore'
+            and -_REPLAY_RASTER_BOUND < grid.clearance.min()
+            and grid.clearance.max() < _REPLAY_RASTER_BOUND)
+
+
+def _replay_wall_chunk(grid, poses, margin):
+    """Same scalar trig and arithmetic order; batch only independent probes."""
+    x, y, yaw = np.asarray(poses, dtype=float).T
+    c = np.fromiter(map(math.cos, yaw), dtype=float)[:, None]
+    s = np.fromiter(map(math.sin, yaw), dtype=float)[:, None]
+    pts = _REPLAY_RASTER_PROBES
+    wx = x[:, None] + c*pts[:,0] - s*pts[:,1]
+    wy = y[:, None] + s*pts[:,0] + c*pts[:,1]
+    return grid.distance(np.stack((wx, wy), axis=-1)).min(axis=1)-_REPLAY_RASTER_CORRECTION-margin
+
+
 def check_full_witness(function, state, controls, grid, margin, *, repo=None, trace_path=None,
                        rear_slip_limit=None):
     rear_slip_limit = validate_rear_slip_limit(rear_slip_limit)
@@ -438,8 +501,28 @@ def check_full_witness(function, state, controls, grid, margin, *, repo=None, tr
         violations, samples = [], []
         worst_sample = None
         trace = [state[:, 0].copy()]
+        batch_wall = _can_batch_replay_wall(grid, margin)
+
+        def record_wall(tick, pose, slack):
+            nonlocal smallest, worst_sample, interval_minimum, worst_tick
+            x_m, y_m, yaw_rad = pose
+            if worst_sample is None or slack < smallest:
+                worst_sample = dict(interval=k, tick=tick, slack_m=float(slack),
+                    lap_time_s=(k*25+tick)*.001,
+                    x_m=float(x_m), y_m=float(y_m), yaw_rad=float(yaw_rad))
+            smallest = min(smallest, slack)
+            if not clearance_passes(slack):
+                samples.append(dict(interval=k, tick=tick, slack_m=float(slack)))
+            if slack < interval_minimum: interval_minimum, worst_tick = slack, tick
+
+        def record_chunk(first_tick, poses):
+            for tick, (pose, slack) in enumerate(zip(poses, _replay_wall_chunk(grid, poses, margin)),
+                                                   start=first_tick):
+                record_wall(tick, pose, float(slack))
+
         for k in range(controls.shape[1]):
             interval_minimum, worst_tick = float('inf'), None
+            pending = []
             for tick in range(1, 26):
                 current = plant.step(*controls[:, k], duration_s=.001)
                 if rear_slip_limit is not None:
@@ -452,16 +535,21 @@ def check_full_witness(function, state, controls, grid, margin, *, repo=None, tr
                     if valid:
                         maximum_rear_slip = max(maximum_rear_slip, float(np.max(np.abs(rear))))
                 trace.append(np.r_[current.x, current.y, current.yaw, plant.input.state[:18]])
-                slack = grid.footprint_clearance(
-                    current.x, current.y, current.yaw, margin=margin)
-                if worst_sample is None or slack < smallest:
-                    worst_sample = dict(interval=k, tick=tick, slack_m=float(slack),
-                        lap_time_s=(k*25+tick)*.001,
-                        x_m=float(current.x), y_m=float(current.y), yaw_rad=float(current.yaw))
-                smallest = min(smallest, slack)
-                if not clearance_passes(slack):
-                    samples.append(dict(interval=k, tick=tick, slack_m=float(slack)))
-                if slack < interval_minimum: interval_minimum, worst_tick = slack, tick
+                pose = current.x, current.y, current.yaw
+                if batch_wall and all(type(value) is float
+                                      and -_REPLAY_RASTER_BOUND < value < _REPLAY_RASTER_BOUND
+                                      for value in pose):
+                    pending.append(pose)
+                else:
+                    # Flush prior ordinary finite samples before the first
+                    # unusual pose, then keep legacy per-step calls thereafter.
+                    if pending:
+                        record_chunk(1, pending)
+                        pending.clear()
+                    batch_wall = False
+                    record_wall(tick, pose, grid.footprint_clearance(*pose, margin=margin))
+            if pending:
+                record_chunk(1, pending)
             if not clearance_passes(interval_minimum):
                 violations.append(dict(interval=k, tick=worst_tick, slack_m=interval_minimum))
         result['minimum_1ms_footprint_slack_m'] = smallest
