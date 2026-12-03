@@ -82,23 +82,36 @@ class Spatial:
 def fmt(a):
     return {k:float(v) for k,v in a.items() if np.ndim(v)==0}
 
-def scout(trace, map_path, margin, reserve, seed, basin, poll):
+def scout(trace, map_path, margin, reserve, seed, basin, poll, *, focus=()):
     src=Source(trace,map_path,margin,reserve);m=18;rng=np.random.default_rng(seed);kn=src.knots(True,m)
     model=Spatial(src,kn,768)
     checks=[Spatial(src,kn,n,off) for n,off in [(1024,0),(2048,0.5),(4096,0.25)]]
     zero=np.zeros(m); phase=2*np.pi*kn[:-1]/src.length
     first=zero if basin==0 else .024*np.sin(2*phase+basin*1.6)+.02*np.sin(3*phase-basin)
+    if focus:
+        # Compact signed normal offsets use actual wall spans from the parent.
+        # Support wraps at the physical seam; inactive straight sections stay available.
+        first = .35*first
+        for station, support, amplitude in focus:
+            delta = np.abs((kn[:-1]/src.length-station+.5)%1.-.5) / support
+            first += amplitude*np.maximum(1.-delta**2, 0.)**3
     a=first.copy()
     # Hard fix the reference position at s=0; heading is free for this first-stage design.
     a[0]=0
     base=model.eval(zero,True)
     base_dense=[fmt(t.eval(zero,True)) for t in checks]
-    cost=model.eval(a);start=time.monotonic(); survivors=[]
+    target = a.copy()
+    def objective(coeff):
+        score = model.eval(coeff)
+        # Mild basin retention only in the proxy, not a physical constraint.
+        return score + .25*np.linalg.norm(coeff-target)**2 if focus else score
+    cost=objective(a);start=time.monotonic(); survivors=[]
     def checkpoint(stage):
         b=model.eval(a,True); dense=[fmt(t.eval(a,True)) for t in checks]
         diag=dict(stage=stage,score=fmt(b),dense=dense,elapsed_s=time.monotonic()-start,evaluations=model.calls)
         if all(x['min_slack_m']>0 for x in dense):
-            survivors.append((dense[-1]['proxy_s'],a.copy(),stage))
+            survivors.append((dense[-1]['proxy_s'] + (.25*np.linalg.norm(a-target)**2 if focus else 0.),
+                              a.copy(),stage))
         return diag
     diags=[checkpoint('initial')]
     # Multi-point shifts operate on continuous displacement amplitudes, never packet deletion.
@@ -109,7 +122,7 @@ def scout(trace, map_path, margin, reserve, seed, basin, poll):
             poll()
             direction=dirs[i]; cand=[]
             for sign in (-1,1):
-                u=np.clip(a+sign*step*direction,-.24,.24);c=model.eval(u);cand.append((c,u))
+                u=np.clip(a+sign*step*direction,-.24,.24);c=objective(u);cand.append((c,u))
             best=min(cand,key=lambda z:z[0])
             if best[0]<cost-1e-10:cost,a=best
         diags.append(checkpoint('sweep_'+str(j)))

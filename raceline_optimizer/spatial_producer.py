@@ -243,7 +243,7 @@ def _atomic(path, obj):
 
 def run_spatial_proposer(*, repo, witness, map_path, output, margin, rear_slip_limit=None,
                          cancel_requested=None, expected_contract=None,
-                         seed=3261, basin=2, scale=.08, wall_seconds=240.):
+                         seed=3261, basin=2, scale=.08, wall_seconds=240., focus=()):
     """Return a strictly better same-time source proposal, or None after a completed search.
 
     Rejected attempts, errors, and cancellations never return an artifact.
@@ -254,6 +254,11 @@ def run_spatial_proposer(*, repo, witness, map_path, output, margin, rear_slip_l
     if not (isinstance(seed, int) and 0 <= seed < 2**32 and isinstance(basin, int)
             and 0 <= basin <= 5 and 0 < scale <= .25):
         raise ValueError('invalid fixed-time spatial proposal seed or scale')
+    focus = tuple(tuple(item) for item in focus)
+    if len(focus)>6 or any(len(item)!=3 or not all(math.isfinite(x) for x in item)
+                           or not (0 <= item[0] < 1 and .015 <= item[1] <= .20 and abs(item[2]) <= .12)
+                           for item in focus):
+        raise ValueError('invalid focus spans for spatial proposal')
     if not math.isfinite(wall_seconds) or wall_seconds <= 0:
         raise ValueError('spatial wall budget must be positive and finite')
     deadline = time.monotonic() + wall_seconds
@@ -303,7 +308,7 @@ def run_spatial_proposer(*, repo, witness, map_path, output, margin, rear_slip_l
             raise ValueError('bound source gate changed during model load')
         producers = _producer_files()
         journal('recertifying-input', inputs=hashes, gate_files=gates, source_sha256=digest,
-                hold_count=count, configuration=dict(seed=seed, basin=basin, scale=scale, wall_seconds=wall_seconds), producer_files=producers)
+                hold_count=count, configuration=dict(seed=seed, basin=basin, scale=scale, wall_seconds=wall_seconds, focus=focus), producer_files=producers)
 
         def evaluate(candidate, folder):
             poll()
@@ -352,7 +357,7 @@ def run_spatial_proposer(*, repo, witness, map_path, output, margin, rear_slip_l
         journal('scouting', baseline=baseline)
         trajectory, knots, coefficients, stats = scout(
             baseline_path/'source_trace.npz', frozen/'track.pgm', margin,
-            max(.018, floor+.008), seed, basin, poll,
+            max(.018, floor+.008), seed, basin, poll, focus=focus,
         )
         _atomic(output/'scout.json', stats)
         trials = []
@@ -382,10 +387,14 @@ def run_spatial_proposer(*, repo, witness, map_path, output, margin, rear_slip_l
         poll()
         journal('canonical-placement', trials=trials)
         parent = winner if winner is not None else baseline
+        def placement_poll():
+            poll()
+            return False
+
         placed = search_certified_placement(
             repo=repo, witness=Path(parent['witness']), map_path=frozen/'track.pgm',
             output=output/'placement', margin=margin, rear_slip_limit=rear_slip_limit,
-            cancel_requested=stop,
+            cancel_requested=placement_poll,
         )
         if placed is not None:
             checked = evaluate(placed, output/'placement-replay')
