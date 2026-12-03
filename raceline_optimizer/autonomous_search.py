@@ -145,7 +145,7 @@ def run_search(*, repo, witness, map_path, output, margin=.05, rear_slip_limit=N
                placement=None, cancel_requested=None, digest=None, spatial=None,
                spatial_read_receipt=None, spatial_preflight=None, spatial_binding=None,
                spatial_binding_sha256=None,
-               spatial_policy_report=None):
+               spatial_policy_report=None, deduplicate_scouts=False, duplicate_scout_retries=0):
     """Run one bounded search or resume the same search contract after interruption.
 
     The injected placement provider may propose another witness at the same
@@ -166,6 +166,9 @@ def run_search(*, repo, witness, map_path, output, margin=.05, rear_slip_limit=N
     count, winding = witness_shape(witness)
     if minimum > count:
         raise ValueError('minimum packet count exceeds the starting witness')
+    if (type(deduplicate_scouts) is not bool or type(duplicate_scout_retries) is not int
+            or duplicate_scout_retries < 0 or (duplicate_scout_retries and not deduplicate_scouts)):
+        raise ValueError('invalid prepared scout repeat policy')
     if (output == repo or repo.is_relative_to(output) or
             output.is_relative_to(repo/'f1tenth_planning') or
             output.is_relative_to(repo/'live_runs')):
@@ -206,6 +209,8 @@ def run_search(*, repo, witness, map_path, output, margin=.05, rear_slip_limit=N
     if spatial_enabled:
         contract['spatial'] = pinned_spatial_parent(spatial_binding, spatial_binding_sha256,
                                                     spatial_policy_report, contract)
+    if deduplicate_scouts:
+        contract['prepared_scout_repeat_policy'] = dict(schema=1, retries=duplicate_scout_retries)
     if output.exists() and not resume:
         raise FileExistsError('output exists; use --resume with the same contract')
     output.mkdir(parents=True, exist_ok=True)
@@ -247,8 +252,8 @@ def run_search(*, repo, witness, map_path, output, margin=.05, rear_slip_limit=N
     def read_report(path):
         return json.loads((path/'report.json').read_text())
 
-    def recover_dir(owner, key, preferred):
-        if key in owner:
+    def recover_dir(owner, key, preferred, *, fresh=False):
+        if not fresh and key in owner:
             old = Path(owner[key])
             if (old/'report.json').exists():
                 return old
@@ -390,6 +395,29 @@ def run_search(*, repo, witness, map_path, output, margin=.05, rear_slip_limit=N
         state['active'] = {}
         save()
 
+    def previous_prepared_scout(identity):
+        prior = []
+        for iteration in state['rounds']:
+            for attempt in iteration['attempts']:
+                if (attempt.get('prepared_scout_identity') != identity or
+                        attempt.get('duplicate_of') or attempt.get('kind') != 'scout'):
+                    continue
+                manifest = Path(attempt['solve_report']).resolve()
+                replay = Path(attempt['replay_report']).resolve()
+                # A completed, independently replayed scout can be omitted
+                # even if it failed certification, but not without receipts.
+                if not all(p.is_relative_to(output) and p.is_file() for p in (manifest, replay)):
+                    continue
+                solve_bytes, replay_bytes = manifest.read_bytes(), replay.read_bytes()
+                if (hashlib.sha256(solve_bytes).hexdigest() != attempt.get('solve_report_sha256')
+                        or hashlib.sha256(replay_bytes).hexdigest() != attempt.get('replay_report_sha256')
+                        or json.loads(solve_bytes).get('prepared_scout_identity') != identity
+                        or json.loads(replay_bytes).get('status') not in (
+                            'source_witness_passed', 'no_validated_witness')):
+                    continue
+                prior.append(dict(round=iteration['index'], key=attempt['key']))
+        return prior[0] if len(prior) > duplicate_scout_retries else None
+
     def solve_one(job, incumbent, current, directory):
         extend = job['kind'] == 'continue'
         parent = job.get('from_scout')
@@ -402,7 +430,10 @@ def run_search(*, repo, witness, map_path, output, margin=.05, rear_slip_limit=N
         fallback = current.get('resume_seed')
         # A controlled stop can leave a best primal even before a report. A
         # restart from it has the target duration already: never drop twice.
-        if old is not None and not (Path(old)/'report.json').exists():
+        previous_report = Path(old)/'report.json' if old is not None else None
+        pending_omission = (previous_report is not None and previous_report.is_file() and
+                            read_report(previous_report.parent).get('status') == 'duplicate_prepared_scout')
+        if previous_report is not None and not previous_report.exists():
             primal = Path(old)/'best_iterate.npz'
             if primal.is_file() and witness_shape(primal) == (job['count'], winding):
                 fallback = str(primal)
@@ -410,7 +441,12 @@ def run_search(*, repo, witness, map_path, output, margin=.05, rear_slip_limit=N
             seed_path = Path(fallback)
             current['resume_seed'] = fallback
             flags.update(shorten_packet=False, recondition_seed=False)
-        solved = recover_dir(current, 'solve_dir', directory/'solve')
+        # Genuine warm starts and explicit longer continuations always run.
+        if deduplicate_scouts and not extend and not fallback:
+            flags['prepared_scout_gate'] = previous_prepared_scout
+        # If interrupted before committing an omission, recompute its policy
+        # and prepare again. A new backend/affinity may invalidate an old skip.
+        solved = recover_dir(current, 'solve_dir', directory/'solve', fresh=pending_omission)
         if not (solved/'report.json').exists():
             solve(repo=repo, checkpoint=None, mesh=None, audit=None, map_path=frozen_map,
                   output=solved, count=job['count'], command_seed=seed_path, workers=workers,
@@ -418,6 +454,16 @@ def run_search(*, repo, witness, map_path, output, margin=.05, rear_slip_limit=N
                   cpu_seconds=extended_cpu_s if extend else scout_cpu_s,
                   cancel_requested=cancel_requested, **caps, **flags)
         report = read_report(solved)
+        identity = report.get('prepared_scout_identity')
+        if report.get('status') == 'duplicate_prepared_scout':
+            if not (deduplicate_scouts and not extend and not fallback and isinstance(identity, str)
+                    and previous_prepared_scout(identity) == report.get('duplicate_of')
+                    and report.get('duplicate_of') is not None):
+                raise ValueError('saved prepared-scout omission is out of contract')
+            return dict(kind=job['kind'], key=job['key'], count=job['count'], method=job['method'],
+                        solve_report=str(solved/'report.json'), prepared_scout_identity=identity,
+                        duplicate_of=report['duplicate_of'], certified=False,
+                        termination='duplicate_prepared_scout', replay={'status': 'not_run'})
         candidate = solved/'witness.npz'
         replay, accepted = independently_check(candidate, job['count'], current,
                                                directory/'certificate')
@@ -433,6 +479,10 @@ def run_search(*, repo, witness, map_path, output, margin=.05, rear_slip_limit=N
                       final_residual=final, cuts=cuts,
                       termination=report.get('termination_reason'),
                       certified=accepted is not None)
+        if identity is not None:
+            result.update(prepared_scout_identity=identity,
+                          solve_report_sha256=file_hash(Path(result['solve_report'])),
+                          replay_report_sha256=file_hash(Path(result['replay_report'])))
         keep(accepted)
         return result
 
@@ -619,7 +669,8 @@ def run_search(*, repo, witness, map_path, output, margin=.05, rear_slip_limit=N
                 record = solve_one(job, current['incumbent'], active, directory)
                 attempts.append(record)
                 state['active'] = {}
-                completed += 1
+                if not record.get('duplicate_of'):
+                    completed += 1
                 save()
             save()
             return state
@@ -647,6 +698,10 @@ def main():
     parser.add_argument('--max-extensions', type=int, default=1)
     parser.add_argument('--max-rounds', type=int, default=4)
     parser.add_argument('--jobs-per-run', type=int, help='yield and save after this many jobs')
+    parser.add_argument('--deduplicate-scouts', action='store_true',
+                        help='omit exact repeats after preparation; timed outcomes may still differ')
+    parser.add_argument('--duplicate-scout-retries', type=int, default=0,
+                        help='allow this many extra exact repeats when deduplicating scouts')
     parser.add_argument('--no-placement', action='store_true', help='disable ordinary same-time placement proposals')
     parser.add_argument('--spatial', action='store_true', help='opt in to one fixed-time v5 spatial stage')
     parser.add_argument('--spatial-binding', type=Path, help='external v2 parent policy binding')
