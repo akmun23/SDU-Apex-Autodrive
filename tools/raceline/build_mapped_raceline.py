@@ -324,7 +324,16 @@ def build(args: argparse.Namespace) -> dict:
         image_path = yaml_path.parent / image_path
     grid = MapGrid.load(image_path, yaml_path)
     spacing = min(.12, grid.resolution * 2.4)
-    track, extraction = _extract_map_track(grid, image_path, spacing)
+    selected_route = getattr(args, 'selected_route_xy', None)
+    if selected_route is None:
+        track, extraction = _extract_map_track(grid, image_path, spacing)
+    else:
+        points = np.asarray(selected_route, dtype=float)
+        if (points.ndim != 2 or points.shape[1] != 2 or len(points) < 12
+                or not np.isfinite(points).all() or args.driven_trace or args.direction == 'auto'):
+            raise ValueError('Selected route needs finite geometry and explicit driving direction')
+        track = Track.from_xy(points, spacing=spacing)
+        extraction = dict(method='user-selected-map-route', supplied_vertices=len(points))
 
     direction_evidence: dict = {}
     if args.direction == "auto":

@@ -15,11 +15,11 @@ import uuid
 
 if __package__:
     from .optimizer_session import (
-        _canonical, _open_private, _private_dir, _same_inode, _uid, read_json, write_json,
+        _canonical, _hex, _open_private, _private_dir, _same_inode, _uid, read_json, write_json,
     )
 else:
     from optimizer_session import (
-        _canonical, _open_private, _private_dir, _same_inode, _uid, read_json, write_json,
+        _canonical, _hex, _open_private, _private_dir, _same_inode, _uid, read_json, write_json,
     )
 
 _REPO = Path(__file__).resolve().parents[1]
@@ -29,12 +29,16 @@ _LIVE = {'running', 'pausing'}
 _ACTIONS = {'start', 'pause', 'resume'}
 
 
-def _manager(path):
+def _campaign_class():
     if __package__:
         from .optimizer_input_campaign import InputCampaignManager
     else:
         from optimizer_input_campaign import InputCampaignManager
-    return InputCampaignManager(path)
+    return InputCampaignManager
+
+
+def _manager(path):
+    return _campaign_class()(path)
 
 
 class InputCampaignCatalog:
@@ -114,7 +118,14 @@ class InputCampaignCatalog:
         with self._locked():
             return self._current()[2]
 
-    def create(self, pgm, yaml, npz_or_none=None, *, expected_revision):
+    @staticmethod
+    def preview(pgm, yaml):
+        # Pure geometry: no state allocation, file path from HTTP, or worker.
+        return _campaign_class().preview(pgm, yaml)
+
+    def create(self, pgm, yaml, npz_or_none=None, *, expected_revision, route_id, direction):
+        if not _hex(route_id) or direction not in ('clockwise', 'counterclockwise'):
+            raise ValueError('Select a physical route and driving direction before preparing.')
         with self._locked():
             _, _, old = self._current()
             self._expect(expected_revision, old)
@@ -128,7 +139,7 @@ class InputCampaignCatalog:
                 # The single-run manager must leave this in ready state.
                 # A partially written revision is never the active revision.
                 campaign = _manager(leaf)
-                result = campaign.create(pgm, yaml, npz_or_none)
+                result = campaign.create(pgm, yaml, npz_or_none, route_id=route_id, direction=direction)
                 new_id = result.get('id') if isinstance(result, dict) else None
                 if not _uid(new_id) or new_id == old['id']:
                     raise ValueError('input campaign did not create an independent revision')

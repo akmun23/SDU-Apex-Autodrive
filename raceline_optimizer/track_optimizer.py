@@ -298,16 +298,46 @@ def update_portfolio(output, source_digest):
         smoothest=min(entries, key=lambda a: a['steering_step_rms_rad'], default=None)))
 
 
+def certify_selected_map_route(certifier, route, repo, path, map_path, output, **kwargs):
+    # The original native check still runs unconditionally. When it passes,
+    # add a separate physical route check before *any* candidate becomes best.
+    from optimizer_route_contract import verify_native_trace
+    checked = certifier(repo, path, map_path, output, **kwargs)
+    if checked.get('status') != 'source_witness_passed':
+        return checked
+    save_json_checkpoint(output/'native_report.json', checked)
+    trace = output.resolve()/'source_trace.npz'
+    try:
+        if checked['rollout']['source_trace'] != str(trace):
+            raise ValueError('Native certificate does not name its own literal trace.')
+        count = round(checked['trial_lap_s']/DT)
+        proof = verify_native_trace(trace, route, 25*count+1)
+    except (OSError, KeyError, TypeError, ValueError, OverflowError) as error:
+        proof = dict(schema='sdu-native-map-route-proof/v1', status='rejected',
+                     route_sha256=route.sha256, direction=route.direction, reason=str(error))
+    checked = dict(checked, map_route_validation=proof)
+    if proof['status'] != 'passed':
+        checked['status'] = 'no_validated_witness'
+    save_json_checkpoint(output/'report.json', checked)
+    return checked
+
+
 def publish_best(output, witness, lap_s, state, *, source_digest,
-                 verified_direction=None):
+                 verified_direction=None, map_route=None):
     """Publish only independently certified immutable bundles; atomic pointer."""
     report_path = witness.with_name('report.json')
     checked = json.loads(report_path.read_text())
     if (checked.get('status') != 'source_witness_passed' or
             checked.get('source_plant_sha256') != source_digest):
         raise ValueError('cannot publish an uncertified or stale-source witness')
+    if map_route is not None:
+        proof = checked.get('map_route_validation') or {}
+        if (proof.get('schema') != 'sdu-native-map-route-proof/v1'
+                or proof.get('status') != 'passed' or proof.get('route_sha256') != map_route.sha256
+                or proof.get('direction') != map_route.direction):
+            raise ValueError('cannot publish a witness without the selected physical route proof')
     require_travel_orientation(witness,
-        verified_direction['winding'] if verified_direction else -1,
+        map_route.winding if map_route is not None else verified_direction['winding'] if verified_direction else -1,
         verified=verified_direction is not None)
     if abs(float(checked['trial_lap_s'])-lap_s) > 1.e-8:
         raise ValueError('published lap time differs from independent certificate')
@@ -345,6 +375,8 @@ def publish_best(output, witness, lap_s, state, *, source_digest,
                    direction_reference_sha256=(verified_direction['sha256'] if verified_direction else None),
                    source_only=True,
                    unity_validated=False, mpc_validated=False, runtime_promoted=False)
+    if map_route is not None:
+        summary.update(direction=map_route.direction, map_route_sha256=map_route.sha256)
     if not (directory/'manifest.json').exists():
         save_json_checkpoint(directory/'manifest.json', summary)
     update_portfolio(output, source_digest)
@@ -372,7 +404,7 @@ def require_clockwise(witness):
     return require_travel_orientation(witness, -1)
 
 
-def geometry_starts(map_yaml, output, directions, cancel, margin=.05):
+def geometry_starts(map_yaml, output, directions, cancel, margin=.05, map_route=None):
     """Extract the map centerline, then vary curvature/length initialization."""
     spec = importlib.util.spec_from_file_location('mapped_raceline', REPO/'tools/raceline/build_mapped_raceline.py')
     module = importlib.util.module_from_spec(spec)
@@ -386,8 +418,9 @@ def geometry_starts(map_yaml, output, directions, cancel, margin=.05):
         centerline = folder/'centerline.csv'
         if not report.exists() or not centerline.exists():
             try:
+                extra = {} if map_route is None else {'selected_route_xy': map_route.xy}
                 module.build(argparse.Namespace(map=map_yaml, output_dir=folder,
-                    speed=1.2, direction=direction, driven_trace=None, trace_cols=None))
+                    speed=1.2, direction=direction, driven_trace=None, trace_cols=None, **extra))
             except (ValueError, RuntimeError) as error:
                 print(json.dumps(dict(event='direction_start_rejected',
                     direction=direction, reason=str(error))), flush=True)
@@ -421,7 +454,16 @@ def run_track(*, image, metadata, config, output, workers=8, iterations=1500,
               bootstrap_only=False, cancel=None, driving_reference=None, hybrid_time=False,
               command_seed=None, elite_refinements=2, elite_first=True,
               allow_search_code_update=False, time_sectors=1,
-              adaptive_regions=8, margin=.05, rear_slip_limit=None):
+              adaptive_regions=8, margin=.05, rear_slip_limit=None,
+              approved_route=None, route_sha256=None, route_direction=None, route_gates=None):
+    map_route = None
+    if any(v is not None for v in (approved_route, route_sha256, route_direction, route_gates)):
+        if not all(v is not None for v in (approved_route, route_sha256, route_direction, route_gates)):
+            raise ValueError('Selected route, digest, direction and physical gates must travel together.')
+        if driving_reference is not None:
+            raise ValueError('A selected map route is not an authoritative Unity direction reference.')
+        from optimizer_route_contract import load_map_route
+        map_route = load_map_route(approved_route, route_sha256, route_direction, route_gates)
     margin = validate_margin(margin)
     rear_slip_limit = validate_rear_slip_limit(rear_slip_limit)
     # Preserve default injected-call contracts; nondefault safety settings
@@ -436,7 +478,8 @@ def run_track(*, image, metadata, config, output, workers=8, iterations=1500,
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     status_path = output/'optimizer.json'
     verified = verified_unity_direction(driving_reference) if driving_reference else None
-    geometry_direction = verified['geometry_orientation'] if verified else 'clockwise'
+    geometry_direction = (map_route.direction if map_route is not None
+                          else verified['geometry_orientation'] if verified else 'clockwise')
     _, digest = production_command_map(REPO, REPO/'build_task/command_ocp')
     contract = dict(image_sha256=file_hash(image), metadata_sha256=file_hash(metadata),
         source_sha256=digest, optimizer_sha256=implementation_digest(),
@@ -449,6 +492,10 @@ def run_track(*, image, metadata, config, output, workers=8, iterations=1500,
         direction='unity_verified' if verified else 'clockwise',
         direction_reference_sha256=verified['sha256'] if verified else None,
         expected_winding=verified['winding'] if verified else -1, schema=2 if verified else 1)
+    if map_route is not None:
+        contract.update(direction=map_route.direction, expected_winding=map_route.winding,
+                        map_route=map_route.contract, map_route_sha256=map_route.sha256,
+                        route_implementation_sha256=file_hash(Path(__file__).with_name('optimizer_route_contract.py')))
     contract['hybrid_time_search'] = hybrid_time
     if rear_slip_limit is not None:
         contract['rear_slip_limit'] = rear_slip_limit
@@ -487,8 +534,10 @@ def run_track(*, image, metadata, config, output, workers=8, iterations=1500,
                 context['attempts'] = []
     if state.get('best_manifest'):
         previous_best = json.loads(Path(state['best_manifest']).read_text())
+        if map_route is not None and previous_best.get('map_route_sha256') != map_route.sha256:
+            raise ValueError('Current best does not belong to the selected map route.')
         require_travel_orientation(Path(previous_best['files']['witness']),
-            verified['winding'] if verified else -1, verified=verified is not None)
+            contract['expected_winding'], verified=verified is not None)
     def save(**values):
         state.update(values, pid=os.getpid(), updated_epoch_s=time.time())
         save_json_checkpoint(status_path, state)
@@ -496,9 +545,14 @@ def run_track(*, image, metadata, config, output, workers=8, iterations=1500,
         save(stage=stage, **values)
         print(json.dumps(dict(stage=stage, best_lap_s=state['best_lap_s'], **values)), flush=True)
     def promote(path, lap):
+        extra = {} if map_route is None else {'map_route': map_route}
         publish_best(output, path, lap, state, source_digest=digest,
-                     verified_direction=verified)
+                     verified_direction=verified, **extra)
         save()
+    def source_check(repo, path, map_path, output, **kwargs):
+        if map_route is None:
+            return certify_witness(repo, path, map_path, output, **kwargs)
+        return certify_selected_map_route(certify_witness, map_route, repo, path, map_path, output, **kwargs)
     try:
         save(status='running')
         wait_for_runtime_pause(output, cancel)
@@ -506,9 +560,12 @@ def run_track(*, image, metadata, config, output, workers=8, iterations=1500,
         # resolution must never be silently paired with a saved shooting state.
         bundled_image, bundled_yaml = bundle_map(image, config, output/'input')
         event('source_seed_validation' if command_seed else 'centerline_and_geometry')
+        geometry_options = {} if margin == .05 else {'margin': margin}
+        if map_route is not None:
+            geometry_options['map_route'] = map_route
         starts = ([('source_seed', command_seed)] if command_seed else
                   geometry_starts(bundled_yaml, output/'geometry', (geometry_direction,), cancel,
-                                  **({'margin': margin} if margin != .05 else {})))
+                                  **geometry_options))
         if verified:
             # Basin names describe the verified simulator driving direction; map XY
             # winding alone does not establish that direction.
@@ -532,7 +589,7 @@ def run_track(*, image, metadata, config, output, workers=8, iterations=1500,
                 if file_hash(immutable) != contract['command_seed_sha256']:
                     raise ValueError('workspace contains a different command seed')
                 checked_dir = unused_directory(base/'certified')
-                checked = certify_witness(REPO, immutable, bundled_image, checked_dir,
+                checked = source_check(REPO, immutable, bundled_image, checked_dir,
                                           **constraint_kwargs)
                 if checked['status'] != 'source_witness_passed':
                     raise ValueError('provided command seed fails current map/source certification')
@@ -580,7 +637,7 @@ def run_track(*, image, metadata, config, output, workers=8, iterations=1500,
                         residual = report['max_constraint_violation']
                         if report['status'] == 'source_witness_passed':
                             checked_dir = unused_directory(folder/'certified')
-                            checked = certify_witness(REPO, seed, bundled_image, checked_dir,
+                            checked = source_check(REPO, seed, bundled_image, checked_dir,
                                                       **constraint_kwargs)
                             if checked['status'] == 'source_witness_passed':
                                 current['witness'] = str(checked_dir/'witness.npz')
@@ -614,7 +671,8 @@ def run_track(*, image, metadata, config, output, workers=8, iterations=1500,
                 adaptive_regions=adaptive_regions,
                 elite_first=elite_first,
                 resume=(campaign/'campaign.json').exists(), cancel_requested=cancel,
-                on_improvement=promote, **constraint_kwargs)
+                on_improvement=promote,
+                **({} if map_route is None else {'certify': source_check}), **constraint_kwargs)
             current['campaign_status'] = result['status']
             save()
         terminal = ('no_validated_raceline' if state['best_lap_s'] is None else
