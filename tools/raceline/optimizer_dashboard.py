@@ -35,12 +35,20 @@ ITERATION = re.compile(
     r'^\s*(\d+)(r?)\s+([-+\d.eE]+)\s+([-+\d.eE]+)\s+([-+\d.eE]+)\s+')
 TRIAL = re.compile(r'(?:from\d+_)?(\d+)_phase(\d+)_(.+)')
 AUTONOMOUS_SCHEMA = 'sdu-apex-autonomous-search/v1'
+SPATIAL_SCHEMA = 'sdu-spatial-same-time-proposal/v1'
+
+
 def finite(value):
     try:
         number = float(value)
         return number if math.isfinite(number) else None
     except (TypeError, ValueError):
         return None
+
+
+def nonnegative(value):
+    number = finite(value) if not isinstance(value, bool) else None
+    return number if number is not None and number >= 0 else None
 
 
 def json_bytes(value):
@@ -243,11 +251,24 @@ class Workspace:
         return self.read(path, read_json)
 
 
-def read_json(path):
-    result = json.loads(path.read_text(), parse_constant=lambda _: None)
+def json_dict(data):
+    result = json.loads(data, parse_constant=lambda _: None)
     if not isinstance(result, dict):
         raise ValueError('expected a JSON object')
     return result
+
+
+def read_json(path):
+    return json_dict(path.read_text())
+
+
+def read_spatial_receipt(path):
+    data = path.read_bytes()
+    return json_dict(data), hashlib.sha256(data).hexdigest()
+
+
+def record(value):
+    return value if isinstance(value, dict) else {}
 
 
 class LogObserver:
@@ -614,6 +635,108 @@ class Dashboard:
                     self.warnings.append(f'Autonomous export unavailable: {error}')
         return exports
 
+    def autonomous_solve_details(self, item, round_index, contract):
+        kind = item.get('kind')
+        if kind not in ('scout', 'continue'):
+            return None
+        report = {}
+        if item.get('solve_report'):
+            try:
+                path = self.workspace.path(item['solve_report'])
+                key = item.get('key')
+                if not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', key):
+                    raise ValueError('missing or invalid duration attempt key')
+                attempt_root = self.workspace.root/f'round-{round_index:03d}'/key
+                if (path.parent.parent != attempt_root or not re.fullmatch(r'solve(?:_[0-9]{3,})?', path.parent.name)
+                        or path.name != 'report.json' or not path.is_file()):
+                    raise ValueError('expected a report within the selected duration attempt')
+                report = self.workspace.json(path)
+            except (OSError, ValueError, TypeError):
+                warning = 'Archived duration solve report unavailable'
+                if warning not in self.warnings:
+                    self.warnings.append(warning)
+        cpu_cap = nonnegative(record(report.get('ipopt_options')).get('max_cpu_time'))
+        if cpu_cap is None:
+            cpu_cap = nonnegative(contract.get(
+                'extended_cpu_s' if kind == 'continue' else 'scout_cpu_s'))
+        iterations = report.get('ipopt_iterations')
+        return dict(wall_s=nonnegative(report.get('elapsed_s')), cpu_cap_s=cpu_cap,
+                    iterations=iterations if type(iterations) is int and iterations >= 0 else None,
+                    termination=item.get('termination') or report.get('termination_reason'),
+                    ipopt_status=report.get('ipopt_status'))
+
+    def autonomous_spatial(self, state, contract, best, active):
+        if not isinstance(contract.get('spatial'), dict):
+            return None
+        result = record(state.get('spatial'))
+        replay = record(result.get('replay'))
+        active_spatial = active.get('kind') == 'spatial'
+        directory = result.get('directory') or (active.get('producer_dir') if active_spatial else None)
+        expected = result.get('receipt_sha256') if result else active.get('receipt_sha256')
+        receipt, diagnostic = {}, {}
+        if directory:
+            try:
+                folder = self.workspace.path(directory)
+                stage_root = self.workspace.root/'spatial'
+                path = self.workspace.path(folder/'proposal.json')
+                if folder.parent != stage_root or not path.is_relative_to(folder):
+                    raise ValueError('spatial receipt outside the selected attempt')
+                if path.is_file():
+                    receipt, digest = self.workspace.read(path, read_spatial_receipt)
+                    if (receipt.get('schema') != SPATIAL_SCHEMA or
+                            (expected is not None and digest != expected) or
+                            (result and (expected is None or receipt.get('stage') != 'done'
+                                         or receipt.get('result') != result.get('status')))):
+                        raise ValueError('spatial receipt does not match the saved record')
+                    scout_path = self.workspace.path(folder/'scout.json')
+                    if scout_path.is_relative_to(folder) and scout_path.is_file():
+                        diagnostic = self.optional(scout_path)
+                elif result or expected:
+                    raise ValueError('saved spatial receipt missing')
+            except (OSError, ValueError, TypeError):
+                self.warnings.append('Archived spatial receipt unavailable or inconsistent')
+                receipt = {}
+        producer_result = receipt.get('result')
+        if result.get('status') == 'no_improvement':
+            outcome = 'no_improvement'
+        elif result.get('status') == 'candidate':
+            outcome = ('selected' if result.get('selected') is True and result.get('certified') is True else
+                       'not_selected' if result.get('certified') is True else 'replay_rejected')
+        elif state.get('status') == 'spatial_failed' or producer_result == 'error':
+            outcome = 'error'
+        elif producer_result == 'cancelled' or state.get('status') == 'interrupted':
+            outcome = 'interrupted'
+        elif active_spatial:
+            outcome = ({'candidate': 'outer_replay', 'no_improvement': 'finalizing'}.get(producer_result, 'running')
+                       if receipt.get('stage') == 'done' else 'running')
+        else:
+            outcome = 'pending'
+        current_best = None
+        if outcome == 'selected' and isinstance(result.get('replay_report'), str) and isinstance(best.get('certificate'), str):
+            try:
+                current_best = self.workspace.path(result['replay_report']) == self.workspace.path(best['certificate'])
+            except (OSError, ValueError, TypeError):
+                pass
+        baseline = record(receipt.get('baseline'))
+        trials = receipt.get('trials')
+        trials = [record(entry) for entry in trials] if isinstance(trials, list) else None
+        passing = [trial for trial in trials or [] if trial.get('passed') is True]
+        passing_slack = [finite(trial.get('minimum_extra_margin_m')) for trial in passing]
+        sweeps = diagnostic.get('sweeps')
+        last_sweep = record(sweeps[-1]) if isinstance(sweeps, list) and sweeps else {}
+        return dict(outcome=outcome, producer_stage=receipt.get('stage'),
+                    reason=state.get('spatial_error') or receipt.get('stopped_reason') or receipt.get('error'),
+                    certified=result.get('certified') is True, selected=outcome == 'selected',
+                    current_best=current_best, replay_status=replay.get('status'),
+                    outer_slack_m=finite(replay.get('slack_m')), outer_xy_m=finite(replay.get('xy_m')),
+                    outer_defect=finite(replay.get('defect')), outer_periodicity=finite(replay.get('periodicity')),
+                    parent_slack_m=finite(baseline.get('minimum_extra_margin_m')),
+                    producer_trial_count=len(trials) if trials is not None else None,
+                    producer_passing_count=len(passing) if trials is not None else None,
+                    best_passing_producer_slack_m=max((x for x in passing_slack if x is not None), default=None),
+                    geometry_wall_s=nonnegative(last_sweep.get('elapsed_s')),
+                    wall_cap_s=nonnegative(record(receipt.get('configuration')).get('wall_seconds')))
+
     def autonomous_snapshot(self, state):
         if state.get('schema') != AUTONOMOUS_SCHEMA:
             raise ValueError('unsupported autonomous search manifest')
@@ -623,8 +746,12 @@ class Dashboard:
         completed = len(current.get('attempts') or [])
         ongoing = state.get('active') or {}
         status = state.get('status', 'waiting')
+        best, contract = state.get('best') or {}, state.get('contract') or {}
+        spatial = self.autonomous_spatial(state, contract, best, ongoing)
         attempt = None
-        if status in ('running', 'yielded', 'interrupted') and not current.get('outcome'):
+        if spatial is not None and ongoing.get('kind') == 'spatial' and status in ('running', 'interrupted'):
+            attempt = dict(kind='spatial', key='spatial', count=contract.get('start_count'), phase='current')
+        elif status in ('running', 'yielded', 'interrupted') and not current.get('outcome'):
             if current.get('placement_done') is False:
                 attempt = dict(kind='placement', key='placement', count=(current.get('entry') or {}).get('count'),
                                phase='current' if ongoing else 'next')
@@ -632,7 +759,8 @@ class Dashboard:
                 job = jobs[completed]
                 attempt = {k: job.get(k) for k in ('kind', 'method', 'key', 'count')}
                 attempt.update(number=completed+1, phase='current' if ongoing.get('key') else 'next')
-        history = []
+        history = deque(maxlen=12)
+        completed_attempts = failed_attempts = 0
         for round_state in rounds:
             records = ([dict(round_state['placement'], kind='placement', key='placement',
                              count=(round_state.get('entry') or {}).get('count'))]
@@ -640,20 +768,25 @@ class Dashboard:
             records.extend(round_state.get('attempts') or [])
             for item in records:
                 replay = item.get('replay') or {}
-                history.append(dict(round=round_state.get('index', 0)+1,
+                index = round_state.get('index', 0)
+                certified = item.get('certified') is True
+                completed_attempts += 1
+                failed_attempts += not certified
+                history.append((item, dict(round=index+1,
                     key=item.get('key'), kind=item.get('kind'), method=item.get('method'),
                     count=item.get('count'), certified=item.get('certified') is True,
                     reason=item.get('error') or item.get('termination') or replay.get('status'),
                     replay_status=replay.get('status'), slack_m=finite(replay.get('slack_m')),
-                    xy_m=finite(replay.get('xy_m'))))
-        best, contract = state.get('best') or {}, state.get('contract') or {}
+                    xy_m=finite(replay.get('xy_m')))))
+        latest = [dict(row, solve=self.autonomous_solve_details(item, row['round']-1, contract))
+                  for item, row in reversed(history)]
         slack, margin = finite(best.get('slack_m')), finite(contract.get('margin_m'))
         return dict(mode='autonomous', workspace=str(self.workspace.root), name=self.workspace.root.name,
                     status=status, round=current.get('index', -1)+1 if current else None,
                     max_rounds=contract.get('max_rounds'), attempt=attempt, completed_in_round=completed,
-                    queued_in_round=len(jobs), round_outcome=current.get('outcome'),
-                    attempts=history[-12:][::-1], completed_attempts=len(history),
-                    failed_attempts=sum(not item['certified'] for item in history),
+                    queued_in_round=len(jobs), round_outcome=current.get('outcome'), spatial=spatial,
+                    attempts=latest, completed_attempts=completed_attempts,
+                    failed_attempts=failed_attempts,
                     certified_count=len(state.get('certified') or []),
                     best=dict(id=best.get('sha256'), count=best.get('count'), lap_s=finite(best.get('lap_s')),
                               clearance_slack_m=slack, required_margin_m=margin,

@@ -97,6 +97,156 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(result['attempts'][0]['reason'], 'placement guard rejected')
         self.assertEqual(result['round_outcome'], 'no_shorter_witness_in_queued_search')
 
+    def spatial_fixture(self, *, status='running', stage='projection', result='running',
+                        outer=None, best=None):
+        folder = self.root/'spatial/producer'
+        receipt = folder/'proposal.json'
+        self.write(receipt, dict(schema='sdu-spatial-same-time-proposal/v1', stage=stage, result=result,
+            configuration=dict(wall_seconds=240), stopped_reason='wall-budget' if result == 'cancelled' else None,
+            baseline=dict(minimum_extra_margin_m=.005),
+            trials=[dict(passed=True, minimum_extra_margin_m=.006), dict(passed=False, minimum_extra_margin_m=-.014)]))
+        self.write(folder/'scout.json', dict(sweeps=[dict(elapsed_s=2), dict(elapsed_s=6.75)]))
+        digest = hashlib.sha256(receipt.read_bytes()).hexdigest()
+        state = dict(schema=AUTONOMOUS_SCHEMA, status=status,
+            contract=dict(spatial=dict(policy='once-before-shortening/v1'), start_count=192),
+            active=dict(kind='spatial', producer_dir=str(folder)) if outer is None else {},
+            best=best or {})
+        if outer is not None:
+            state['spatial'] = dict(outer, status=result, directory=str(folder), receipt_sha256=digest)
+        self.write('search.json', state)
+        return state, receipt
+
+    def test_spatial_active_producer_and_interrupted_checkpoint(self):
+        for status, producer, outcome in [('running', 'running', 'running'),
+                                           ('running', 'candidate', 'outer_replay'),
+                                           ('interrupted', 'cancelled', 'interrupted')]:
+            with self.subTest(outcome=outcome):
+                stage = {'running': 'projection', 'candidate': 'done', 'cancelled': 'cancelled'}[producer]
+                self.spatial_fixture(status=status, stage=stage, result=producer)
+                snapshot = Dashboard(self.root).snapshot()
+                self.assertEqual(snapshot['attempt']['kind'], 'spatial')
+                self.assertEqual(snapshot['spatial']['outcome'], outcome)
+                self.assertEqual(snapshot['spatial']['producer_stage'], stage)
+                self.assertEqual(snapshot['spatial']['geometry_wall_s'], 6.75)
+                self.assertEqual(snapshot['spatial']['wall_cap_s'], 240)
+                self.assertFalse(snapshot['spatial']['certified'])
+                self.assertFalse(snapshot['spatial']['selected'])
+                self.assertEqual(snapshot['spatial']['reason'], 'wall-budget' if producer == 'cancelled' else None)
+                self.assertEqual(snapshot['failed_attempts'], 0)
+
+    def test_spatial_outer_result_drives_selection_and_rejected_evidence(self):
+        report = 'spatial/outer-certificate/report.json'
+        for certified, selected, status, best, outcome, current in [
+            (False, False, 'candidate', report, 'replay_rejected', None),
+            (True, False, 'candidate', report, 'not_selected', None),
+            (True, True, 'candidate', report, 'selected', True),
+            (True, True, 'candidate', 'round-001/certificate/report.json', 'selected', False),
+            (False, False, 'no_improvement', report, 'no_improvement', None),
+        ]:
+            with self.subTest(outcome=outcome, current=current):
+                outer = dict(certified=certified, selected=selected, replay_report=report)
+                if status == 'candidate':
+                    outer['replay'] = dict(status='source_witness_passed' if certified else 'no_validated_witness',
+                                           slack_m=.006 if certified else -.002, xy_m=.013,
+                                           defect=.004, periodicity=0)
+                self.spatial_fixture(status='minimum_reached', stage='done', result=status, outer=outer,
+                                     best=dict(certificate=best))
+                spatial = Dashboard(self.root).snapshot()['spatial']
+                self.assertEqual(spatial['outcome'], outcome)
+                self.assertIs(spatial['current_best'], current)
+                self.assertEqual(spatial['certified'], certified)
+                self.assertEqual(spatial['selected'], selected)
+                self.assertEqual(spatial['parent_slack_m'], .005)
+                self.assertEqual(spatial['producer_trial_count'], 2)
+                self.assertEqual(spatial['producer_passing_count'], 1)
+                self.assertEqual(spatial['best_passing_producer_slack_m'], .006)
+                if outcome == 'replay_rejected':
+                    self.assertEqual(spatial['outer_slack_m'], -.002)
+                    self.assertEqual(spatial['outer_xy_m'], .013)
+                    self.assertEqual(spatial['outer_defect'], .004)
+                    self.assertEqual(spatial['outer_periodicity'], 0)
+
+    def test_spatial_receipt_missing_wrong_digest_or_outside_attempt_is_not_read_as_evidence(self):
+        state, receipt = self.spatial_fixture(status='minimum_reached', stage='done', result='no_improvement',
+                                              outer=dict(certified=False, selected=False))
+        receipt.write_bytes(receipt.read_bytes()+b' ')
+        snapshot = Dashboard(self.root).snapshot()
+        self.assertEqual(snapshot['spatial']['outcome'], 'no_improvement')
+        self.assertIsNone(snapshot['spatial']['geometry_wall_s'])
+        self.assertIn('Archived spatial receipt unavailable or inconsistent', snapshot['warnings'])
+        receipt.unlink()
+        self.assertIsNone(Dashboard(self.root).snapshot()['spatial']['producer_trial_count'])
+        with tempfile.TemporaryDirectory() as external:
+            outside = Path(external)/'proposal.json'
+            outside.write_text(json.dumps(dict(schema='sdu-spatial-same-time-proposal/v1', stage='error',
+                                               result='error', error='external secret')))
+            receipt.symlink_to(outside)
+            for path in (str(receipt.parent), str(Path(external))):
+                state['status'] = 'running'
+                state.pop('spatial', None)
+                state['active'] = dict(kind='spatial', producer_dir=path)
+                self.write('search.json', state)
+                snapshot = Dashboard(self.root).snapshot()
+                self.assertEqual(snapshot['spatial']['outcome'], 'running')
+                self.assertIsNone(snapshot['spatial']['reason'])
+                self.assertNotIn('external secret', json.dumps(snapshot))
+
+    def test_archived_duration_uses_recorded_solve_wall_and_distinct_ipopt_cpu_budget(self):
+        path = 'round-000/191-drop/solve/report.json'
+        self.write(path, dict(elapsed_s=19.25, ipopt_iterations=9, ipopt_status='Maximum_CpuTime_Exceeded',
+                             termination_reason='source_checkpoint', ipopt_options=dict(max_cpu_time=8)))
+        self.write('search.json', dict(schema=AUTONOMOUS_SCHEMA, status='round_budget_reached',
+            contract=dict(scout_cpu_s=11, extended_cpu_s=33), rounds=[dict(index=0, attempts=[
+                dict(kind='scout', key='191-drop', solve_report=path, replay=dict(status='no_validated_witness')),
+                dict(kind='continue', key='continue-drop', solve_report=path, termination='time_budget'),
+                dict(key='old-missing-kind'),
+            ])]))
+        result = self.dashboard.snapshot()
+        self.assertIsNone(result['spatial'])  # original v1 workspace
+        old, sibling, scout = result['attempts']
+        self.assertIsNone(old['solve'])
+        self.assertEqual(sibling['solve'], dict(wall_s=None, cpu_cap_s=33, iterations=None,
+                                               termination='time_budget', ipopt_status=None))
+        self.assertEqual(scout['solve'], dict(wall_s=19.25, cpu_cap_s=8, iterations=9,
+                                             termination='source_checkpoint', ipopt_status='Maximum_CpuTime_Exceeded'))
+        self.assertEqual(result['failed_attempts'], 3)
+        self.assertEqual(result['completed_attempts'], 3)
+
+    def test_archived_duration_report_symlink_cannot_escape_workspace(self):
+        path = self.root/'round-000/191-drop/solve/report.json'
+        path.parent.mkdir(parents=True)
+        with tempfile.TemporaryDirectory() as external:
+            outside = Path(external)/'report.json'
+            outside.write_text(json.dumps(dict(elapsed_s=999, ipopt_status='external secret')))
+            path.symlink_to(outside)
+            self.write('search.json', dict(schema=AUTONOMOUS_SCHEMA, rounds=[dict(index=0, attempts=[
+                dict(kind='scout', key='191-drop', solve_report=str(path))])]))
+            snapshot = self.dashboard.snapshot()
+            self.assertIsNone(snapshot['attempts'][0]['solve']['wall_s'])
+            self.assertIsNone(snapshot['attempts'][0]['solve']['cpu_cap_s'])
+            self.assertNotIn('external secret', json.dumps(snapshot))
+
+    def test_spatial_and_scout_evidence_served_at_real_dashboard_endpoint(self):
+        state, _ = self.spatial_fixture(result='no_improvement', stage='done', outer={})
+        report = 'round-000/191-drop/solve/report.json'
+        self.write(report, dict(elapsed_s=5.5, ipopt_options=dict(max_cpu_time=8)))
+        state['rounds'] = [dict(index=0, attempts=[dict(kind='scout', key='191-drop', solve_report=report)])]
+        self.write('search.json', state)
+        server = ThreadingHTTPServer(('127.0.0.1', 0), handler_for(self.dashboard))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f'http://127.0.0.1:{server.server_port}'
+        with urlopen(url+'/api/snapshot') as response:
+            snapshot = json.load(response)
+            self.assertEqual(snapshot['spatial']['outcome'], 'no_improvement')
+            self.assertEqual(snapshot['attempts'][0]['solve']['wall_s'], 5.5)
+            self.assertEqual(snapshot['attempts'][0]['solve']['cpu_cap_s'], 8)
+        with urlopen(url+'/') as response:
+            html = response.read().decode()
+            self.assertIn('Fixed-time spatial search (V5)', html)
+            self.assertIn('IPOPT CPU cap is a setting, not CPU time used.', html)
+
     def start_log(self):
         self.log.write_text(json.dumps(dict(event='solve', **self.context))+'\n'+
             json.dumps(dict(stage='production-command witness', trial_lap_s=2.25,
