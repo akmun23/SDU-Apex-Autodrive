@@ -91,6 +91,12 @@
 @media(max-width:650px){.mpc-trial>summary{padding:14px}.mpc-body{padding:14px}.mpc-summary-name{font-size:14px}.mpc-fact-value{font-size:21px}.mpc-fact{padding:12px}.mpc-diag-grid{grid-template-columns:1fr 1fr}.mpc-lap-time-cell .mpc-tick{display:none}}
 
 
+
+.autonomous-only{display:none}
+main.autonomous .autonomous-only{display:block}
+main.autonomous .legacy-only,main.autonomous .layout>:not(.track-panel),
+main.autonomous .legacy-track-only{display:none}
+main.autonomous .layout{display:block}
 </style>
 </head>
 <body>
@@ -99,8 +105,21 @@
 <button class="button" id="pauseDisplay" type="button" style="margin-top:8px">Pause live display</button>
 </div></header>
 <div id="errorBanner" class="notice error hidden" role="alert"></div>
-<div class="notice" role="status"><strong id="plainStatus">Connecting to the campaign…</strong><p id="plainExplanation">The optimizer searches for faster paths. Unity then checks whether the real controller can drive them.</p><p id="drivingSummary"></p></div>
-<section class="panel" style="margin-bottom:18px" aria-label="Search explained">
+<div class="notice legacy-only" role="status"><strong id="plainStatus">Connecting to the campaign…</strong><p id="plainExplanation">The optimizer searches for faster paths. Unity then checks whether the real controller can drive them.</p><p id="drivingSummary"></p></div>
+<section class="panel autonomous-only" aria-label="Autonomous search progress" style="margin-bottom:18px">
+ <div class="panel-head"><div><h2>Autonomous raceline search</h2><p class="description">Independent source-model replay at 1 ms · not Unity-validated · no global optimum proven</p></div><span class="tag" id="autonomousSummary">Waiting</span></div>
+ <div class="mpc-facts" style="margin:14px 0">
+  <div class="mpc-fact"><div class="mpc-fact-label">Best source-certified lap</div><div class="mpc-fact-value" id="autonomousLap">—</div><div class="mpc-fact-foot" id="autonomousPackets">No certificate yet</div></div>
+  <div class="mpc-fact"><div class="mpc-fact-label">Minimum planned body-to-wall clearance</div><div class="mpc-fact-value" id="autonomousClearance">—</div><div class="mpc-fact-foot" id="autonomousReserve">1 ms source samples, not measured Unity tracking</div></div>
+  <div class="mpc-fact"><div class="mpc-fact-label">Search round</div><div class="mpc-fact-value" id="autonomousRound">—</div><div class="mpc-fact-foot" id="autonomousQueue">Waiting for the first round</div></div>
+  <div class="mpc-fact"><div class="mpc-fact-label">Attempts not certified</div><div class="mpc-fact-value" id="autonomousFailed">—</div><div class="mpc-fact-foot">These attempts do not change the qualified best</div></div>
+ </div>
+ <p id="autonomousAttempt" role="status"></p>
+ <p class="description" id="autonomousOutcome" style="margin-top:8px"></p>
+ <h2 style="margin:18px 0 7px">Recent attempts</h2>
+ <div id="autonomousAttempts" style="overflow-x:auto"></div>
+</section>
+<section class="panel legacy-only" style="margin-bottom:18px" aria-label="Search explained">
  <h2 id="taskTitle">What is the optimizer doing now?</h2>
  <p id="taskGoal">Waiting for the current solve's objective…</p>
  <p class="description" id="taskWhy" style="margin-top:8px"></p>
@@ -118,14 +137,14 @@
  <p class="description" id="clearanceAccuracy" style="margin-top:8px"></p>
  <p class="description" id="searchQueue" style="margin-top:8px"></p>
 </section>
-<section class="cards" aria-label="Live optimizer metrics">
+<section class="cards legacy-only" aria-label="Live optimizer metrics">
 <div class="card"><div class="label">Best model-feasible lap</div><div class="value green" id="bestLap">—</div><div class="sub" id="bestSub">Not a proven Unity lap time</div></div>
 <div class="card"><div class="label" id="trialLabel">Current trial</div><div class="value blue" id="trialLap">—</div><div class="sub" id="trialSub">Not yet validated</div></div>
 <div class="card"><div class="label">Current iteration</div><div class="value" id="iteration">—</div><div class="sub" id="iterationSub">Waiting for solver output</div></div>
 <div class="card"><div class="label">Best saved residual</div><div class="value amber" id="bestResidual">—</div><div class="sub" id="residualSub">Checkpoint not yet written</div></div>
 </section>
 <section class="layout" style="margin-bottom:18px">
-<div class="panel track-panel"><div class="panel-head"><div><h2>Track · fastest and roomiest lines</h2><p class="description">Map coordinates · Unity-verified direction</p></div><span class="tag">SAVED RESULT</span></div><div class="track-canvas"><canvas id="track" aria-label="Occupancy map with best validated raceline and extracted centerline"></canvas></div><div class="legend"><span><i class="line"></i>Best validated</span><span><i class="line" style="background:#b14aab"></i>Roomiest alternative</span><span><i class="line gray"></i>Centerline</span></div><div class="downloads" id="downloads"></div><p id="mapNote" class="description" style="margin-top:12px">Loading map…</p></div>
+<div class="panel track-panel"><div class="panel-head"><div><h2 id="trackTitle">Track · fastest and roomiest lines</h2><p class="description" id="trackDescription">Map coordinates · Unity-verified direction</p></div><span class="tag">SAVED RESULT</span></div><div class="track-canvas"><canvas id="track" aria-label="Occupancy map with best validated raceline and extracted centerline"></canvas></div><div class="legend"><span><i class="line"></i>Best validated</span><span class="legacy-track-only"><i class="line" style="background:#b14aab"></i>Roomiest alternative</span><span><i class="line gray"></i>Centerline</span></div><div class="downloads" id="downloads"></div><p id="mapNote" class="description" style="margin-top:12px">Loading map…</p></div>
 <div class="panel"><div class="panel-head"><div><h2>How far is this trial from feasibility?</h2><p class="description">Model constraint error every 5 solver iterations · lower is better</p></div><span class="tag" id="solveTag">WAITING</span></div>
 <div class="canvas-box"><canvas id="residualChart" aria-label="Independently checked constraint residual history"></canvas></div>
 <div class="legend"><span><i class="line blue"></i>Current constraint error</span><span><i class="line"></i>Best observed error</span><span><i class="line amber"></i><span id="thresholdLabel">Exact-grid threshold (10⁻⁵)</span></span></div>
@@ -138,7 +157,7 @@
 <p class="graph-label">Separate logarithmic scale. IPOPT may use different scaling. inf_pr is internal constraint error; inf_du is stationarity error, not metres or seconds. Large persistent inf_du with flat constraint error suggests numerical stagnation, not proof of a physical speed limit.</p></div>
 <div class="panel"><div class="panel-head"><div><h2>Certified raceline history</h2><p class="description">Saved speed and quality alternatives · slower can mean more clearance</p></div><span class="tag" id="gainsTag">0 EXPORTS</span></div><div class="canvas-box" style="height:180px"><canvas id="lapChart" aria-label="History of saved validated lap times"></canvas></div><p class="graph-label" id="historyNote">Waiting for the first validated lap. Completion time cannot be predicted reliably.</p></div>
 </section>
-<section class="panel" aria-label="Multi-incumbent optimization progress" style="margin-bottom:18px">
+<section class="panel legacy-only" aria-label="Multi-incumbent optimization progress" style="margin-bottom:18px">
  <div class="panel-head"><div><h2>Search diversification · equal-time alternatives</h2>
  <p class="description">Only independently certified candidates become alternate seeds. Every seed gets its own 25 ms and hybrid-time searches.</p></div>
  <span class="tag" id="eliteStatus">WAITING</span></div>
@@ -155,7 +174,7 @@
  </div>
  <p class="description" id="eliteExplanation" style="margin-top:15px">The dashboard distinguishes optimizer activity from certified speed improvements. There is no defensible percent complete for an unbounded search.</p>
 </section>
-<section class="panel" aria-label="Historical certified raceline alternatives" style="margin-bottom:18px">
+<section class="panel legacy-only" aria-label="Historical certified raceline alternatives" style="margin-bottom:18px">
  <div class="panel-head"><div><h2>Certified raceline portfolio · across campaigns</h2>
  <p class="description">Only independent 1 ms full-footprint source certificates with the same vehicle model are counted. Same-time gains in clearance and command smoothness matter, even when the lap does not get faster.</p></div>
  <span class="tag" id="portfolioTag">LOADING</span></div>
@@ -168,17 +187,17 @@
  <p class="description" style="margin:12px 0">Each archived line is a different tradeoff. A source certificate does not establish closed-loop Unity ten-lap drivability. Standalone certificates without a bundled map fingerprint are explicitly marked.</p>
  <div id="certifiedPortfolio"><p class="empty">Checking previous optimizer campaigns…</p></div>
 </section>
-<section class="panel mpc-section" aria-label="Unity MPC driving test results" style="margin-bottom:18px">
+<section class="panel mpc-section legacy-only" aria-label="Unity MPC driving test results" style="margin-bottom:18px">
 <div class="panel-head"><div><h2>Most recent Unity driving test</h2><p class="description">One heavy job at a time · optimization pauses during driving tests</p></div><span class="tag" id="mpcQueueStatus">NOT CONFIGURED</span></div>
 <p class="graph-label" id="mpcQueueNote">The simulation supervisor runs separately from the optimizer and retains its logs and ROS bags.</p>
 <div id="mpcTrials"></div>
 <p class="mpc-footnote">These are actual Unity driving results, not a guarantee that the source model exactly reproduces Unity physics. Only completed timed laps are scored. Technical details and logs are available inside each trial.</p>
 </section>
-<section class="panel stage-panel"><div class="panel-head"><div><h2 id="stageTitle">Waiting for optimizer</h2><p id="stageText" class="description">The workspace will appear here when a run starts.</p></div><span class="tag" id="activity">NO DATA</span></div><div class="stages" id="stages"><div class="stage" data-step="0"><b>01 / geometry</b>Extract & seed</div><div class="stage" data-step="1"><b>02 / bootstrap</b>Find feasible lap</div><div class="stage" data-step="2"><b>03 / search</b>Shorten & refine</div><div class="stage" data-step="3"><b>04 / save</b>Check every gain</div></div><div class="progress-track"><div class="progress-fill" id="iterationBar"></div></div><p class="description" id="budgetNote">Iteration budget for this solve, not total optimization completion.</p><div class="details"><div class="detail"><div class="label">Geometry basin</div><strong id="basin">—</strong></div><div class="detail"><div class="label">Phase / refinement</div><strong id="phase">—</strong></div><div class="detail"><div class="label">Workers / memory</div><strong id="resources">—</strong></div><div class="detail"><div class="label">Checkpoint age</div><strong id="checkpointAge">—</strong></div><div class="detail"><div class="label">Iteration / patience limits</div><strong id="limits">—</strong></div><div class="detail"><div class="label">Saved local dynamics defect</div><strong id="dynamicDefect">—</strong></div><div class="detail"><div class="label">Saved extra wall slack</div><strong id="clearance">—</strong></div><div class="detail"><div class="label">Active checkpoint folder</div><strong id="activePath">—</strong></div></div></section>
-<section class="bottom"><div class="panel"><div class="panel-head"><div><h2>Recent attempts</h2><p class="description">Completed trials in this geometry basin</p></div><span class="tag" id="attemptTag">0 COMPLETED</span></div><div id="attempts"></div></div><div class="panel"><h2>What is happening</h2><p class="description">Stage changes, new trials and accepted improvements</p><ul id="feed" class="feed"></ul></div></section>
-<details id="rawDetails"><summary>Technical IPOPT log · latest 90 lines</summary>
-<p class="mpc-footnote">The text “command feasibility stagnated; durable best iterate saved” is a controlled stop for an individual solve. CasADi prints a traceback, but the saved candidate is retained and the overall optimization continues. Other unexpected errors remain visible here.</p><div class="controls" style="margin-top:10px"><button class="button" id="pauseLog" type="button">Pause log display</button><span class="description">Only freezes this text; optimizer keeps running.</span></div><pre id="log">Waiting for optimizer output…</pre></details>
-<footer><span id="workspace">Workspace: —</span><span class="nowrap">Local dashboard · failed tests can be retried below</span></footer>
+<section class="panel stage-panel legacy-only"><div class="panel-head"><div><h2 id="stageTitle">Waiting for optimizer</h2><p id="stageText" class="description">The workspace will appear here when a run starts.</p></div><span class="tag" id="activity">NO DATA</span></div><div class="stages" id="stages"><div class="stage" data-step="0"><b>01 / geometry</b>Extract & seed</div><div class="stage" data-step="1"><b>02 / bootstrap</b>Find feasible lap</div><div class="stage" data-step="2"><b>03 / search</b>Shorten & refine</div><div class="stage" data-step="3"><b>04 / save</b>Check every gain</div></div><div class="progress-track"><div class="progress-fill" id="iterationBar"></div></div><p class="description" id="budgetNote">Iteration budget for this solve, not total optimization completion.</p><div class="details"><div class="detail"><div class="label">Geometry basin</div><strong id="basin">—</strong></div><div class="detail"><div class="label">Phase / refinement</div><strong id="phase">—</strong></div><div class="detail"><div class="label">Workers / memory</div><strong id="resources">—</strong></div><div class="detail"><div class="label">Checkpoint age</div><strong id="checkpointAge">—</strong></div><div class="detail"><div class="label">Iteration / patience limits</div><strong id="limits">—</strong></div><div class="detail"><div class="label">Saved local dynamics defect</div><strong id="dynamicDefect">—</strong></div><div class="detail"><div class="label">Saved extra wall slack</div><strong id="clearance">—</strong></div><div class="detail"><div class="label">Active checkpoint folder</div><strong id="activePath">—</strong></div></div></section>
+<section class="bottom legacy-only"><div class="panel"><div class="panel-head"><div><h2>Recent attempts</h2><p class="description">Completed trials in this geometry basin</p></div><span class="tag" id="attemptTag">0 COMPLETED</span></div><div id="attempts"></div></div><div class="panel"><h2>What is happening</h2><p class="description">Stage changes, new trials and accepted improvements</p><ul id="feed" class="feed"></ul></div></section>
+<details class="legacy-only" id="rawDetails"><summary>Technical IPOPT log · latest 90 lines</summary>
+<p class="mpc-footnote legacy-only">The text “command feasibility stagnated; durable best iterate saved” is a controlled stop for an individual solve. CasADi prints a traceback, but the saved candidate is retained and the overall optimization continues. Other unexpected errors remain visible here.</p><div class="controls" style="margin-top:10px"><button class="button" id="pauseLog" type="button">Pause log display</button><span class="description">Only freezes this text; optimizer keeps running.</span></div><pre id="log">Waiting for optimizer output…</pre></details>
+<footer><span id="workspace">Workspace: —</span><span class="nowrap legacy-track-only">Local dashboard · failed tests can be retried below</span></footer>
 </main>
 <script>
 'use strict';
@@ -627,7 +646,70 @@ function renderAcceptance(acceptance){
   `Configured numerical clearance tolerance: ${num((acceptance?.clearance_numerical_tolerance_m||0)*1000,3)} mm. Clearance is a conservative occupancy-map/source-model check, not a direct Unity wall-distance measurement.`);
 }
 
+function renderAutonomous(data){
+ snapshot=data;
+ const best=data.best,job=data.attempt,labels={
+  initializing:'Checking starting witness',running:'Search recorded as running',yielded:'Paused at job limit · can resume',
+  interrupted:'Interrupted · can resume',minimum_reached:'Configured packet floor reached',
+  search_exhausted:'No shorter line in queued search',round_budget_reached:'Round budget reached',
+  failed:'Search failed',waiting:'Waiting for search'
+ };
+ set('trackName',data.name);
+ set('statusText',labels[data.status]||human(data.status));
+ $('status').dataset.kind=data.status==='failed'?'error':data.status==='running'?'active':'quiet';
+ set('connection',`Connected · ${new Date().toLocaleTimeString()} · 2 s polling`);
+ set('autonomousSummary',`${data.certified_count} source-certified`);
+ set('autonomousLap',best.lap_s==null?'—':`${num(best.lap_s)} s`);
+ set('autonomousPackets',best.count==null?'No certificate yet':`${best.count} × 25 ms held-command packets`);
+ set('autonomousClearance',best.minimum_clearance_m==null?'—':`${num(best.minimum_clearance_m*1000,2)} mm`);
+ set('autonomousReserve',best.clearance_slack_m==null?'1 ms source samples; not measured in Unity':
+  `${num(best.clearance_slack_m*1000,2)} mm above required ${num(best.required_margin_m*1000,1)} mm margin`);
+ set('autonomousRound',data.round==null?'—':`${data.round}${data.max_rounds!=null?' / '+data.max_rounds:''}`);
+ set('autonomousQueue',data.round==null?'Waiting for the first round':`${data.completed_in_round} of ${data.queued_in_round} duration attempts recorded`);
+ set('autonomousFailed',data.failed_attempts);
+ set('autonomousAttempt',job?(job.kind==='placement'?
+  `Equal-time placement stage${job.count!=null?' · '+num(job.count*.025)+' s target':''}`:
+  `${job.phase==='current'?'Active record':'Next'} · attempt ${job.number} · ${human(job.kind)} / ${human(job.method)} · ${num(job.count*.025)} s target`):
+  'No attempt currently recorded.');
+ set('autonomousOutcome',data.round_outcome?`Recorded round outcome: ${human(data.round_outcome)}.`:'A running status is the latest saved state, not a process-liveness check.');
+ set('trackTitle','Track · best source-certified line');
+ set('trackDescription','Map coordinates · source-checked travel direction, not a Unity run');
+ reconcileCollection('autonomousAttempts',JSON.stringify(data.attempts),target=>{
+  target.replaceChildren();
+  if(!data.attempts.length){target.append(mpcEl('p','empty','No completed attempts yet.'));return;}
+  const table=mpcEl('table','attempts'),header=table.createTHead().insertRow();
+  for(const label of ['Round','Attempt','Target','Replay','Minimum slack','Reason']){
+   const cell=mpcEl('th','',label);cell.scope='col';header.append(cell);
+  }
+  const body=table.createTBody();
+  for(const item of data.attempts){
+   const row=body.insertRow(),description=[item.key,item.kind,item.method].filter(Boolean).join(' · ');
+   const status=item.certified?'Source-certified':item.replay_status?human(item.replay_status):'Not certified';
+   for(const value of [item.round,description,item.count==null?'—':`${num(item.count*.025)} s`,status,
+    item.slack_m==null?'—':`${num(item.slack_m*1000,2)} mm`,
+    item.reason&&item.reason!==item.replay_status?human(item.reason):'—']){
+    row.insertCell().textContent=value;
+   }
+  }
+  target.append(table);
+ });
+ set('workspace',`Workspace: ${data.workspace}`);
+ renderDownloads(best.available_downloads);
+ const warning=data.error||data.warnings.join(' · ');
+ $('errorBanner').classList.toggle('hidden',!warning);set('errorBanner',warning||'');
+ refreshTrack(best.id||'autonomous-no-best');
+}
+function renderDownloads(available){
+ reconcileCollection('downloads',JSON.stringify(available),target=>{
+  target.replaceChildren();
+  for(const [key,name,label]of [['raceline','raceline.csv','Download raceline'],['raceline_with_witness','commands.csv','Commands CSV'],['validation','validation.json','Validation report']]){
+   if(available.includes(key)){const a=mpcEl('a','button',label);a.href=`/download/${name}`;target.append(a);}
+  }
+ });
+}
 function render(data){
+ document.querySelector('main').classList.toggle('autonomous',data.mode==='autonomous');
+ if(data.mode==='autonomous'){renderAutonomous(data);return;}
  snapshot=data;const best=data.best,trial=data.active?.trial_lap_s,current=data.residuals.at(-1)?.residual,initial=data.solver?.initial_residual,cp=data.checkpoint,c=data.contract;
  set('trackName',data.name.replace(/^optimizer_/,'').replace(/_[a-f\d]{10}$/,''));
  const live=data.process.alive,isFinished=['plateau','search_domain_reached','prepared'].includes(data.status);
@@ -762,9 +844,7 @@ function render(data){
    if($('rawDetails').open&&atBottom)node.scrollTop=node.scrollHeight;
  }
  set('workspace',`Workspace: ${data.workspace}`);
- reconcileCollection('downloads',JSON.stringify(best.available_downloads),target=>{
- target.replaceChildren();for(const [key,name,label]of [['raceline','raceline.csv','Download raceline'],['raceline_with_witness','commands.csv','Commands CSV'],['validation','validation.json','Validation report']]){if(best.available_downloads.includes(key)){const a=document.createElement('a');a.className='button';a.href=`/download/${name}`;a.textContent=label;target.append(a);}}
- });
+ renderDownloads(best.available_downloads);
  const warning=data.error||data.warnings.join(' · ');$('errorBanner').classList.toggle('hidden',!warning);set('errorBanner',warning||'');
  residualChart();ipoptChart();lapChart();renderMpc(data);refreshTrack(`${history.at(-1)?.id||'none'}:${data.geometry_starts.length}`);
 }
@@ -776,7 +856,7 @@ $('pauseDisplay').addEventListener('click',()=>{
  if(!displayPaused)poll();
 });
 
-let resizeTimer;window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(snapshot){residualChart();ipoptChart();lapChart();drawTrack();}},120);});
+let resizeTimer;window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(snapshot){if(snapshot.mode!=='autonomous'){residualChart();ipoptChart();lapChart();}drawTrack();}},120);});
 poll();setInterval(poll,2000);
 </script>
 </body>

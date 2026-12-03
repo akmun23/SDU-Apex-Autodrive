@@ -34,6 +34,7 @@ HTML = Path(__file__).with_suffix('.html')
 ITERATION = re.compile(
     r'^\s*(\d+)(r?)\s+([-+\d.eE]+)\s+([-+\d.eE]+)\s+([-+\d.eE]+)\s+')
 TRIAL = re.compile(r'(?:from\d+_)?(\d+)_phase(\d+)_(.+)')
+AUTONOMOUS_SCHEMA = 'sdu-apex-autonomous-search/v1'
 def finite(value):
     try:
         number = float(value)
@@ -507,8 +508,15 @@ class Dashboard:
         self.cross_campaign_cache = None
         self.cross_campaign_scanned_at = 0.
 
+    def is_autonomous(self):
+        return self.workspace.path('search.json').is_file()
+
+    def map_paths(self):
+        stem = 'inputs/track' if self.is_autonomous() else 'input/map'
+        return tuple(self.workspace.path(stem+'.'+ext) for ext in ('pgm', 'yaml'))
+
     def derived_centerline(self):
-        paths = [self.workspace.path('input/map.'+ext) for ext in ('pgm', 'yaml')]
+        paths = self.map_paths()
         key = tuple((path.stat().st_mtime_ns, path.stat().st_size) for path in paths)
         if key != self.centerline_key:
             self.centerline_key = key
@@ -585,11 +593,84 @@ class Dashboard:
             return None
         return None
 
+    def autonomous_exports(self, best):
+        certificate = best.get('certificate')
+        if not certificate:
+            return {}
+        report = self.optional(certificate)
+        if report.get('status') != 'source_witness_passed':
+            return {}
+        reference = report.get('reference_export') or {}
+        paths = dict(validation=certificate, raceline=reference.get('path') or reference.get('csv'),
+                     raceline_with_witness=reference.get('source_witness_csv'))
+        exports = {}
+        for key, path in paths.items():
+            if path:
+                try:
+                    candidate = self.workspace.path(path)
+                    if candidate.is_file():
+                        exports[key] = candidate
+                except (OSError, ValueError, TypeError) as error:
+                    self.warnings.append(f'Autonomous export unavailable: {error}')
+        return exports
+
+    def autonomous_snapshot(self, state):
+        if state.get('schema') != AUTONOMOUS_SCHEMA:
+            raise ValueError('unsupported autonomous search manifest')
+        rounds = state.get('rounds') or []
+        current = rounds[-1] if rounds else {}
+        jobs = current.get('jobs') or []
+        completed = len(current.get('attempts') or [])
+        ongoing = state.get('active') or {}
+        status = state.get('status', 'waiting')
+        attempt = None
+        if status in ('running', 'yielded', 'interrupted') and not current.get('outcome'):
+            if current.get('placement_done') is False:
+                attempt = dict(kind='placement', key='placement', count=(current.get('entry') or {}).get('count'),
+                               phase='current' if ongoing else 'next')
+            elif completed < len(jobs):
+                job = jobs[completed]
+                attempt = {k: job.get(k) for k in ('kind', 'method', 'key', 'count')}
+                attempt.update(number=completed+1, phase='current' if ongoing.get('key') else 'next')
+        history = []
+        for round_state in rounds:
+            records = ([dict(round_state['placement'], kind='placement', key='placement',
+                             count=(round_state.get('entry') or {}).get('count'))]
+                       if 'placement' in round_state else [])
+            records.extend(round_state.get('attempts') or [])
+            for item in records:
+                replay = item.get('replay') or {}
+                history.append(dict(round=round_state.get('index', 0)+1,
+                    key=item.get('key'), kind=item.get('kind'), method=item.get('method'),
+                    count=item.get('count'), certified=item.get('certified') is True,
+                    reason=item.get('error') or item.get('termination') or replay.get('status'),
+                    replay_status=replay.get('status'), slack_m=finite(replay.get('slack_m')),
+                    xy_m=finite(replay.get('xy_m'))))
+        best, contract = state.get('best') or {}, state.get('contract') or {}
+        slack, margin = finite(best.get('slack_m')), finite(contract.get('margin_m'))
+        return dict(mode='autonomous', workspace=str(self.workspace.root), name=self.workspace.root.name,
+                    status=status, round=current.get('index', -1)+1 if current else None,
+                    max_rounds=contract.get('max_rounds'), attempt=attempt, completed_in_round=completed,
+                    queued_in_round=len(jobs), round_outcome=current.get('outcome'),
+                    attempts=history[-12:][::-1], completed_attempts=len(history),
+                    failed_attempts=sum(not item['certified'] for item in history),
+                    certified_count=len(state.get('certified') or []),
+                    best=dict(id=best.get('sha256'), count=best.get('count'), lap_s=finite(best.get('lap_s')),
+                              clearance_slack_m=slack, required_margin_m=margin,
+                              minimum_clearance_m=slack+margin if slack is not None and margin is not None else None,
+                              available_downloads=list(self.autonomous_exports(best))),
+                    source_only=True, unity_validated=False, global_minimum_proven=False,
+                    error=state.get('error'), warnings=list(self.warnings))
+
     def snapshot(self):
         with self.lock:
             if self.snapshot_cache is not None and time.monotonic()-self.last_poll < 1.:
                 return self.snapshot_cache
             self.warnings = []
+            if self.is_autonomous():
+                self.snapshot_cache = self.autonomous_snapshot(self.workspace.json('search.json'))
+                self.last_poll = time.monotonic()
+                return self.snapshot_cache
             state = self.optional('optimizer.json')
             best = self.optional('best.json')
             portfolio = self.optional('portfolio.json')
@@ -888,13 +969,16 @@ class Dashboard:
             return dict(status='queued')
 
     def map_payload(self):
-        config = self.workspace.read('input/map.yaml', read_map_config)
-        return self.workspace.read('input/map.pgm', map_png), config
+        image, metadata = self.map_paths()
+        config = self.workspace.read(metadata, read_map_config)
+        return self.workspace.read(image, map_png), config
 
     def track(self):
         with self.lock:
-            best = self.optional('best.json')
-            state = self.optional('optimizer.json')
+            autonomous = self.is_autonomous()
+            best = ((self.workspace.json('search.json').get('best') or {}) if autonomous
+                    else self.optional('best.json'))
+            state = {} if autonomous else self.optional('optimizer.json')
             layers = []
             starts = state.get('geometry_starts', [])
             if starts:
@@ -911,8 +995,9 @@ class Dashboard:
                 centerline_status, centerline_message = self.centerline_status, self.centerline_message
                 if points:
                     layers.append(dict(name='Extracted map centerline', kind='centerline', points=points))
-            reference = best.get('files', {}).get('raceline')
-            portfolio = self.optional('portfolio.json')
+            reference = (self.autonomous_exports(best).get('raceline') if autonomous
+                         else best.get('files', {}).get('raceline'))
+            portfolio = {} if autonomous else self.optional('portfolio.json')
             roomiest = portfolio.get('roomiest') or {}
             if roomiest.get('manifest'):
                 room = self.optional(roomiest['manifest'])
@@ -924,17 +1009,23 @@ class Dashboard:
                 layers.append(dict(name='Best source-validated line', kind='best',
                                    points=self.workspace.read(reference, reference_points)))
             _, config = self.map_payload()
-            with Image.open(self.workspace.path('input/map.pgm')) as image:
+            with Image.open(self.map_paths()[0]) as image:
                 return dict(layers=layers, width=image.width, height=image.height,
                             resolution=float(config['resolution']), origin=config['origin'],
                             centerline_status=centerline_status, centerline_message=centerline_message,
-                            best_id=best.get('witness_sha256'))
+                            best_id=best.get('sha256' if autonomous else 'witness_sha256'))
 
     def download(self, name):
         mapping = {'raceline.csv': 'raceline', 'commands.csv': 'raceline_with_witness',
                    'validation.json': 'validation'}
         if name not in mapping:
             raise FileNotFoundError(name)
+        if self.is_autonomous():
+            best = self.workspace.json('search.json').get('best') or {}
+            path = self.autonomous_exports(best).get(mapping[name])
+            if not path:
+                raise FileNotFoundError(name)
+            return path
         best = self.workspace.json('best.json')
         return self.workspace.path(best['files'][mapping[name]])
 
@@ -964,6 +1055,9 @@ def handler_for(dashboard):
                 return
             if self.path != '/api/retry':
                 self.send_error(404)
+                return
+            if dashboard.is_autonomous():
+                self.send_error(405, 'Autonomous dashboard is read-only')
                 return
             try:
                 length = int(self.headers.get('Content-Length', '0'))
@@ -1044,12 +1138,14 @@ def select_workspace(value):
     if value:
         root = Path(value).resolve()
     else:
-        choices = [path.parent for path in (REPO/'live_runs').glob('optimizer_*/optimizer.json')]
+        runs = REPO/'live_runs'
+        choices = sorted({path.parent for path in runs.glob('optimizer_*/optimizer.json')} |
+                         {path.parent for path in runs.glob('*/search.json')})
         if len(choices) != 1:
             raise ValueError('Specify a workspace directory. Found: '+', '.join(str(v) for v in choices))
         root = choices[0]
-    if not (root/'optimizer.json').is_file():
-        raise ValueError(f'No optimizer.json in {root}')
+    if not any((root/name).is_file() for name in ('optimizer.json', 'search.json')):
+        raise ValueError(f'No optimizer.json or search.json in {root}')
     return root
 
 

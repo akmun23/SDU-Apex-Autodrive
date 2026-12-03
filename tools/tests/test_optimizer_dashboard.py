@@ -13,7 +13,8 @@ from urllib.request import Request, urlopen
 import numpy as np
 from PIL import Image
 
-from tools.raceline.optimizer_dashboard import (Dashboard, LogObserver, Workspace,
+from tools.raceline.optimizer_dashboard import (AUTONOMOUS_SCHEMA, Dashboard, LogObserver, Workspace,
+                                       select_workspace,
                                        handler_for, json_bytes, mpc_failure_diagnostic,
                                        process_info, candidate_acceptance, describe_solve)
 
@@ -42,6 +43,59 @@ class DashboardTest(unittest.TestCase):
             path = self.root/path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data))
+
+    def test_autonomous_manifest_shows_current_attempt_and_certified_clearance(self):
+        (self.root/'optimizer.json').unlink()
+        certificate = self.root/'baseline/report.json'
+        reference = self.root/'baseline/raceline.csv'
+        self.write(certificate, dict(status='source_witness_passed', reference_export=dict(path=str(reference))))
+        reference.write_text('# s_m,x_m,y_m\n0,1,1\n1,2,2\n')
+        best = dict(certificate=str(certificate), sha256='tested', count=200, lap_s=5., slack_m=.012)
+        active = dict(kind='continue', key='continue-drop', count=199, method='warm-exact')
+        rejected = dict(kind='scout', method='drop', key='drop', count=199, certified=False,
+                        termination='time_budget', replay=dict(status='no_validated_witness', slack_m=-.005))
+        self.write('search.json', dict(schema=AUTONOMOUS_SCHEMA, status='running',
+            best=best, certified=[best], active=dict(key='0:continue-drop'),
+            contract=dict(margin_m=.05, max_rounds=4),
+            rounds=[dict(index=0, placement_done=True, jobs=[rejected, active], attempts=[rejected])]))
+        # The observer takes all metrics from one atomic search state, not the
+        # sidecar, which can still refer to the prior incumbent during a poll.
+        self.write('best.json', dict(lap_s=4.5, slack_m=.3))
+        self.assertEqual(select_workspace(str(self.root)), self.root.resolve())
+        result = self.dashboard.snapshot()
+        self.assertEqual(result['mode'], 'autonomous')
+        self.assertEqual(result['round'], 1)
+        self.assertEqual(result['attempt'], dict(active, number=2, phase='current'))
+        self.assertEqual(result['best']['lap_s'], 5.)
+        self.assertEqual(result['best']['minimum_clearance_m'], .062)
+        self.assertEqual(result['best']['clearance_slack_m'], .012)
+        self.assertEqual(result['failed_attempts'], 1)
+        self.assertEqual(result['attempts'][0]['reason'], 'time_budget')
+        self.assertEqual(result['attempts'][0]['replay_status'], 'no_validated_witness')
+        self.assertTrue(result['source_only'])
+        self.assertFalse(result['unity_validated'])
+        self.assertFalse(result['global_minimum_proven'])
+        self.assertEqual(self.dashboard.download('validation.json'), certificate)
+        self.assertEqual(self.dashboard.download('raceline.csv'), reference)
+        image, metadata = self.root/'inputs/track.pgm', self.root/'inputs/track.yaml'
+        image.parent.mkdir()
+        Image.new('L', (8, 8), 255).save(image)
+        metadata.write_text('resolution: 0.1\norigin: [0, 0, 0]\n')
+        with patch.object(self.dashboard, 'derived_centerline', return_value=[]):
+            track = self.dashboard.track()
+        self.assertEqual(track['best_id'], 'tested')
+        self.assertEqual(track['layers'][-1]['points'], [[1.,1.], [2.,2.]])
+
+    def test_autonomous_manifest_reports_placement_error_without_clearance(self):
+        self.write('search.json', dict(schema=AUTONOMOUS_SCHEMA, status='search_exhausted',
+            rounds=[dict(index=0, placement_done=True,
+                        placement=dict(certified=False, error='placement guard rejected'),
+                        outcome='no_shorter_witness_in_queued_search', attempts=[])]))
+        result = self.dashboard.snapshot()
+        self.assertIsNone(result['attempt'])
+        self.assertIsNone(result['best']['minimum_clearance_m'])
+        self.assertEqual(result['attempts'][0]['reason'], 'placement guard rejected')
+        self.assertEqual(result['round_outcome'], 'no_shorter_witness_in_queued_search')
 
     def start_log(self):
         self.log.write_text(json.dumps(dict(event='solve', **self.context))+'\n'+
@@ -759,6 +813,21 @@ class DashboardTest(unittest.TestCase):
                 self.assertEqual(response.status, 202)
                 self.assertEqual(json.load(response), dict(status='queued'))
             retry.assert_called_once_with('aaaaaaaaaaaaaaaa')
+
+    def test_autonomous_dashboard_refuses_same_origin_retry(self):
+        (self.root/'search.json').write_text('{}')
+        server = ThreadingHTTPServer(('127.0.0.1', 0), handler_for(self.dashboard))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f'http://127.0.0.1:{server.server_port}'
+        with patch.object(self.dashboard, 'retry') as retry:
+            request = Request(url+'/api/retry', data=b'{"id":"aaaaaaaaaaaaaaaa"}',
+                              headers={'Origin': url, 'Content-Type': 'application/json'})
+            with self.assertRaises(HTTPError) as caught:
+                urlopen(request)
+            self.assertEqual(caught.exception.code, 405)
+            retry.assert_not_called()
 
     def test_retry_refuses_stopped_supervisor_and_invalid_candidates(self):
         with self.assertRaisesRegex(RuntimeError, 'supervisor'):
