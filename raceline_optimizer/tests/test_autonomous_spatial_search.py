@@ -1,0 +1,234 @@
+"""Focused runner contracts for explicitly pinned spatial proposals."""
+import json
+from pathlib import Path
+import shutil
+
+import numpy as np
+import pytest
+
+from autonomous_search import run_search, witness_shape
+from command_campaign import file_hash
+from command_ocp import save_command_checkpoint, save_json_checkpoint
+
+
+def fixture_archive(path, count=192, *, command=.1):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    state = np.zeros((21, count+1))
+    state[2] = np.linspace(0., -2*np.pi, count+1)
+    held = np.full((2, count), command)
+    save_command_checkpoint(path, state, held, 'current-source', 0., 0)
+    return path
+
+
+@pytest.fixture
+def pinned(tmp_path):
+    witness = fixture_archive(tmp_path/'external'/'witness.npz')
+    policy = witness.with_name('report.json')
+    policy.write_text('{"explicit": "independent original report bytes"}\n')
+    track = tmp_path/'practice.pgm'
+    track.write_bytes(b'fake raster never passed to production')
+    meta = track.with_suffix('.yaml')
+    meta.write_text('resolution: .05\n')
+    binding = tmp_path/'external-binding.json'
+    binding.write_text(json.dumps(dict(schema='sdu-certified-parent-policy/v2',
+        witness_sha256=file_hash(witness), report_sha256=file_hash(policy),
+        map_sha256=file_hash(track), yaml_sha256=file_hash(meta),
+        source_plant_sha256='current-source', required_margin_m=.06,
+        rear_slip_limit=.25)))
+    repo = tmp_path/'repo'
+    repo.mkdir()
+    return dict(repo=repo, witness=witness, map_path=track, output=tmp_path/'search',
+                digest='current-source', margin=.06, rear_slip_limit=.25, minimum=192,
+                spatial_binding=binding, spatial_binding_sha256=file_hash(binding),
+                spatial_preflight=lambda **_: 'current-source',
+                solve=lambda **_: pytest.fail('must not run a shorter-time solve at the minimum'),
+                placement=lambda **_: pytest.fail('V5 has its own same-time placement'))
+
+
+class FixtureProducer:
+    def __init__(self, *, count=192, offer=True):
+        self.count, self.offer, self.calls = count, offer, []
+
+    def make(self, **kw):
+        self.calls.append(kw)
+        out = kw['output']
+        assert not out.exists()
+        out.mkdir(parents=True)
+        proposal = fixture_archive(out/'proposal.npz', self.count, command=.2) if self.offer else None
+        row = dict(witness=str(proposal), artifact_sha256=file_hash(proposal)) if proposal else None
+        save_json_checkpoint(out/'proposal.json', dict(schema='sdu-spatial-same-time-proposal/v1',
+             stage='done', result='candidate' if row else 'no_improvement', candidate=row))
+        return proposal
+
+    def read(self, **kw):
+        return json.loads((kw['output']/'proposal.json').read_text())
+
+
+def independent(repo, seed, map_path, output, margin, rear_slip_limit, *,
+                reject=False, worse=False):
+    output.mkdir()
+    shutil.copyfile(seed, output/'witness.npz')
+    spatial = seed.name == 'proposal.npz'
+    passes = not spatial or not reject
+    slack = -.01 if not passes else .002 if spatial and worse else .007 if spatial else .004
+    r = dict(status='source_witness_passed' if passes else 'no_validated_witness',
+        source_plant_sha256='current-source', original_witness_sha256=file_hash(seed),
+        map_sha256=file_hash(map_path), required_margin_m=margin,
+        rear_slip_limit=rear_slip_limit, trial_lap_s=.025*witness_shape(seed)[0],
+        max_local_dynamic_defect=.00001, max_periodicity_defect=0.,
+        rollout=dict(full_lap_xy_max_m=0., minimum_1ms_footprint_slack_m=slack))
+    save_json_checkpoint(output/'report.json', r)
+    return r
+
+
+@pytest.mark.parametrize('mode', ['improves', 'worse', 'rejected'])
+def test_spatial_runs_at_minimum_and_outer_certificate_alone_decides(pinned, mode):
+    p = FixtureProducer()
+    settings = dict(pinned, spatial=p.make, spatial_read_receipt=p.read,
+        certify=lambda *a, **k: independent(*a, reject=mode=='rejected', worse=mode=='worse', **k))
+    state = run_search(**settings)
+    assert state['status'] == 'minimum_reached'
+    row = state['spatial']
+    assert state['contract']['spatial']['binding_sha256'] == pinned['spatial_binding_sha256']
+    assert row['status'] == 'candidate' and row['selected'] == (mode=='improves')
+    assert row['certified'] == (mode!='rejected')
+    assert state['best']['slack_m'] == (.007 if mode=='improves' else .004)
+    assert row['parent_sha256'] == file_hash(pinned['witness'])
+    assert row['receipt_sha256'] == file_hash(Path(row['directory'])/'proposal.json')
+    assert len(p.calls) == 1
+    assert p.calls[0]['witness'] != pinned['witness']
+    assert file_hash(p.calls[0]['witness']) == file_hash(pinned['witness'])
+    expected = p.calls[0]['expected_contract']
+    assert file_hash(expected['policy_report']) == file_hash(pinned['witness'].with_name('report.json'))
+    assert p.calls[0]['margin'] == .06 and p.calls[0]['rear_slip_limit'] == .25
+    assert run_search(**settings, resume=True)['best'] == state['best']
+    assert len(p.calls) == 1
+
+
+def test_wrong_time_offer_fails_closed_and_keeps_baseline(pinned):
+    p = FixtureProducer(count=191)
+    settings = dict(pinned, spatial=p.make, spatial_read_receipt=p.read, certify=independent)
+    with pytest.raises(ValueError, match='wrong packet count'):
+        run_search(**settings)
+    state = json.loads((pinned['output']/'search.json').read_text())
+    assert state['status'] == 'spatial_failed'
+    assert state['best']['count'] == 192 and state['best']['slack_m'] == .004
+    with pytest.raises(ValueError, match='prior spatial stage failed'):
+        run_search(**settings, resume=True)
+    assert len(p.calls) == 1
+
+
+def test_completed_producer_not_relaunched_after_interrupted_outer_certification(pinned):
+    p = FixtureProducer()
+    calls = []
+
+    def checked(*args, **kwargs):
+        calls.append(args[1])
+        if len(calls) == 2:
+            args[3].mkdir()
+            (args[3]/'partial.txt').write_text('kept')
+            raise KeyboardInterrupt
+        return independent(*args, **kwargs)
+
+    settings = dict(pinned, spatial=p.make, spatial_read_receipt=p.read, certify=checked)
+    with pytest.raises(KeyboardInterrupt):
+        run_search(**settings)
+    interrupted = json.loads((pinned['output']/'search.json').read_text())
+    assert interrupted['status'] == 'interrupted'
+    assert interrupted['active']['kind'] == 'spatial'
+    assert interrupted['active']['receipt_sha256']
+    resumed = run_search(**settings, resume=True)
+    assert resumed['spatial']['selected'] and len(p.calls) == 1
+    assert len(list((pinned['output']/'spatial').glob('outer-certificate_*'))) == 1
+    assert (pinned['output']/'spatial'/'outer-certificate'/'partial.txt').read_text() == 'kept'
+
+
+def test_finished_receipt_mutation_or_unpinned_binding_does_not_run_provider(pinned):
+    p = FixtureProducer(offer=False)
+    settings = dict(pinned, spatial=p.make, spatial_read_receipt=p.read, certify=independent)
+    with pytest.raises(ValueError, match='binding SHA-256 mismatch'):
+        run_search(**dict(settings, spatial_binding_sha256='0'*64))
+    assert not p.calls and not pinned['output'].exists()
+    state = run_search(**settings)
+    assert state['spatial']['status'] == 'no_improvement'
+    marker = Path(state['spatial']['directory'])/'proposal.json'
+    marker.write_text(marker.read_text()+' ')
+    with pytest.raises(ValueError, match='receipt changed'):
+        run_search(**settings, resume=True)
+    assert len(p.calls) == 1
+
+
+def test_spatial_preflight_requires_outside_workspace_and_same_pinned_policy(pinned):
+    p = FixtureProducer()
+    settings = dict(pinned, spatial=p.make, spatial_read_receipt=p.read, certify=independent)
+    with pytest.raises(ValueError, match='outside-repo'):
+        run_search(**dict(settings, output=pinned['repo']/'build_task'/'spatial'))
+    with pytest.raises(ValueError, match='disagrees'):
+        run_search(**dict(settings, margin=.05))
+    assert not p.calls
+
+
+def test_bad_cache_preflight_fails_before_factory_or_independent_replay(pinned, monkeypatch):
+    import autonomous_search as auto
+
+    def unexpected_native(*args, **kwargs):
+        pytest.fail('must not load a native factory or run replay before the external pin check')
+
+    def blocked(**kwargs):
+        raise ValueError('pinned spatial gate changed: command native cache')
+
+    p = FixtureProducer()
+    settings = dict(pinned, spatial=p.make, spatial_read_receipt=p.read,
+                    spatial_preflight=blocked, certify=unexpected_native, digest=None)
+    monkeypatch.setattr(auto, 'production_command_map', unexpected_native)
+    with pytest.raises(ValueError, match='native cache'):
+        run_search(**settings)
+    assert not p.calls and not pinned['output'].exists()
+
+
+def test_faster_certified_scout_displaces_spatial_clearance_incumbent(pinned):
+    p = FixtureProducer()
+    solves = []
+
+    def solve(**kw):
+        solves.append(kw)
+        path = kw['output']
+        fixture_archive(path/'witness.npz', kw['count'], command=.25)
+        save_json_checkpoint(path/'report.json', dict(status='source_witness_passed',
+                                                    initial_residual=.04,
+                                                    max_constraint_violation=0.))
+
+    settings = dict(pinned, spatial=p.make, spatial_read_receipt=p.read, certify=independent,
+                    solve=solve, minimum=191)
+    state = run_search(**settings)
+    assert state['status'] == 'minimum_reached'
+    assert state['spatial']['selected']
+    assert state['best']['count'] == 191 and state['best']['slack_m'] == .004
+    assert state['rounds'][0]['incumbent']['slack_m'] == .007
+    assert len(p.calls) == 1 and len(solves) == 2
+    assert all(kw['command_seed'].parent.name == 'outer-certificate' for kw in solves)
+
+
+def test_partial_cancelled_producer_gets_fresh_bounded_directory_on_resume(pinned):
+    p = FixtureProducer()
+    outputs = []
+
+    def start(**kw):
+        output = kw['output']
+        outputs.append(output)
+        if len(outputs) == 1:
+            output.mkdir(parents=True)
+            save_json_checkpoint(output/'proposal.json',
+                                 dict(stage='cancelled', result='cancelled', candidate=None))
+            raise KeyboardInterrupt
+        return p.make(**kw)
+
+    settings = dict(pinned, spatial=start, spatial_read_receipt=p.read, certify=independent)
+    with pytest.raises(KeyboardInterrupt):
+        run_search(**settings)
+    marker = outputs[0]/'proposal.json'
+    first = marker.read_bytes()
+    state = run_search(**settings, resume=True)
+    assert len(outputs) == 2 and outputs[1] != outputs[0]
+    assert marker.read_bytes() == first
+    assert state['spatial']['selected'] and state['spatial']['directory'] == str(outputs[1])
