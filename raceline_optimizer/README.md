@@ -143,3 +143,24 @@ python3 raceline_optimizer/autonomous_search.py \
 If the checked parent report is not beside the witness, use `--spatial-policy-report FILE`. Check the first validation reported `source_witness_passed` before sealing. Seal is a separate explicit trust step, not a fallback for a rejected or missing pin; the experimental runner verifies the pinned native cache before its first replay. A moved or changed checkout/compiler/cache may need a new independently verified and sealed parent.
 
 Pass `--resume` with the same arguments after interruption. The spatial receipt is checkpointed under `spatial/`; `search.json` shows its independent replay and whether its candidate became best. A completed receipt is reverified, not regenerated. A missing, changed or incompatible pin or receipt fails closed. Older spatial workspaces without the explicit starting count are immutable and cannot be resumed by this version. Use a fresh outside-repo workspace with a newly independently validated and sealed parent; preserve the old receipts unchanged. No result here certifies Unity behaviour or deploys a reference.
+
+### Optional multi-basin spatial stage
+
+For Practice, use `--spatial-portfolio` **instead of** `--spatial` in the
+command above and start a fresh output workspace. It uses the same pinned
+parent, map and policy, but tests up to four planned basins with the fixed
+`wall-spans-v1` plan and cooperative budgets of 65 CPU seconds / 85 wall
+seconds (a native call already in progress can run over). The mode, plan and
+budgets are part of the immutable search contract. Resume with the same
+option and pin. A completed portfolio receipt is verified again, not rerun;
+an interrupted attempt is preserved and retried in a fresh directory.
+
+The runner independently checks only a completed portfolio's selected witness
+against the original hold count, winding and policy and adopts it only on an
+improvement in the independent replay. Research alternatives in
+`spatial/portfolio/portfolio.json` do not become incumbents or scout seeds.
+Ordinary shorter-time scouts still run; an independently certified shorter
+witness takes priority over a same-time clearance gain. Outputs are
+source-only evidence, not Unity or runtime qualification. Inspect
+`search.json` and the portfolio receipt directly; the dashboard's legacy
+single-arm receipt panel does not display portfolio trials.

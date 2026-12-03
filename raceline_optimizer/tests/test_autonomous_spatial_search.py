@@ -290,3 +290,206 @@ def test_partial_cancelled_producer_gets_fresh_bounded_directory_on_resume(pinne
     assert len(outputs) == 2 and outputs[1] != outputs[0]
     assert marker.read_bytes() == first
     assert state['spatial']['selected'] and state['spatial']['directory'] == str(outputs[1])
+
+
+class FixturePortfolio(FixtureProducer):
+    def __init__(self, *, amend=None, **kw):
+        super().__init__(**kw)
+        self.amend = amend
+
+    def make(self, **kw):
+        out = kw['output']
+        assert not out.exists()
+        self.calls.append(kw)
+        out.mkdir(parents=True)
+        proposal = fixture_archive(out/'proposal.npz', self.count, command=.2, winding=self.winding) if self.offer else None
+        row = dict(witness=str(proposal), artifact_sha256=file_hash(proposal)) if proposal else None
+        alternative = fixture_archive(out/'not-an-incumbent.npz', self.count, command=.3)
+        manifest = dict(schema='sdu-spatial-portfolio/v1', stage='done',
+                        result='candidate' if row else 'no_improvement', candidate=row,
+                        hold_count=witness_shape(kw['witness'])[0],
+                        plan_version='wall-spans-v1',
+                        limits={k: kw[k] for k in ('attempts', 'wall_seconds', 'cpu_seconds')},
+                        research=[dict(witness=str(alternative), artifact_sha256=file_hash(alternative))])
+        if self.amend is not None:
+            self.amend(manifest)
+        save_json_checkpoint(out/'portfolio.json', manifest)
+        return manifest
+
+    def read(self, **kw):
+        return json.loads((kw['output']/'portfolio.json').read_text())
+
+
+def use_portfolio(pinned, producer, **overrides):
+    return dict(pinned, spatial_portfolio=True, spatial=producer.make,
+                spatial_read_receipt=producer.read, certify=independent) | overrides
+
+
+@pytest.mark.parametrize('count,mode', [(192,'no_improvement'), (194,'selected'), (194,'outer_rejected')])
+def test_portfolio_uses_only_outer_replay_and_never_promotes_research(pinned, count, mode):
+    pinned = repin_count(pinned, count)
+    p = FixturePortfolio(count=count, offer=mode != 'no_improvement')
+    checked = []
+
+    def certify(*a, **k):
+        checked.append(a[1].name)
+        return independent(*a, **k, reject=mode == 'outer_rejected')
+
+    settings = use_portfolio(pinned, p, certify=certify)
+    state = run_search(**settings)
+    assert state['contract']['spatial']['portfolio'] == dict(receipt_schema='sdu-spatial-portfolio/v1',
+        plan_version='wall-spans-v1', limits=dict(attempts=4, cpu_seconds=65., wall_seconds=85.))
+    assert state['spatial']['mode'] == 'portfolio'
+    assert state['spatial']['selected'] == (mode == 'selected')
+    assert state['best']['slack_m'] == (.007 if mode == 'selected' else .004)
+    assert checked == (['witness.npz'] if mode == 'no_improvement' else ['witness.npz', 'proposal.npz'])
+    before = file_hash(Path(state['spatial']['directory'])/'portfolio.json')
+    assert run_search(**settings, resume=True)['best'] == state['best']
+    assert len(p.calls) == 1
+    assert file_hash(Path(state['spatial']['directory'])/'portfolio.json') == before
+
+
+@pytest.mark.parametrize('change,reason', [
+    (lambda x: x.update(plan_version='changed'), 'changed the frozen plan'),
+    (lambda x: x['limits'].update(cpu_seconds=66.), 'changed the frozen plan'),
+    (lambda x: x.update(hold_count=192), 'wrong packet count'),
+    (lambda x: x['candidate'].update(artifact_sha256='0'*64), 'path/hash mismatch'),
+    (lambda x: x.update(stage='branch-replayed'), 'stable completed receipt')])
+def test_portfolio_bad_receipts_cannot_be_promoted(pinned, change, reason):
+    pinned = repin_count(pinned, 194)
+    p = FixturePortfolio(count=194, amend=change)
+    with pytest.raises(ValueError, match=reason):
+        run_search(**use_portfolio(pinned, p))
+    state = json.loads((pinned['output']/'search.json').read_text())
+    assert state['best']['slack_m'] == .004 and state['status'] == 'spatial_failed'
+
+
+def test_portfolio_candidate_must_preserve_actual_pinned_count_and_winding(pinned):
+    pinned = repin_count(pinned, 194)
+    for n, winding in ((193,-1), (194,1)):
+        settings = use_portfolio(pinned, FixturePortfolio(count=n, winding=winding),
+                                 output=pinned['output'].with_name(f'{n}-{winding}'))
+        with pytest.raises(ValueError, match='wrong packet count or travel direction'):
+            run_search(**settings)
+
+
+def test_portfolio_resume_keeps_terminal_receipt_when_outer_certification_interrupted(pinned):
+    p = FixturePortfolio()
+    checked = []
+
+    def certify(*a, **k):
+        checked.append(a[1].name)
+        if checked == ['witness.npz', 'proposal.npz']:
+            raise KeyboardInterrupt
+        return independent(*a, **k)
+
+    settings = use_portfolio(pinned, p, certify=certify)
+    with pytest.raises(KeyboardInterrupt):
+        run_search(**settings)
+    state = json.loads((pinned['output']/'search.json').read_text())
+    marker = Path(state['active']['producer_dir'])/'portfolio.json'
+    before = marker.read_bytes()
+    assert state['status'] == 'interrupted' and state['active']['receipt_sha256']
+    assert run_search(**settings, resume=True)['spatial']['selected']
+    assert marker.read_bytes() == before and len(p.calls) == 1
+    marker.write_bytes(before+b' ')
+    with pytest.raises(ValueError, match='receipt changed'):
+        run_search(**settings, resume=True)
+
+
+@pytest.mark.parametrize('stage,result', [('cancelled','cancelled'), ('branch',None)])
+def test_portfolio_interrupted_producer_restarts_in_a_new_immutable_directory(pinned, stage, result):
+    p = FixturePortfolio()
+    outputs = []
+
+    def producer(**kw):
+        target = kw['output']
+        outputs.append(target)
+        if len(outputs) == 1:
+            target.mkdir(parents=True)
+            data = dict(schema='sdu-spatial-portfolio/v1', stage=stage)
+            if result is not None:
+                data['result'] = result
+            save_json_checkpoint(target/'portfolio.json', data)
+            raise KeyboardInterrupt
+        return p.make(**kw)
+
+    settings = use_portfolio(pinned, p, spatial=producer)
+    with pytest.raises(KeyboardInterrupt):
+        run_search(**settings)
+    before = (outputs[0]/'portfolio.json').read_bytes()
+    assert run_search(**settings, resume=True)['spatial']['selected']
+    assert len(outputs) == 2 and outputs[0] != outputs[1]
+    assert (outputs[0]/'portfolio.json').read_bytes() == before
+
+
+def test_portfolio_cannot_resume_single_arm_checkpoint(pinned):
+    p = FixtureProducer()
+    settings = dict(pinned, spatial=p.make, spatial_read_receipt=p.read, certify=independent)
+    assert run_search(**settings)['spatial']['selected']
+    portfolio = FixturePortfolio()
+    with pytest.raises(ValueError, match='contract changed; choose a fresh output'):
+        run_search(**use_portfolio(pinned, portfolio), resume=True)
+    assert not portfolio.calls
+    assert run_search(**settings, resume=True)['spatial']['selected']
+
+
+def test_portfolio_shorter_certified_scout_displaces_clearance_pick(pinned):
+    pinned = repin_count(pinned, 194)
+    p = FixturePortfolio(count=194)
+    solves = []
+
+    def solve(**kw):
+        solves.append(kw)
+        path = kw['output']
+        fixture_archive(path/'witness.npz', kw['count'], command=.25)
+        save_json_checkpoint(path/'report.json', dict(status='source_witness_passed',
+                                                    initial_residual=.04,
+                                                    max_constraint_violation=0.))
+
+    state = run_search(**use_portfolio(pinned, p, solve=solve, minimum=193))
+    assert state['spatial']['selected'] and state['best']['count'] == 193
+    assert state['best']['slack_m'] == .004 and len(p.calls) == 1
+    assert all(kw['command_seed'].parent.name == 'outer-certificate' for kw in solves)
+
+
+def test_portfolio_resume_rejects_receipt_symlink_before_reading(pinned, tmp_path):
+    p = FixturePortfolio()
+
+    def producer(**kw):
+        p.make(**kw)
+        raise KeyboardInterrupt
+
+    settings = use_portfolio(pinned, p, spatial=producer)
+    with pytest.raises(KeyboardInterrupt):
+        run_search(**settings)
+    state = json.loads((pinned['output']/'search.json').read_text())
+    marker = Path(state['active']['producer_dir'])/'portfolio.json'
+    external = tmp_path/'external.json'
+    marker.rename(external)
+    marker.symlink_to(external)
+    with pytest.raises(ValueError, match='receipt must not be a symlink'):
+        run_search(**settings, resume=True)
+    assert len(p.calls) == 1
+
+
+def test_portfolio_cooperative_stop_during_outer_certificate_does_not_change_best(pinned):
+    p = FixturePortfolio()
+    stopping = False
+
+    def certify(*a, **k):
+        nonlocal stopping
+        report = independent(*a, **k)
+        if a[1].name == 'proposal.npz':
+            stopping = True
+        return report
+
+    settings = use_portfolio(pinned, p, certify=certify, cancel_requested=lambda: stopping)
+    with pytest.raises(KeyboardInterrupt):
+        run_search(**settings)
+    state = json.loads((pinned['output']/'search.json').read_text())
+    assert state['status'] == 'interrupted' and state['best']['slack_m'] == .004
+    assert state['active']['receipt_sha256']
+    stopping = False
+    assert run_search(**settings, resume=True)['spatial']['selected']
+    assert len(p.calls) == 1
