@@ -9,6 +9,9 @@ from __future__ import annotations
 import hashlib
 import argparse
 import ctypes as C
+from contextlib import contextmanager
+from contextvars import ContextVar
+from io import BytesIO
 import json
 import math
 import os
@@ -16,6 +19,7 @@ from pathlib import Path
 import subprocess
 import time
 from types import SimpleNamespace
+import warnings
 
 import casadi as ca
 import numpy as np
@@ -610,13 +614,109 @@ def reported_clearance_cuts(report):
             (report.get('rollout') or {}).get('violating_source_ticks', [])}
 
 
-def export_reference(trace_path, grid, output):
+# A freshly authorized repeat may encode the same deterministic CSV payload
+# again. Keep only immutable output bytes in a single trusted portfolio scope;
+# never reuse verifier state, certificate, receipt, timestamps or output files.
+_REFERENCE_EXPORT_BYTES = 16*1024*1024
+_REFERENCE_EXPORT_MEMO = ContextVar('source_reference_export_memo',default=None)
+_REFERENCE_SIDE_CLEARANCE = MapGrid.side_clearances
+_REFERENCE_SAVETXT = np.savetxt
+_REFERENCE_SHOWWARNING = warnings.showwarning
+_REFERENCE_GETERR = dict(divide='warn',over='warn',under='ignore',invalid='warn')
+_REFERENCE_NONFINITE = tuple(sep+token for sep in (b',',b'\n')
+                              for token in (b'nan',b'inf',b'-inf'))
+
+
+@contextmanager
+def _portfolio_reference_export_scope():
+    token=_REFERENCE_EXPORT_MEMO.set(({},[0],tuple(warnings.filters)))
+    try:
+        yield
+    finally:
+        _REFERENCE_EXPORT_MEMO.reset(token)
+
+
+def _reference_export_key(archive,grid):
+    # Raw archive bytes include every member, dtype, shape, memory order and
+    # source timing metadata. The raster key describes the effective grid,
+    # including YAML-derived origin, resolution, orientation and dimensions.
+    raster=grid.clearance
+    geometry=np.asarray([grid.resolution,grid.yaw,*grid.origin],dtype='<f8')
+    return (hashlib.sha256(archive).digest(),raster.shape,raster.dtype.str,
+            hashlib.sha256(raster.tobytes(order='C')).digest(),geometry.tobytes())
+
+
+def _checked_reference_payload(path,remaining,digest):
+    # Bound actual bytes, not a separate stat that can race the read; never
+    # admit bytes that don't match what the fresh independent encoder hashed.
+    if remaining<=0:return None
+    with path.open('rb') as f:raw=f.read(remaining+1)
+    if len(raw)>remaining or hashlib.sha256(raw).hexdigest()!=digest:return None
+    return raw
+
+
+def _write_reference_payload(path,payload,digest):
+    with path.open('xb') as f:f.write(payload)
+    if _checked_reference_payload(path,len(payload),digest) is None:
+        raise ValueError(f'fresh reference export changed during write: {path.name}')
+
+
+def export_reference(trace_path,grid,output):
+    memo=_REFERENCE_EXPORT_MEMO.get()
+    if (memo is None or np.savetxt is not _REFERENCE_SAVETXT
+            or warnings.showwarning is not _REFERENCE_SHOWWARNING
+            or tuple(warnings.filters)!=memo[2]
+            or np.geterr()!=_REFERENCE_GETERR or np.geterrcall() is not None
+            or not _can_batch_replay_wall(grid,.05)
+            or getattr(grid.side_clearances,'__func__',None) is not _REFERENCE_SIDE_CLEARANCE):
+        return _encode_source_reference(trace_path,grid,output)
+    # Bind the encoder and the key to the same exact input archive snapshot.
+    archive=trace_path.read_bytes()
+    key=_reference_export_key(archive,grid)
+    files,charged,_=memo
+    entry=files.get(key)
+    if entry is not None:
+        metadata,csv,witness=entry
+        result=json.loads(metadata)
+        target=output/'source_command_raceline.csv'
+        _write_reference_payload(target,csv,result['sha256'])
+        result.update(path=str(target),source_trace=str(trace_path))
+        if witness is not None:
+            extra=output/'source_command_raceline_with_witness.csv'
+            _write_reference_payload(extra,witness,result['source_witness_sha256'])
+            result['source_witness_csv']=str(extra)
+        return result
+
+    result=_encode_source_reference(trace_path,grid,output,archive=archive)
+    # Preserve this encoder's key order in freshly serialized reports,
+    # without keeping another attempt's output paths in the payload.
+    path_fields={'path','source_trace','source_witness_csv'}
+    try:metadata=json.dumps({k:None if k in path_fields else v for k,v in result.items()},
+                            allow_nan=False).encode()
+    except (TypeError,ValueError):return result
+    paths=[(Path(result['path']),result['sha256'])]
+    if 'source_witness_csv' in result:
+        paths.append((Path(result['source_witness_csv']),result['source_witness_sha256']))
+    remaining=_REFERENCE_EXPORT_BYTES-charged[0]-len(metadata)
+    encoded=[]
+    for path,digest in paths:
+        try:raw=_checked_reference_payload(path,remaining,digest)
+        except OSError:return result  # no cache admission if exported file is inaccessible
+        if raw is None or any(token in raw for token in _REFERENCE_NONFINITE):
+            return result
+        remaining-=len(raw);encoded.append(raw)
+    files[key]=(metadata,encoded[0],encoded[1] if len(encoded)==2 else None)
+    charged[0]+=len(metadata)+sum(map(len,encoded))
+    return result
+
+
+def _encode_source_reference(trace_path, grid, output, *, archive=None):
     """Sample the actual fixed-control source trajectory; no path smoothing.
 
     The 9-column runtime reference stays separate from the control witness.
     Body-forward speed integral and actual witness duration are distinct.
     """
-    with np.load(trace_path, allow_pickle=False) as trace:
+    with np.load(BytesIO(archive) if archive is not None else trace_path, allow_pickle=False) as trace:
         x = np.asarray(trace['state'])
         dt = float(trace['dt_s'])
         commands = np.asarray(trace['commands']) if 'commands' in trace else None
