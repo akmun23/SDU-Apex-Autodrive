@@ -36,9 +36,14 @@ def project(seed,out,*,repo,map_path,margin,trace=None,reserve=.0015,poll):
     cuts=None if trace is None else TickCuts(repo,map_path,dig,trace,margin,reserve,nz,dz)
     def combined(z):return res(z).ravel() if cuts is None else np.r_[res(z).ravel(),cuts.measure(z)[0]]
     data=[];tic=time.monotonic()
+    # combined() uses the fixed source, scale and (if present) fixed tick-cut
+    # list of this projection. An accepted trial is the next iterate verbatim.
+    accepted_residual=None
     for iteration in range(iters+1):
         poll()
-        err=combined(Z); nrm=np.linalg.norm(err); mx=float(np.max(abs(err))); data.append(dict(iter=iteration,scaled_max=mx,rms=float(nrm/np.sqrt(err.size))))
+        err=combined(Z) if accepted_residual is None else accepted_residual
+        accepted_residual=None
+        nrm=np.linalg.norm(err); mx=float(np.max(abs(err))); data.append(dict(iter=iteration,scaled_max=mx,rms=float(nrm/np.sqrt(err.size))))
         if mx<4e-7 or iteration==iters:break
         blocks=np.asarray(A(Z.T)).reshape(nx,N,nz).transpose(1,0,2)*dz[None,None,:]/sc[None,:,None]
         J=sp.block_diag(list(blocks),format='csr')+nextJ
@@ -63,7 +68,11 @@ def project(seed,out,*,repo,map_path,margin,trace=None,reserve=.0015,poll):
             try:trial=combined(zp)
             except RuntimeError:continue
             if not np.all(np.isfinite(trial)):continue
-            if np.linalg.norm(trial)<nrm*(1-1.e-7):Z=zp;accepted=True;break
+            if np.linalg.norm(trial)<nrm*(1-1.e-7):
+                Z=zp
+                accepted_residual=trial.copy()
+                accepted=True
+                break
         if not accepted:break
     zfin=np.column_stack([Z[:,:nx].T,Z[0,:nx]]);zfin[2,-1]+=winding*2*np.pi
     mx=float(np.max(np.abs(res(Z)))); us=Z[:,nx:].T
