@@ -561,7 +561,8 @@ def test_equal_time_smoothing_can_leave_old_command_sequence(maps):
     assert float(opti.value(opti.f,opti.initial())) < seed_cost*.01
 
 
-def test_sector_time_predictor_has_independent_cyclic_timing_decisions(maps):
+@pytest.mark.parametrize("time_sectors", (1, 3))
+def test_time_predictor_accepts_single_and_cyclic_timing_decisions(maps, time_sectors):
     from map_track import MapGrid
     root=Path(__file__).resolve().parents[2]
     function,_,_,digest=maps
@@ -574,13 +575,16 @@ def test_sector_time_predictor_has_independent_cyclic_timing_decisions(maps):
     image=np.full((90,90),255,dtype=np.uint8)
     grid=MapGrid(image,image>0,.05,np.zeros(2),0.,np.full((90,90),4.))
     opti,x,u,theta=command_problem(root,function,digest,initial_x,initial_u,
-        1,grid,.05,1,time_predictor=True,time_sectors=3)
-    assert theta.shape==(3,1)
+        1,grid,.05,1,time_predictor=True,time_sectors=time_sectors)
+    assert theta.shape == (time_sectors, 1)
     before=float(opti.value(opti.f,opti.initial()))
     assert before==pytest.approx(.15)
-    opti.set_initial(theta,[0.,1.,1.])
+    opti.set_initial(theta,[0.] + [1.] * (time_sectors - 1))
     after=float(opti.value(opti.f,opti.initial()))
-    assert 0 < before-after < .003
+    if time_sectors == 1:
+        assert before - after == pytest.approx(count * .001)
+    else:
+        assert before - after == pytest.approx(.002 - .00005 * 2 / 3)
     assert opti.ng > 0
     with pytest.raises(ValueError,match='sector timing only'):
         command_problem(root,function,digest,initial_x,initial_u,

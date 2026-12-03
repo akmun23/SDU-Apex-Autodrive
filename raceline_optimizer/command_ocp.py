@@ -780,10 +780,13 @@ def command_problem(repo, function, digest, initial_x, initial_u, winding, grid,
         opti.subject_to(opti.bounded(-.25, ca.vec(control_step), .25))
         # Distribute timing gains across sectors; use periodic timing smoothing.
         time_cost=count*.024+.001*ca.sum1(fractions)
-        cyclic=ca.vertcat(fraction[1:],fraction[:1])-fraction
+        smoothing = 0.
+        if time_sectors > 1:
+            cyclic = ca.vertcat(fraction[1:], fraction[:1]) - fraction
+            smoothing = .00005 * ca.sumsqr(cyclic) / time_sectors
         opti.minimize(time_cost
                       +.01*(ca.sumsqr(scaled_step)+ca.sumsqr(control_step))/count
-                      +.00005*ca.sumsqr(cyclic)/time_sectors)
+                      +smoothing)
     elif objective_mode == 'repair':
         # Scale the objective by count/.001 to avoid 1e-6-scale gradients
         # against unit-scale constraints. This positive factor preserves
