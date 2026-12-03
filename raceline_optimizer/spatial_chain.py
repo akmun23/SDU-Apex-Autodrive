@@ -15,9 +15,12 @@ import numpy as np
 
 from autonomous_search import witness_shape
 from command_campaign import file_hash, unused_directory
-from command_ocp import certify_witness, solve_witness
+from command_ocp import certify_witness, solve_witness, source_clearance_refinement
 from spatial_producer import preflight_spatial_parent, seal_spatial_parent
 from spatial_producer_portfolio import read_spatial_portfolio_receipt, run_spatial_portfolio
+from spatial_chain_policy import (
+    PORTFOLIO_OPTIONS, classify, contract as adaptive_contract, next_adaptive_turn, stop_explanation,
+)
 
 SCHEMA = 'sdu-practice-spatial-chain/v1'
 SCOUTS = ((1, 'drop'), (2, 'dense'), (1, 'dense'), (4, 'dense'), (2, 'settled'))
@@ -77,11 +80,112 @@ def next_turn(history, parent, minimum):
     return portfolio or scout
 
 
+def proof_paths(attempt,slot):
+    suffix='' if slot==0 else '_001'
+    return attempt/f'outer-replay{suffix}',attempt/f'derived-parent{suffix}.json'
+
+
+def intent(turn,head,parent):
+    return dict(schema='sdu-spatial-chain-intent/v1',prior=head,turn=turn,parent_sha256=parent['sha256'])
+
+
+def ready_record(attempt,turn,head,parent,proposal_sha,receipt_sha,proposed):
+    relative=str(proposed.resolve().relative_to(attempt/'proposal')) if proposed is not None else None
+    source_proof=(file_hash(attempt/'proposal/report.json') if turn['kind']=='shorter' else None)
+    source_trace=(file_hash(attempt/'proposal/source_trace.npz') if turn['kind']=='shorter' else None)
+    return dict(schema='sdu-spatial-chain-ready/v1',intent_sha256=file_hash(attempt/'intent.json'),
+                prior=head,turn=turn,parent_sha256=parent['sha256'],proposal_sha256=proposal_sha,
+                receipt_sha256=receipt_sha,source_proof_sha256=source_proof,source_trace_sha256=source_trace,proposal_file=relative)
+
+
+def verify_ready(attempt,turn,head,parent,*,expected_digest=None,expected_proposal_sha=None,
+                 expected_receipt_sha=None):
+    marker=attempt/'ready.json'
+    ready=read(marker)
+    if expected_digest is not None and (file_hash(marker)!=expected_digest
+            or ready.get('proposal_sha256')!=expected_proposal_sha
+            or ready.get('receipt_sha256')!=expected_receipt_sha):
+        raise ValueError('committed Practice checkpoint digest changed')
+    if read(attempt/'intent.json')!=intent(turn,head,parent) or file_hash(attempt/'intent.json')!=ready.get('intent_sha256'):
+        raise ValueError('Practice checkpoint intent changed')
+    stage=attempt/'proposal'
+    if stage.resolve()!=stage or ready.get('schema')!='sdu-spatial-chain-ready/v1':
+        raise ValueError('wrong Practice checkpoint stage')
+    if (ready.get('prior')!=head or ready.get('turn')!=turn or ready.get('parent_sha256')!=parent['sha256']):
+        raise ValueError('Practice checkpoint not on the anchored route')
+    if turn['kind']=='portfolio':
+        receipt=stage/'portfolio.json'
+        if receipt.is_symlink() or file_hash(receipt)!=ready.get('receipt_sha256'):
+            raise ValueError('completed Practice portfolio receipt hash changed')
+    else:
+        source_report=stage/'report.json'
+        if source_report.is_symlink() or file_hash(source_report)!=ready.get('source_proof_sha256'):
+            raise ValueError('completed Practice source solver report hash changed')
+        trace=stage/'source_trace.npz'
+        if trace.is_symlink() or file_hash(trace)!=ready.get('source_trace_sha256'):
+            raise ValueError('completed Practice producer trace hash changed')
+    location=ready.get('proposal_file')
+    if location is not None:
+        p=stage/location
+        if p.resolve()!=p or not p.is_relative_to(stage) or file_hash(p)!=ready.get('proposal_sha256'):
+            raise ValueError('completed Practice producer archive hash changed')
+    elif turn['kind']=='shorter' or ready.get('proposal_sha256') is not None:
+        raise ValueError('completed Practice checkpoint lost its archive')
+    return ready
+
+
+def terminal_solve_evidence(stage,turn,seed_sha,campaign):
+    report=read(stage/'report.json')
+    options=report.get('ipopt_options') or {}
+    conditioner=report.get('seed_reconditioning')
+    strategy='drop-one-packet' if turn['method']=='drop' else 'resample-or-exact-restart'
+    if (type(report.get('schema')) is not int or report['schema']!=1
+            or report.get('status') not in ('source_witness_passed','no_validated_witness')
+            or report.get('initializer_sha256')!=seed_sha or report.get('initializer_strategy')!=strategy
+            or 'seed_reconditioning' not in report or (turn['method']=='settled')!=(conditioner is not None)
+            or (conditioner is not None and (not isinstance(conditioner,dict)
+                 or conditioner.get('prescribed_body_initializer') is not True
+                 or conditioner.get('source_certified') is not False))
+            or options.get('max_iter')!=turn['iterations'] or options.get('max_cpu_time')!=turn['cpu_seconds']
+            or report.get('objective_mode')!='repair' or report.get('jacobian_workers')!=1
+            or report.get('trial_lap_s')!=.025*turn['count']
+            or report.get('source_plant_sha256')!=campaign['source']
+            or report.get('map_sha256')!=campaign['map']
+            or report.get('required_margin_m')!=campaign['margin']
+            or 'rear_slip_limit' not in report or report['rear_slip_limit']!=campaign['rear_slip_limit']):
+        raise ValueError('terminal solver report is not from its exact Practice route')
+    native_cuts=report.get('source_clearance_cuts')
+    if (not isinstance(native_cuts,list) or any(
+            not isinstance(c,list) or len(c)!=2 or not all(type(x) is int for x in c)
+            or not 0<=c[0]<turn['count'] or not 1<=c[1]<=25 for c in native_cuts)
+            or not {tuple(c) for c in turn.get('cuts',[])} <= {tuple(c) for c in native_cuts}):
+        raise ValueError('terminal Practice solver missing planned literal source cuts')
+    trace,witness=stage/'source_trace.npz',stage/'witness.npz'
+    if (trace.resolve()!=trace or witness.resolve()!=witness
+            or not trace.is_file() or not witness.is_file()
+            or (report.get('rollout') or {}).get('source_trace')!=str(trace)):
+        raise ValueError('terminal Practice solver proof must name its exact local dense trace')
+    with np.load(trace,allow_pickle=False) as t,np.load(witness,allow_pickle=False) as w:
+        positions, states = t['state'],w['state']
+        if (positions.shape!=(21,25*turn['count']+1) or states.shape!=(21,turn['count']+1)
+                or not np.isfinite(positions).all() or float(t['dt_s'])!=.001
+                or float(t['command_dt_s'])!=.025):
+            raise ValueError('terminal Practice dense trace has invalid exact sample dimensions')
+        pairs=((t['commands'],w['controls']),(positions[:,0],states[:,0]))
+        if any(x.shape!=y.shape or x.dtype!=y.dtype or x.tobytes()!=y.tobytes() for x,y in pairs):
+            raise ValueError('terminal Practice dense trace does not match exact proposed start and controls')
+    return report
+
+
 def run_chain(*, repo, witness, binding, binding_sha256, output, minimum,
-              margin=.05, rear_slip_limit=None, resume=False, jobs_per_run=2,
+              margin=.05, rear_slip_limit=None, resume=False, jobs_per_run=2, adaptive=False,
               cancel_requested=None, preflight=preflight_spatial_parent,
               certify=certify_witness, seal=seal_spatial_parent, solve=solve_witness,
               portfolio=run_spatial_portfolio, read_portfolio=read_spatial_portfolio_receipt):
+    if type(adaptive) is not bool:
+        raise ValueError('adaptive must be an explicit opt-in')
+    planner=next_adaptive_turn if adaptive else next_turn
+    portfolio_opts=PORTFOLIO_OPTIONS if adaptive else PORTFOLIO
     original_output = Path(output)
     if original_output.is_symlink():
         raise ValueError('campaign workspace must not be a symlink')
@@ -110,12 +214,17 @@ def run_chain(*, repo, witness, binding, binding_sha256, output, minimum,
     code = tuple(Path(__file__).with_name(name) for name in (
         'spatial_chain.py', 'spatial_producer.py', 'spatial_producer_geometry.py',
         'spatial_producer_projection.py', 'spatial_producer_portfolio.py'))
+    if adaptive:
+        code += (Path(__file__).with_name('spatial_chain_policy.py'),)
     campaign = dict(schema=SCHEMA, anchor=binding_sha256, witness=file_hash(witness),
                     code={p.name:file_hash(p) for p in code},
                     report=file_hash(root_report), map=file_hash(map_path), yaml=file_hash(yaml),
                     count=count, winding=winding, source=source, minimum=minimum, **caps,
-                    portfolio=PORTFOLIO, minimum_gain=CLEARANCE_GAIN, max_turns=MAX_TURNS,
-                    no_gain_limit=NO_GAIN_LIMIT, scouts=[list(v) for v in SCOUTS])
+                    portfolio=portfolio_opts, minimum_gain=CLEARANCE_GAIN, max_turns=MAX_TURNS)
+    if adaptive:
+        campaign['adaptive']=adaptive_contract()
+    else:
+        campaign.update(no_gain_limit=NO_GAIN_LIMIT,scouts=[list(v) for v in SCOUTS])
     if output.exists() and not resume:
         raise FileExistsError('campaign already exists; explicitly resume it')
     if resume and not output.is_dir():
@@ -181,10 +290,9 @@ def run_chain(*, repo, witness, binding, binding_sha256, output, minimum,
             raise ValueError('derived parent differs from original native gate')
         return pin
 
-    def handoff(record, attempt):
+    def handoff(record, path):
         stop()
         check_root()
-        path = attempt/'derived-parent.json'
         sha = seal(repo=repo, witness=Path(record['path']), report=Path(record['report']),
                    map_path=map_path, output=path, **caps)
         result = dict(record, binding=str(path), binding_sha256=sha)
@@ -225,7 +333,7 @@ def run_chain(*, repo, witness, binding, binding_sha256, output, minimum,
                     raise ValueError('campaign journal has a gap')
                 break
             event = read(edge)
-            planned = next_turn(history, parent, minimum)
+            planned = planner(history, parent, minimum)
             if (planned is None or event['prior'] != head or event['turn'] != planned
                     or event['parent_sha256'] != parent['sha256'] or event['parent_count'] != parent['count']):
                 raise ValueError('campaign journal is not the deterministic anchored sequence')
@@ -242,7 +350,7 @@ def run_chain(*, repo, witness, binding, binding_sha256, output, minimum,
                     raise ValueError('committed Practice portfolio receipt changed')
                 receipt = read_portfolio(repo=repo, witness=Path(parent['path']), map_path=map_path,
                     output=stage, expected_contract=expected if is_root else child_contract(parent),
-                    **caps, **PORTFOLIO)
+                    **caps, **portfolio_opts)
                 row = receipt['candidate']
                 proposed = Path(row['witness']) if row else None
                 if (row['artifact_sha256'] if row else None) != proposed_sha:
@@ -253,8 +361,24 @@ def run_chain(*, repo, witness, binding, binding_sha256, output, minimum,
                     or not proposed.resolve().is_relative_to(stage) or file_hash(proposed) != proposed_sha)
                     or proposed is None and proposed_sha is not None):
                 raise ValueError('journal candidate archive changed')
-            outer_report = stage.parent/'outer-replay/report.json'
+            slot=event.get('review_slot',0)
+            if (type(slot) is not int or slot not in ((0,1) if adaptive else (0,))):
+                raise ValueError('invalid Practice review slot')
+            review_folder,binding_file=proof_paths(stage.parent,slot)
+            outer_report=review_folder/'report.json'
+            if adaptive:
+                if not isinstance(event.get('ready_sha256'),str) or len(event['ready_sha256'])!=64:
+                    raise ValueError('committed Practice checkpoint lacks the ready digest')
+                verify_ready(stage.parent, planned, head, parent,
+                             expected_digest=event['ready_sha256'],
+                             expected_proposal_sha=proposed_sha,
+                             expected_receipt_sha=event['receipt_sha256'])
+                if planned['kind']=='shorter':
+                    seed_sha=(history[planned['seed_event']]['proposed_sha256'] if planned['method']=='cuts'
+                              else parent['sha256'])
+                    terminal_solve_evidence(stage,planned,seed_sha,campaign)
             fresh = None
+            fresh_report=None
             if proposed is not None:
                 if (outer_report.resolve() != outer_report
                         or file_hash(outer_report) != event['outer_report_sha256']):
@@ -264,12 +388,16 @@ def run_chain(*, repo, witness, binding, binding_sha256, output, minimum,
                     raise ValueError('committed certificate does not name the exact selected witness')
                 fresh_dir = unused_directory(output/'recheck')
                 fresh = check(proposed, planned['count'], fresh_dir)
-                if read(fresh_dir/'report.json')['status'] != outer['status']:
+                fresh_report=read(fresh_dir/'report.json')
+                if fresh_report['status'] != outer['status']:
                     raise ValueError('committed independent replay status does not reproduce')
             elif event['outer_report_sha256'] is not None:
                 raise ValueError('a no-proposal portfolio turn cannot have replay evidence')
             qualifies = fresh is not None and better(fresh, parent)
             child = event['accepted']
+            if adaptive and classify(fresh_report,planned['count'],accepted=qualifies,
+                                     cut_builder=source_clearance_refinement)!=event.get('diagnosis'):
+                raise ValueError('committed Practice failure diagnosis does not reproduce')
             if (child is not None) != qualifies or (
                     child is None and event['promoted_sha256'] is not None):
                 raise ValueError('committed promotion decision does not reproduce')
@@ -279,7 +407,7 @@ def run_chain(*, repo, witness, binding, binding_sha256, output, minimum,
                     raise ValueError('committed promotion differs from the planned candidate')
                 if (Path(child['path']) != outer_report.with_name('witness.npz')
                         or Path(child['report']) != outer_report
-                        or Path(child['binding']) != stage.parent/'derived-parent.json'):
+                        or Path(child['binding']) != binding_file):
                     raise ValueError('committed child does not belong to its own attempt')
                 child_contract(child)
                 exact_arrays(proposed, Path(child['path']))
@@ -291,65 +419,116 @@ def run_chain(*, repo, witness, binding, binding_sha256, output, minimum,
 
         for _ in range(jobs_per_run):
             stop()
-            turn = next_turn(history, parent, minimum)
+            turn = planner(history,parent,minimum)
             if turn is None:
                 break
             check_root()
-            entry = output/f'attempt-{len(history):02d}'
-            # An incomplete attempt is diagnostic only. At most one restart
-            # per committed turn; an interrupted run cannot reset the budget.
-            if (output/f'{entry.name}_001').exists():
-                raise ValueError('interrupted Practice turn already reached its attempt limit')
-            attempt = unused_directory(entry)
-            attempt.mkdir()
-            stage = attempt/'proposal'
-            seed = Path(parent['path'])
-            receipt_sha = None
-            if turn['kind'] == 'shorter':
-                solve(repo=repo, checkpoint=None, mesh=None, audit=None, map_path=map_path,
-                      output=stage, count=turn['count'], command_seed=seed, workers=1,
-                      iterations=12, cpu_seconds=8.,
-                      shorten_packet=turn['method']=='drop', recondition_seed=turn['method']=='settled',
-                      cancel_requested=cancel_requested, **caps)
-                proposed = stage/'witness.npz'
+            entry=output/f'attempt-{len(history):02d}'
+            ready_attempts=[]
+            if adaptive:
+                for folder in (entry,output/f'{entry.name}_001'):
+                    if folder.is_symlink():
+                        raise ValueError('Practice attempt may not be a symlink')
+                    if (folder/'ready.json').exists() or (folder/'ready.json').is_symlink():
+                        if folder.resolve()!=folder or folder.parent!=output:
+                            raise ValueError('Practice checkpoint outside campaign')
+                        ready_attempts.append(folder)
+            if len(ready_attempts)>1:
+                raise ValueError('ambiguous completed Practice checkpoints')
+            resumed_producer=bool(ready_attempts)
+            if resumed_producer:
+                attempt=ready_attempts[0]
+                ready=verify_ready(attempt,turn,head,parent)
             else:
-                args = dict(repo=repo, witness=seed, map_path=map_path, output=stage,
-                            expected_contract=expected if is_root else child_contract(parent),
-                            **caps, **PORTFOLIO)
-                portfolio(cancel_requested=cancel_requested, **args)
-                marker = stage/'portfolio.json'
-                if marker.is_symlink():
-                    raise ValueError('portfolio terminal receipt must not be a symlink')
-                receipt_sha = file_hash(marker)
-                receipt = read_portfolio(**args)
-                proposed = Path(receipt['candidate']['witness']) if receipt['candidate'] else None
-            proposed_sha = None
+                if (output/f'{entry.name}_001').exists():
+                    raise ValueError('interrupted Practice turn already reached its attempt limit')
+                attempt=unused_directory(entry)
+                attempt.mkdir()
+                if adaptive:
+                    commit(attempt/'intent.json',intent(turn,head,parent))
+            stage=attempt/'proposal'
+            seed=Path(parent['path'])
+            receipt_sha=None
+            if turn['kind']=='shorter':
+                kwargs={}
+                if adaptive and turn['method']=='cuts':
+                    source_event=history[turn['seed_event']]
+                    seed=Path(source_event['stage'])/'witness.npz'
+                    if (seed.is_symlink() or file_hash(seed)!=source_event['proposed_sha256']
+                            or witness_shape(seed)!=(turn['count'],winding)):
+                        raise ValueError('cut rescue seed is not the exact rejected replay archive')
+                    kwargs['clearance_cuts']=[tuple(c) for c in turn['cuts']]
+                seed_sha=file_hash(seed)
+                if adaptive and turn['method']!='cuts' and seed_sha!=parent['sha256']:
+                    raise ValueError('adaptive Practice parent changed before solver')
+                if not resumed_producer:
+                    solve(repo=repo,checkpoint=None,mesh=None,audit=None,map_path=map_path,
+                          output=stage,count=turn['count'],command_seed=seed,workers=1,
+                          iterations=turn.get('iterations',12),cpu_seconds=turn.get('cpu_seconds',8.),
+                          shorten_packet=turn['method']=='drop',recondition_seed=turn['method']=='settled',
+                          cancel_requested=cancel_requested,**caps,**kwargs)
+                if adaptive:
+                    terminal_solve_evidence(stage,turn,seed_sha,campaign)
+                    if seed_sha!=file_hash(seed):
+                        raise ValueError('Practice solver mutated its source initializer')
+                proposed=stage/'witness.npz'
+            else:
+                args=dict(repo=repo,witness=seed,map_path=map_path,output=stage,
+                          expected_contract=expected if is_root else child_contract(parent),
+                          **caps,**portfolio_opts)
+                if not resumed_producer:
+                    portfolio(cancel_requested=cancel_requested,**args)
+                marker=stage/'portfolio.json'
+                if marker.is_symlink():raise ValueError('portfolio terminal receipt must not be a symlink')
+                receipt_sha=file_hash(marker)
+                receipt=read_portfolio(**args)
+                proposed=Path(receipt['candidate']['witness']) if receipt['candidate'] else None
+            proposed_sha=None
             if proposed is not None:
                 if proposed.is_symlink() or not proposed.resolve().is_relative_to(stage):
                     raise ValueError('proposal is outside its own attempt')
-                proposed_sha = file_hash(proposed)
-                if turn['kind']=='portfolio' and proposed_sha != receipt['candidate']['artifact_sha256']:
+                proposed_sha=file_hash(proposed)
+                if turn['kind']=='portfolio' and proposed_sha!=receipt['candidate']['artifact_sha256']:
                     raise ValueError('portfolio proposal hash mismatch')
-                record = check(proposed, turn['count'], attempt/'outer-replay')
+            if adaptive:
+                proof=ready_record(attempt,turn,head,parent,proposed_sha,receipt_sha,proposed)
+                if resumed_producer:
+                    if proof!=ready:raise ValueError('completed Practice checkpoint changed')
+                else:
+                    commit(attempt/'ready.json',proof)
+                slot=next((i for i in (0,1) if all(not p.exists() and not p.is_symlink()
+                                                  for p in proof_paths(attempt,i))),None)
+                if slot is None:raise ValueError('Practice replay-recovery limit reached')
             else:
-                record = None
-            if receipt_sha is not None and (file_hash(marker) != receipt_sha or read_portfolio(**args) != receipt):
+                slot=0
+            review_folder,binding_file=proof_paths(attempt,slot)
+            outer=review_folder/'report.json'
+            record=check(proposed,turn['count'],review_folder) if proposed is not None else None
+            if receipt_sha is not None and (file_hash(marker)!=receipt_sha or read_portfolio(**args)!=receipt):
                 raise ValueError('portfolio terminal receipt changed during independent replay')
-            accepted = handoff(record, attempt) if record is not None and better(record, parent) else None
+            qualifies=record is not None and better(record,parent)
+            accepted=handoff(record,binding_file) if qualifies else None
             stop()
-            event = dict(prior=head, turn=turn, parent_sha256=parent['sha256'], parent_count=parent['count'],
-                         stage=str(stage), proposed_sha256=proposed_sha,
-                         outer_report_sha256=file_hash(attempt/'outer-replay/report.json')
-                         if proposed is not None else None,
-                         promoted_sha256=accepted['sha256'] if accepted else None,
-                         receipt_sha256=receipt_sha, accepted=accepted)
-            commit(output/f'turn-{len(history):02d}.json', event)
+            event=dict(prior=head,turn=turn,parent_sha256=parent['sha256'],parent_count=parent['count'],
+                       stage=str(stage),proposed_sha256=proposed_sha,
+                       outer_report_sha256=file_hash(outer) if proposed is not None else None,
+                       promoted_sha256=accepted['sha256'] if accepted else None,
+                       receipt_sha256=receipt_sha,accepted=accepted)
+            if adaptive:
+                event.update(diagnosis=classify(read(outer) if proposed is not None else None,
+                                               turn['count'],accepted=qualifies,cut_builder=source_clearance_refinement),
+                             ready_sha256=file_hash(attempt/'ready.json'),review_slot=slot,
+                             reused_completed_producer=resumed_producer)
+            commit(output/f'turn-{len(history):02d}.json',event)
             history.append(event)
-            head = digest(event)
+            head=digest(event)
             if accepted:
-                parent, is_root = accepted, False
-        return dict(head=head, turns=len(history), best=parent, source_only=True, runtime_promoted=False,
-                    status='stopped' if next_turn(history, parent, minimum) is None else 'yielded')
+                parent,is_root=accepted,False
+        result=dict(head=head,turns=len(history),best=parent,source_only=True,runtime_promoted=False,
+                    status='stopped' if planner(history,parent,minimum) is None else 'yielded')
+        if adaptive:
+            result.update(stop_reason=stop_explanation(history,parent,minimum),global_optimum_proven=False)
+        return result
 
 
 def better(child, parent):
@@ -368,6 +547,7 @@ def main():
     parser.add_argument('--rear-slip-limit', type=float)
     parser.add_argument('--jobs-per-run', type=int, default=2)
     parser.add_argument('--resume', action='store_true')
+    parser.add_argument('--adaptive', action='store_true',help='opt into bounded recovery from independent replay diagnoses')
     try:
         print(json.dumps(run_chain(**vars(parser.parse_args())), indent=2))
     except KeyboardInterrupt:
