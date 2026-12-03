@@ -36,6 +36,7 @@ ITERATION = re.compile(
 TRIAL = re.compile(r'(?:from\d+_)?(\d+)_phase(\d+)_(.+)')
 AUTONOMOUS_SCHEMA = 'sdu-apex-autonomous-search/v1'
 SPATIAL_SCHEMA = 'sdu-spatial-same-time-proposal/v1'
+SPATIAL_PORTFOLIO_SCHEMA = 'sdu-spatial-portfolio/v1'
 
 
 def finite(value):
@@ -666,31 +667,56 @@ class Dashboard:
                     ipopt_status=report.get('ipopt_status'))
 
     def autonomous_spatial(self, state, contract, best, active):
-        if not isinstance(contract.get('spatial'), dict):
+        spatial_contract = contract.get('spatial')
+        if not isinstance(spatial_contract, dict):
             return None
+        portfolio = record(spatial_contract.get('portfolio'))
+        portfolio_mode = 'portfolio' in spatial_contract
+        marker, schema = (('portfolio.json', SPATIAL_PORTFOLIO_SCHEMA) if portfolio_mode
+                          else ('proposal.json', SPATIAL_SCHEMA))
         result = record(state.get('spatial'))
         replay = record(result.get('replay'))
         active_spatial = active.get('kind') == 'spatial'
         directory = result.get('directory') or (active.get('producer_dir') if active_spatial else None)
         expected = result.get('receipt_sha256') if result else active.get('receipt_sha256')
         receipt, diagnostic = {}, {}
+        verified_archive = False
         if directory:
             try:
                 folder = self.workspace.path(directory)
                 stage_root = self.workspace.root/'spatial'
-                path = self.workspace.path(folder/'proposal.json')
-                if folder.parent != stage_root or not path.is_relative_to(folder):
+                marker_path = folder/marker
+                path = self.workspace.path(marker_path)
+                if (folder.parent != stage_root or not path.is_relative_to(folder)
+                        or (portfolio_mode and marker_path.is_symlink())):
                     raise ValueError('spatial receipt outside the selected attempt')
                 if path.is_file():
                     receipt, digest = self.workspace.read(path, read_spatial_receipt)
-                    if (receipt.get('schema') != SPATIAL_SCHEMA or
+                    if (receipt.get('schema') != schema or
                             (expected is not None and digest != expected) or
                             (result and (expected is None or receipt.get('stage') != 'done'
                                          or receipt.get('result') != result.get('status')))):
                         raise ValueError('spatial receipt does not match the saved record')
-                    scout_path = self.workspace.path(folder/'scout.json')
-                    if scout_path.is_relative_to(folder) and scout_path.is_file():
-                        diagnostic = self.optional(scout_path)
+                    if portfolio_mode:
+                        done = receipt.get('stage') == 'done' and receipt.get('result') in ('candidate', 'no_improvement')
+                        count = receipt.get('hold_count')
+                        input_hashes = record(receipt.get('input_hashes'))
+                        parent_sha = spatial_contract.get('pinned_parent_sha256')
+                        if (portfolio.get('receipt_schema') != schema or not portfolio.get('plan_version')
+                                or receipt.get('plan_version') != portfolio['plan_version']
+                                or not isinstance(portfolio.get('limits'), dict)
+                                or receipt.get('limits') != portfolio['limits']
+                                or ((done or count is not None)
+                                    and (type(count) is not int or count != spatial_contract.get('start_count')))
+                                or (done and (not parent_sha or input_hashes.get('witness.npz') != parent_sha))
+                                or (done and result and result.get('mode') != 'portfolio')
+                                or (expected is not None and not done)):
+                            raise ValueError('spatial portfolio receipt disagrees with the frozen plan')
+                        verified_archive = bool(done and expected is not None)
+                    else:
+                        scout_path = self.workspace.path(folder/'scout.json')
+                        if scout_path.is_relative_to(folder) and scout_path.is_file():
+                            diagnostic = self.optional(scout_path)
                 elif result or expected:
                     raise ValueError('saved spatial receipt missing')
             except (OSError, ValueError, TypeError):
@@ -724,7 +750,7 @@ class Dashboard:
         passing_slack = [finite(trial.get('minimum_extra_margin_m')) for trial in passing]
         sweeps = diagnostic.get('sweeps')
         last_sweep = record(sweeps[-1]) if isinstance(sweeps, list) and sweeps else {}
-        return dict(outcome=outcome, producer_stage=receipt.get('stage'),
+        summary = dict(outcome=outcome, producer_stage=receipt.get('stage'),
                     reason=state.get('spatial_error') or receipt.get('stopped_reason') or receipt.get('error'),
                     certified=result.get('certified') is True, selected=outcome == 'selected',
                     current_best=current_best, replay_status=replay.get('status'),
@@ -736,6 +762,22 @@ class Dashboard:
                     best_passing_producer_slack_m=max((x for x in passing_slack if x is not None), default=None),
                     geometry_wall_s=nonnegative(last_sweep.get('elapsed_s')),
                     wall_cap_s=nonnegative(record(receipt.get('configuration')).get('wall_seconds')))
+        if portfolio_mode:
+            limits = record(portfolio.get('limits'))
+            attempts = receipt.get('attempts')
+            research = receipt.get('research')
+            branch_cap = limits.get('attempts')
+            summary.update(mode='portfolio', archive_verified=verified_archive,
+                           parent_slack_m=finite(baseline.get('clearance_m')),
+                           elapsed_wall_s=nonnegative(receipt.get('elapsed_wall_s')),
+                           elapsed_cpu_s=nonnegative(receipt.get('elapsed_cpu_s')),
+                           wall_cap_s=nonnegative(limits.get('wall_seconds')),
+                           cpu_cap_s=nonnegative(limits.get('cpu_seconds')),
+                           branches_recorded=len(attempts) if isinstance(attempts, list) else None,
+                           branch_cap=branch_cap if type(branch_cap) is int and branch_cap >= 0 else None,
+                           research_archived=len(research) if verified_archive and isinstance(research, list) else None,
+                           stop_reason=receipt.get('stop_reason') if verified_archive else None)
+        return summary
 
     def autonomous_snapshot(self, state):
         if state.get('schema') != AUTONOMOUS_SCHEMA:

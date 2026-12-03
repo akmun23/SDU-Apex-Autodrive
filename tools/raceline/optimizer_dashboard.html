@@ -117,7 +117,7 @@ main.autonomous .layout{display:block}
  <p id="autonomousAttempt" role="status"></p>
  <p class="description" id="autonomousOutcome" style="margin-top:8px"></p>
  <div id="autonomousSpatial" style="margin:12px 0 16px">
-  <h3 style="margin:0 0 4px;font-size:14px">Fixed-time spatial search (V5)</h3>
+  <h3 id="autonomousSpatialTitle" style="margin:0 0 4px;font-size:14px">Fixed-time spatial search (V5)</h3>
   <p id="autonomousSpatialOutcome" role="status"></p>
   <p class="description" id="autonomousSpatialEvidence"></p>
  </div>
@@ -654,13 +654,15 @@ function renderAcceptance(acceptance){
 const elapsed=(value)=>value==null?'n/a':num(value,1)+' s';
 const slackMM=(value)=>value==null?'n/a':num(value*1000,2)+' mm';
 function renderAutonomousSpatial(stage){
+ const portfolio=stage?.mode==='portfolio';
+ set('autonomousSpatialTitle',portfolio?'Fixed-time spatial portfolio':'Fixed-time spatial search (V5)');
  if(!stage){
   set('autonomousSpatialOutcome','Off for this run');
   set('autonomousSpatialEvidence','');
   return;
  }
  const outcomes={
-  pending:'Waiting for the baseline replay',running:'Producer running (last saved state)',
+  pending:'Waiting for the baseline replay',running:portfolio?'Portfolio checkpoint saved':'Producer running (last saved state)',
   outer_replay:'Proposal recorded · awaiting independent replay',
   finalizing:'No proposal · awaiting the saved search result',
   interrupted:'Stopped · can resume',error:'Stage failed',
@@ -681,7 +683,18 @@ function renderAutonomousSpatial(stage){
   const best=stage.best_passing_producer_slack_m;
   evidence.push(`Producer replay: ${stage.producer_passing_count}/${stage.producer_trial_count} passed${best==null?'':', best reserve '+slackMM(best)}`);
  }
- evidence.push(`Geometry sweep wall ${elapsed(stage.geometry_wall_s)} · whole-stage elapsed n/a · cooperative wall cap ${elapsed(stage.wall_cap_s)}`);
+ if(portfolio){
+  evidence.push(stage.archive_verified?'Archived receipt matches search record':'No verified terminal receipt');
+  if(stage.branches_recorded!=null)
+   evidence.push(`Branches recorded: ${stage.branches_recorded}/${stage.branch_cap??'n/a'}`);
+  if(stage.research_archived!=null)
+   evidence.push(`Research alternatives archived: ${stage.research_archived} (not selected)`);
+  evidence.push(`Recorded producer wall ${elapsed(stage.elapsed_wall_s)} · process CPU ${elapsed(stage.elapsed_cpu_s)}`);
+  evidence.push(`Cooperative caps: wall ${elapsed(stage.wall_cap_s)} · CPU ${elapsed(stage.cpu_cap_s)}`);
+  if(stage.stop_reason)evidence.push(`Producer stop: ${human(stage.stop_reason).replaceAll('-',' ')}`);
+ }else{
+  evidence.push(`Geometry sweep wall ${elapsed(stage.geometry_wall_s)} · whole-stage elapsed n/a · cooperative wall cap ${elapsed(stage.wall_cap_s)}`);
+ }
  if(stage.reason)evidence.push(human(stage.reason));
  set('autonomousSpatialOutcome',outcomes[stage.outcome]||human(stage.outcome));
  if(stage.producer_stage&&stage.producer_stage!=='done')
