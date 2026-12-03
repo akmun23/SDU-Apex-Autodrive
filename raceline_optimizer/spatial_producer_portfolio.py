@@ -201,6 +201,7 @@ def run_spatial_portfolio(*, repo, witness, map_path, output, margin, rear_slip_
         if budget_exhausted():
             raise SpatialProducerCancelled('spatial portfolio budget exhausted')
 
+    export_scope=None
     publish('freezing-parent')
     try:
         require_room()
@@ -219,10 +220,12 @@ def run_spatial_portfolio(*, repo, witness, map_path, output, margin, rear_slip_
         fingerprints=dict(_producer_files(),**{'spatial_producer_portfolio.py':_sha(Path(__file__))})
         _,turn,count=_witness_arrays(frozen/'witness.npz',digest)
         _module_origins(repo)
-        from command_ocp import certify_witness
+        from command_ocp import certify_witness,_portfolio_reference_export_scope
         from map_track import MapGrid,_FOOTPRINT_UNSAMPLED_CORRECTION
         from rigid_pose_polish import footprint_points
         _module_origins(repo)
+        export_scope=_portfolio_reference_export_scope()
+        export_scope.__enter__()
         def replay(candidate,folder):
             _,direction,_=_witness_arrays(candidate,digest,expected_count=count)
             if direction!=turn:
@@ -353,6 +356,8 @@ def run_spatial_portfolio(*, repo, witness, map_path, output, margin, rear_slip_
     except Exception as exc:
         publish('error',result='error',candidate=None,error=f'{type(exc).__name__}: {exc}')
         raise
+    finally:
+        if export_scope is not None:export_scope.__exit__(None,None,None)
 
 
 def read_spatial_portfolio_receipt(*,repo,witness,map_path,output,margin,rear_slip_limit=None,
