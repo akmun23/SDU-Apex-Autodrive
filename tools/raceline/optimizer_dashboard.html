@@ -97,6 +97,38 @@ main.autonomous .autonomous-only{display:block}
 main.autonomous .legacy-only,main.autonomous .layout>:not(.track-panel),
 main.autonomous .legacy-track-only{display:none}
 main.autonomous .layout{display:block}
+.managed-only{display:none}
+main.managed .managed-only{display:block}
+main.managed .legacy-only,main.managed .legacy-track-only,main.managed #pauseDisplay,main.managed .layout>:not(.track-panel){display:none}
+main.managed .layout{display:block}
+.session-panel{margin-bottom:18px;padding:24px}
+.session-top{display:flex;justify-content:space-between;gap:18px;align-items:flex-start}
+.session-top h2{font-size:21px;margin-bottom:3px}
+.session-copy{max-width:56ch;color:var(--muted)}
+.session-status{border-radius:8px;border:1px solid var(--stroke);background:var(--panel2);padding:6px 11px;white-space:nowrap;font-weight:650}
+.session-status[data-kind="active"]{color:var(--green)}
+.session-status[data-kind="quiet"]{color:var(--amber)}
+.session-status[data-kind="error"]{color:var(--red)}
+.session-actions{display:flex;flex-wrap:wrap;gap:10px;margin:15px 0 7px}
+.session-actions button{min-height:44px;min-width:145px;font-weight:650}
+.session-actions button.primary{background:var(--green);border-color:var(--green);color:#10141c}
+.session-actions button:disabled{opacity:.47;cursor:not-allowed}
+.session-actions button:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+.session-next{margin:17px 0 13px;padding:12px;border:1px solid var(--stroke);border-radius:8px;background:var(--panel2)}
+.session-next strong{display:block;font-size:13px;margin-bottom:4px}
+#sessionMessage{min-height:1.4em}
+.session-table{overflow:auto}
+.session-table table{min-width:580px}
+.session-panel .mpc-fact-foot{min-height:2.2em}
+@media(max-width:620px){
+ .session-panel{padding:16px}
+ .session-top{gap:10px;flex-wrap:wrap}
+ .session-status{order:-1}
+ .session-actions button{flex:1 1 100%;min-width:0}
+ .session-panel .mpc-facts{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .session-panel .mpc-fact-value{font-size:21px;overflow-wrap:anywhere}
+}
+@media(max-width:345px){.session-panel .mpc-facts{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -105,6 +137,29 @@ main.autonomous .layout{display:block}
 <button class="button" id="pauseDisplay" type="button" style="margin-top:8px">Pause live display</button>
 </div></header>
 <div id="errorBanner" class="notice error hidden" role="alert"></div>
+<section class="panel session-panel managed-only" aria-label="Offline optimizer controls">
+ <div class="session-top"><div><div class="eyebrow">Offline search · Practice</div>
+  <h2>Autonomous optimizer</h2>
+  <p class="session-copy">Start once. The configured search chooses attempts, saves checkpoints and checks results without this tab. This mode uses the configured checkpointed Practice search; the experimental free-timing solver is not connected.</p></div>
+  <div id="sessionBadge" class="session-status" data-kind="quiet" role="status">Checking status</div>
+ </div>
+ <div class="session-actions" id="sessionActions" aria-label="Optimizer actions">
+  <button id="sessionStart" data-action="start" class="button primary" type="button" disabled>Start optimization</button>
+  <button id="sessionPause" data-action="pause" class="button hidden" type="button" disabled>Pause optimizer</button>
+  <button id="sessionResume" data-action="resume" class="button primary hidden" type="button" disabled>Resume from checkpoint</button>
+ </div>
+ <p class="description" id="sessionStateReason">Waiting for the local optimizer service.</p>
+ <p class="description" id="sessionMessage" role="alert"></p>
+ <div class="session-next"><strong>What happens next</strong><p id="sessionNext" class="description">Waiting for the optimizer status.</p></div>
+ <div class="mpc-facts">
+  <div class="mpc-fact"><div class="mpc-fact-label">Best source-certified lap</div><div id="sessionBest" class="mpc-fact-value green">—</div><div class="mpc-fact-foot">Independently checked in the source model, not Unity</div></div>
+  <div class="mpc-fact"><div class="mpc-fact-label">Extra wall reserve</div><div id="sessionReserve" class="mpc-fact-value green">—</div><div class="mpc-fact-foot">Above the configured wall margin, on the certified best</div></div>
+  <div class="mpc-fact"><div class="mpc-fact-label">Attempts recorded</div><div id="sessionTurns" class="mpc-fact-value">—</div><div id="sessionRejected" class="mpc-fact-foot">No work recorded yet</div></div>
+  <div class="mpc-fact"><div class="mpc-fact-label">Last recorded solve wall</div><div id="sessionWall" class="mpc-fact-value">—</div><div id="sessionCandidate" class="mpc-fact-foot">Unverified proposals do not replace the certified best</div></div>
+ </div>
+ <p class="description" style="margin:10px 0 13px">A budget or stalled route is not a proven optimum. Unity, live MPC and IROS are not part of this session.</p>
+ <details><summary>Recent attempt details</summary><div id="sessionHistory" class="session-table"></div></details>
+</section>
 <div class="notice legacy-only" role="status"><strong id="plainStatus">Connecting to the campaign…</strong><p id="plainExplanation">The optimizer searches for faster paths. Unity then checks whether the real controller can drive them.</p><p id="drivingSummary"></p></div>
 <section class="panel autonomous-only" aria-label="Autonomous search progress" style="margin-bottom:18px">
  <div class="panel-head"><div><h2>Autonomous raceline search</h2><p class="description">Independent source-model replay at 1 ms · not Unity-validated · no global optimum proven</p></div><span class="tag" id="autonomousSummary">Waiting</span></div>
@@ -767,8 +822,175 @@ function renderDownloads(available){
   }
  });
 }
+const sessionButtons={start:'sessionStart',pause:'sessionPause',resume:'sessionResume'};
+let optimizerSession=null,actionPending=false,sessionEpoch=0,sessionHealthy=false,sessionFetching=false;
+const sessionLabels={idle:'Ready to start',running:'Running offline',pausing:'Pausing at a checkpoint',
+ paused:'Paused',exhausted:'Search stopped',failed:'Search failed'};
+const sessionReasons={
+ not_started:'This configured session has not started yet.',
+ offline_search_running:'The runner is working through the configured search.',
+ finishing_current_slice:'The current search slice is finishing before pausing.',
+ paused_at_checkpoint:'Saved work is retained. Resume continues from the checkpoint.',
+ interrupted_worker:'The previous worker stopped. Resume is available only if its checkpoint is valid.',
+ configured_search_exhausted:'The configured search ended without another queued attempt.',
+ engine_failed:'The optimizer stopped after a worker error. Its saved evidence is not a success.',
+ worker_launch_failed:'The local worker could not be started.',
+ evidence_changed:'Saved evidence did not verify. Controls remain restricted by the service.'
+};
+const schedulerReasons={
+ 'yield-quota':'The current work slice ended. This is not a physical rejection.',
+ 'requested-count-floor':'The configured target boundary was reached.',
+ 'turn-budget':'The configured attempt budget was reached.',
+ 'route-or-component-budget':'No more admissible work under the configured routes or component budgets.',
+ 'stagnation':'This attempt stopped making measurable progress.',
+ 'configured_search_exhausted':'The configured routes ended; global optimality was not established.'
+};
+const routeReasons={
+ 'cheap-first-shorter':'Explore a shorter duration using the prepared alternative.',
+ 'repair-confirmed-wall-only':'Repair an independently observed wall issue on this candidate.',
+ 'recondition-dynamics-failure':'Try a different initialization after a dynamics rejection.',
+ 'reseed-under-same-slip-cap':'Try another seed without changing the slip policy.',
+ 'change-certified-geometry-after-local-failure':'Explore another geometry after the local attempt failed.',
+ 'expand-untried-time-and-method':'Try an untested duration and initialization method.',
+ 'explore-geometry-after-shorter-budget':'Explore geometry after using the shorter-attempt budget.'
+};
+function sessionControls(){
+ const s=optimizerSession,status=s?.state;
+ for(const [action,id] of Object.entries(sessionButtons)){
+  const button=$(id),available=s?.capabilities?.[action]===true;
+  button.classList.toggle('hidden',!available&&!(action==='start'&&(!s||status==='idle')));
+  button.disabled=!(available&&sessionHealthy&&!actionPending);
+ }
+ $('sessionActions').setAttribute('aria-busy',String(actionPending));
+}
+function renderSession(){
+ const s=optimizerSession, data=s?.campaign||{}, progress=s?.progress||{};
+ if(!s?.configured){
+  if(snapshot?.mode==='managed'&&!sessionHealthy){
+   set('sessionBadge','Status unavailable');
+   set('statusText','Status unavailable');
+   $('sessionBadge').dataset.kind='error';
+   $('status').dataset.kind='error';
+   set('sessionStateReason','Controls remain disabled until the local service reconnects.');
+  }
+  sessionControls();
+  return;
+ }
+ const kind=!sessionHealthy||s.state==='failed'?'error':s.state==='running'?'active':'quiet';
+ const label=sessionHealthy?(sessionLabels[s.state]||'Status unavailable'):'Status unavailable';
+ $('sessionBadge').dataset.kind=kind;
+ set('sessionBadge',label);
+ if(snapshot?.mode==='managed'){
+  set('statusText',label);
+  $('status').dataset.kind=kind;
+ }
+ set('sessionStateReason',!sessionHealthy?'Controls are disabled until the local service reconnects.':
+  schedulerReasons[data.stop_reason]||sessionReasons[s.reason]||schedulerReasons[s.reason]||'The local service did not report a detailed reason.');
+ const decision=data.next_decision;
+ const next={
+  idle:'Start runs the configured offline search. No Unity test will be launched.',
+  running:'The runner chooses the next admissible attempt from replay evidence. It verifies candidates before replacing the best.',
+  pausing:'Finish the current slice and save its checkpoint; this does not discard a completed result.',
+  paused:'Resume from the saved checkpoint, not from the beginning.',
+  exhausted:'No next attempt is scheduled in this session. This does not prove the best possible lap.',
+  failed:'Review the local worker log and saved evidence before trying again.'
+ };
+ const route=decision?.kind==='portfolio'?'Geometry portfolio':decision?.kind==='shorter'?'Shorter-duration attempt':null;
+ const routeText=route?`${route}${Number.isInteger(decision.count)?' · '+decision.count+' holds':''}. `:'';
+ const why=['running','paused','pausing'].includes(s.state)&&decision?.reason?
+  (s.state==='paused'?'When resumed: ':s.state==='pausing'?'After the checkpoint: ':'')+
+    routeText+(routeReasons[decision.reason]||decision.reason):next[s.state];
+ set('sessionNext',why||'No decision is recorded.');
+ set('sessionBest',data.best_lap_s==null?'—':`${num(data.best_lap_s)} s`);
+ set('sessionReserve',data.best_reserve_m==null?'—':`${num(data.best_reserve_m*1000,2)} mm`);
+ set('sessionTurns',data.turns??'—');
+ set('sessionRejected',progress.not_accepted==null?'No verified attempt breakdown yet':
+  `${progress.not_accepted} not selected in recorded turns`);
+ const attempts=Array.isArray(progress.attempts)?progress.attempts:[],recent=data.last_decision;
+ const lastSolve=attempts.find(a=>Number.isFinite(a.wall_s));
+ set('sessionWall',lastSolve?`${num(lastSolve.wall_s,2)} s`:'—');
+ set('sessionCandidate',recent?(recent.accepted===true?'Latest checkpoint recorded a certified selection.':
+  'Latest checkpoint did not replace the certified best.'):
+  'Unverified proposals do not replace the certified best');
+ reconcileCollection('sessionHistory',JSON.stringify(attempts),target=>{
+  target.replaceChildren();
+  if(!attempts.length){target.append(mpcEl('p','empty','No completed attempts recorded yet.'));return;}
+  const table=mpcEl('table','attempts'),header=table.createTHead().insertRow();
+  for(const label of ['Turn','Search route','Target','Recorded outcome','Solve wall','Iterations']){
+   const th=mpcEl('th','',label);th.scope='col';header.append(th);
+  }
+  const body=table.createTBody();
+  for(const item of attempts){
+   const row=body.insertRow();
+   const why=routeReasons[item.rationale]||[item.kind,item.method].filter(Boolean).map(human).join(' · ');
+   const outcome=item.accepted?'Selected':item.reason?human(item.reason).replaceAll('-',' '):'Not selected';
+   for(const value of [item.number,why,item.count==null?'—':`${item.count} holds`,outcome,
+       elapsed(item.wall_s),item.iterations??'—']){
+    row.insertCell().textContent=value;
+   }
+  }
+  target.append(table);
+ });
+ sessionControls();
+ if(snapshot?.mode==='managed')refreshTrack(`managed:${data.turns??'initial'}:${data.best_lap_s??''}:${data.best_reserve_m??''}`);
+}
+async function refreshSession(){
+ if(sessionFetching||actionPending)return;
+ sessionFetching=true;
+ const epoch=++sessionEpoch;
+ try{
+  const response=await fetch('/api/optimizer-session',{cache:'no-store',mode:'same-origin'});
+  if(!response.ok)throw Error('Status unavailable');
+  const status=await response.json();
+  if(epoch!==sessionEpoch)return;
+  optimizerSession=status;sessionHealthy=true;renderSession();
+ }catch{
+  if(epoch===sessionEpoch){
+   sessionHealthy=false;
+   renderSession();
+  }
+ }finally{sessionFetching=false;}
+}
+async function sendOptimizerAction(name){
+ if(actionPending||!sessionHealthy||optimizerSession?.capabilities?.[name]!==true)return;
+ actionPending=true;++sessionEpoch;
+ sessionControls();
+ set('sessionMessage','Sending the request…');
+ let message='';
+ try{
+  const response=await fetch('/api/optimizer-session/action',{method:'POST',mode:'same-origin',
+   headers:{'Content-Type':'application/json'},body:JSON.stringify({action:name})});
+  if(response.status===409)throw Error('The state changed. Check the current controls and try again.');
+  if(!response.ok)throw Error('The local service could not confirm the request. Check its current status.');
+  optimizerSession=await response.json();sessionHealthy=true;renderSession();
+ }catch(error){
+  sessionHealthy=false;
+  message=error.message;
+ }finally{
+  actionPending=false;
+  set('sessionMessage',message);
+  renderSession();
+  await refreshSession();
+ }
+}
+for(const [name,id] of Object.entries(sessionButtons))$(id).addEventListener('click',()=>sendOptimizerAction(name));
+
 function render(data){
- document.querySelector('main').classList.toggle('autonomous',data.mode==='autonomous');
+ const main=document.querySelector('main');
+ main.classList.toggle('autonomous',data.mode==='autonomous');
+ main.classList.toggle('managed',data.mode==='managed');
+ if(data.mode==='managed'){
+  snapshot=data;
+  set('trackName',data.name+' · managed offline session');
+  set('connection','Local service · refreshed every 2 seconds');
+  set('workspace',`Workspace: ${data.workspace}`);
+  set('trackTitle','Practice map · source plan');
+  set('trackDescription','Only authenticated source evidence is drawn as a certified line. No Unity driving results.');
+  $('errorBanner').classList.add('hidden');
+  renderSession();
+  if(!optimizerSession)refreshTrack('managed:initial');
+  return;
+ }
  if(data.mode==='autonomous'){renderAutonomous(data);return;}
  snapshot=data;const best=data.best,trial=data.active?.trial_lap_s,current=data.residuals.at(-1)?.residual,initial=data.solver?.initial_residual,cp=data.checkpoint,c=data.contract;
  set('trackName',data.name.replace(/^optimizer_/,'').replace(/_[a-f\d]{10}$/,''));
@@ -908,7 +1130,9 @@ function render(data){
  const warning=data.error||data.warnings.join(' · ');$('errorBanner').classList.toggle('hidden',!warning);set('errorBanner',warning||'');
  residualChart();ipoptChart();lapChart();renderMpc(data);refreshTrack(`${history.at(-1)?.id||'none'}:${data.geometry_starts.length}`);
 }
-async function poll(){if(fetching)return;fetching=true;try{const response=await fetch('/api/snapshot',{cache:'no-store'});if(!response.ok)throw Error(`HTTP ${response.status}`);const next=await response.json();if(!displayPaused)render(next);}catch(error){set('connection','Disconnected · retrying automatically');set('errorBanner',`Dashboard connection lost (${error.message}). The optimizer is independent of this viewer.`);$('errorBanner').classList.remove('hidden');$('status').dataset.kind='error';set('statusText','Viewer disconnected');}finally{fetching=false;}}
+async function poll(){if(fetching)return;fetching=true;try{const response=await fetch('/api/snapshot',{cache:'no-store'});if(!response.ok)throw Error(`HTTP ${response.status}`);const next=await response.json();if(!displayPaused||next.mode==='managed')render(next);if(next.mode==='managed')void refreshSession();}catch(error){set('connection','Disconnected · retrying automatically');set('errorBanner',`Dashboard connection lost (${error.message}). The optimizer is independent of this viewer.`);$('errorBanner').classList.remove('hidden');$('status').dataset.kind='error';set('statusText','Viewer disconnected');if(snapshot?.mode==='managed'){
+ sessionHealthy=false;++sessionEpoch;renderSession();
+ }}finally{fetching=false;}}
 $('pauseLog').addEventListener('click',()=>{paused=!paused;set('pauseLog',paused?'Resume log display':'Pause log display');});
 $('pauseDisplay').addEventListener('click',()=>{
  displayPaused=!displayPaused;
@@ -916,7 +1140,7 @@ $('pauseDisplay').addEventListener('click',()=>{
  if(!displayPaused)poll();
 });
 
-let resizeTimer;window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(snapshot){if(snapshot.mode!=='autonomous'){residualChart();ipoptChart();lapChart();}drawTrack();}},120);});
+let resizeTimer;window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(snapshot){if(snapshot.mode!=='autonomous'&&snapshot.mode!=='managed'){residualChart();ipoptChart();lapChart();}drawTrack();}},120);});
 poll();setInterval(poll,2000);
 </script>
 </body>

@@ -179,13 +179,27 @@ def terminal_solve_evidence(stage,turn,seed_sha,campaign):
 
 def run_chain(*, repo, witness, binding, binding_sha256, output, minimum,
               margin=.05, rear_slip_limit=None, resume=False, jobs_per_run=2, adaptive=False,
-              cancel_requested=None, preflight=preflight_spatial_parent,
+              autonomous=False, cancel_requested=None, on_turn=None, yield_requested=None,
+              preflight=preflight_spatial_parent,
               certify=certify_witness, seal=seal_spatial_parent, solve=solve_witness,
               portfolio=run_spatial_portfolio, read_portfolio=read_spatial_portfolio_receipt):
-    if type(adaptive) is not bool:
-        raise ValueError('adaptive must be an explicit opt-in')
-    planner=next_adaptive_turn if adaptive else next_turn
-    portfolio_opts=PORTFOLIO_OPTIONS if adaptive else PORTFOLIO
+    if type(adaptive) is not bool or type(autonomous) is not bool:
+        raise ValueError('adaptive and autonomous must be explicit booleans')
+    if autonomous and not adaptive:
+        raise ValueError('the unattended policy requires independently audited adaptive recovery')
+    for callback in (on_turn, yield_requested):
+        if callback is not None and (not autonomous or not callable(callback)):
+            raise ValueError('turn-boundary callbacks require the unattended policy')
+    planner = next_adaptive_turn if adaptive else next_turn
+    stopping_reason = stop_explanation
+    portfolio_opts = PORTFOLIO_OPTIONS if adaptive else PORTFOLIO
+    max_turns = MAX_TURNS
+    if autonomous:
+        import autonomous_policy
+        planner = autonomous_policy.next_turn
+        stopping_reason = autonomous_policy.stop_explanation
+        portfolio_opts = autonomous_policy.PORTFOLIO_OPTIONS
+        max_turns = autonomous_policy.MAX_TURNS
     original_output = Path(output)
     if original_output.is_symlink():
         raise ValueError('campaign workspace must not be a symlink')
@@ -198,7 +212,7 @@ def run_chain(*, repo, witness, binding, binding_sha256, output, minimum,
     count, winding = witness_shape(witness)
     if type(minimum) is not int or not 30 <= minimum <= count <= 512:
         raise ValueError('invalid Practice packet limits')
-    if type(jobs_per_run) is not int or not 1 <= jobs_per_run <= MAX_TURNS:
+    if type(jobs_per_run) is not int or not 1 <= jobs_per_run <= max_turns:
         raise ValueError('invalid campaign job budget')
     root_report = witness.with_name('report.json')
     expected = dict(binding=binding, binding_sha256=binding_sha256, policy_report=root_report)
@@ -216,15 +230,19 @@ def run_chain(*, repo, witness, binding, binding_sha256, output, minimum,
         'spatial_producer_projection.py', 'spatial_producer_portfolio.py'))
     if adaptive:
         code += (Path(__file__).with_name('spatial_chain_policy.py'),)
+    if autonomous:
+        code += (Path(__file__).with_name('autonomous_policy.py'),)
     campaign = dict(schema=SCHEMA, anchor=binding_sha256, witness=file_hash(witness),
                     code={p.name:file_hash(p) for p in code},
                     report=file_hash(root_report), map=file_hash(map_path), yaml=file_hash(yaml),
                     count=count, winding=winding, source=source, minimum=minimum, **caps,
-                    portfolio=portfolio_opts, minimum_gain=CLEARANCE_GAIN, max_turns=MAX_TURNS)
+                    portfolio=portfolio_opts, minimum_gain=CLEARANCE_GAIN, max_turns=max_turns)
     if adaptive:
         campaign['adaptive']=adaptive_contract()
     else:
         campaign.update(no_gain_limit=NO_GAIN_LIMIT,scouts=[list(v) for v in SCOUTS])
+    if autonomous:
+        campaign['autonomous'] = autonomous_policy.contract()
     if output.exists() and not resume:
         raise FileExistsError('campaign already exists; explicitly resume it')
     if resume and not output.is_dir():
@@ -325,7 +343,7 @@ def run_chain(*, repo, witness, binding, binding_sha256, output, minimum,
         history, head = [], digest(campaign)
         # Reconstruct the path from the external anchor. Replay every promoted
         # exact archive again on resume; a journal hash alone is not authority.
-        for index in range(MAX_TURNS):
+        for index in range(max_turns + (1 if autonomous else 0)):
             edge = output/f'turn-{index:02d}.json'
             if not edge.exists() and not edge.is_symlink():
                 if any(output.glob('turn-*.json')) and any(
@@ -417,8 +435,26 @@ def run_chain(*, repo, witness, binding, binding_sha256, output, minimum,
             history.append(event)
             head = digest(event)
 
+        def summary():
+            pending = planner(history, parent, minimum)
+            result = dict(head=head, turns=len(history), best=parent, source_only=True,
+                          runtime_promoted=False, status='stopped' if pending is None else 'yielded')
+            if adaptive:
+                result.update(stop_reason=stopping_reason(history, parent, minimum),
+                              global_optimum_proven=False)
+            if autonomous:
+                result['next_decision'] = None if pending is None else {
+                    'turn': pending, 'reason': pending['rationale']}
+                if history:
+                    last = history[-1]
+                    result['last_decision'] = {'turn': last['turn'],
+                        'diagnosis': last['diagnosis'], 'accepted': last['accepted'] is not None}
+            return result
+
         for _ in range(jobs_per_run):
             stop()
+            if yield_requested is not None and yield_requested():
+                break
             turn = planner(history,parent,minimum)
             if turn is None:
                 break
@@ -524,11 +560,12 @@ def run_chain(*, repo, witness, binding, binding_sha256, output, minimum,
             head=digest(event)
             if accepted:
                 parent,is_root=accepted,False
-        result=dict(head=head,turns=len(history),best=parent,source_only=True,runtime_promoted=False,
-                    status='stopped' if planner(history,parent,minimum) is None else 'yielded')
-        if adaptive:
-            result.update(stop_reason=stop_explanation(history,parent,minimum),global_optimum_proven=False)
-        return result
+            if on_turn is not None:
+                # The observer can fail but cannot change a committed search decision.
+                # Pass a detached JSON value rather than the live parent/event mappings.
+                on_turn(json.loads(json.dumps(summary(), allow_nan=False)))
+        return summary()
+
 
 
 def better(child, parent):
@@ -548,6 +585,8 @@ def main():
     parser.add_argument('--jobs-per-run', type=int, default=2)
     parser.add_argument('--resume', action='store_true')
     parser.add_argument('--adaptive', action='store_true',help='opt into bounded recovery from independent replay diagnoses')
+    parser.add_argument('--autonomous', action='store_true',
+                        help='use the unattended strategy policy (requires --adaptive and fresh campaign)')
     try:
         print(json.dumps(run_chain(**vars(parser.parse_args())), indent=2))
     except KeyboardInterrupt:

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Serve a localhost dashboard for map-only raceline workspaces and queue verified failed trials."""
+"""Observe a raceline workspace or run a configured offline optimizer from localhost."""
 from __future__ import annotations
 
 import argparse
 from collections import deque
+from functools import lru_cache
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
@@ -37,6 +38,22 @@ TRIAL = re.compile(r'(?:from\d+_)?(\d+)_phase(\d+)_(.+)')
 AUTONOMOUS_SCHEMA = 'sdu-apex-autonomous-search/v1'
 SPATIAL_SCHEMA = 'sdu-spatial-same-time-proposal/v1'
 SPATIAL_PORTFOLIO_SCHEMA = 'sdu-spatial-portfolio/v1'
+SESSION_ACTIONS = ('start', 'pause', 'resume')
+SESSION_API = '/api/optimizer-session'
+
+
+@lru_cache(maxsize=1)
+def session_backend():
+    # Load the exact sibling implementation for both direct CLI and package
+    # execution, without resolving a random module from the environment.
+    from importlib.util import module_from_spec, spec_from_file_location
+    path = REPO/'raceline_optimizer/optimizer_session.py'
+    spec = spec_from_file_location('_sdu_dashboard_optimizer_session', path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError('Local optimizer backend is unavailable')
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def finite(value):
@@ -516,8 +533,12 @@ def map_centerline(image):
 
 
 class Dashboard:
-    def __init__(self, root):
+    def __init__(self, root, session=None):
         self.workspace = Workspace(root)
+        self.session = session
+        if session is not None and self.workspace.root != session.workspace:
+            raise ValueError('Selected workspace must match the configured optimizer session')
+        self.map_workspace = Workspace(session.map_path.parent) if session else self.workspace
         self.log = LogObserver(self.workspace.root/'optimizer.log')
         self.lock = threading.RLock()
         self.last_poll = 0.
@@ -534,6 +555,9 @@ class Dashboard:
         return self.workspace.path('search.json').is_file()
 
     def map_paths(self):
+        if self.session is not None:
+            pgm = self.map_workspace.path(self.session.map_path)
+            return pgm, self.map_workspace.path(pgm.with_suffix('.yaml'))
         stem = 'inputs/track' if self.is_autonomous() else 'input/map'
         return tuple(self.workspace.path(stem+'.'+ext) for ext in ('pgm', 'yaml'))
 
@@ -837,8 +861,65 @@ class Dashboard:
                     source_only=True, unity_validated=False, global_minimum_proven=False,
                     error=state.get('error'), warnings=list(self.warnings))
 
+    def managed_progress(self, snapshot):
+        # Inspect known journal locations, not a path or command from HTTP.
+        # These are recorded diagnostics, not a new certification authority.
+        campaign = snapshot.get('campaign') or {}
+        turns = campaign.get('turns')
+        if type(turns) is not int or not 0 <= turns <= 64:
+            return dict(attempts=[], not_accepted=None)
+        rows = []
+        with self.lock:
+            try:
+                for i in range(turns):
+                    event = self.workspace.json(f'turn-{i:02d}.json')
+                    turn = event.get('turn') or {}
+                    kind, count = turn.get('kind'), turn.get('count')
+                    report = {}
+                    if kind == 'shorter':
+                        for suffix in ('', '_001'):
+                            stage = self.workspace.root/f'attempt-{i:02d}{suffix}'/'proposal'
+                            if event.get('stage') == str(stage):
+                                try:
+                                    report = self.workspace.json(stage/'report.json')
+                                except (OSError, ValueError):
+                                    pass
+                                break
+                    diagnosis = event.get('diagnosis') or {}
+                    rows.append(dict(number=i+1, kind=kind, method=turn.get('method'), count=count,
+                        accepted=event.get('accepted') is not None,
+                        reason=diagnosis.get('label'), rationale=turn.get('rationale'),
+                        clearance_m=finite(diagnosis.get('clearance_m')),
+                        wall_s=nonnegative(report.get('elapsed_s')),
+                        iterations=report.get('ipopt_iterations')))
+            except (OSError, TypeError, ValueError, KeyError, AttributeError):
+                return dict(attempts=[], not_accepted=None)
+        return dict(attempts=rows[-6:][::-1], not_accepted=sum(not row['accepted'] for row in rows))
+
+    def optimizer_session(self, snapshot=None):
+        if self.session is None:
+            return dict(configured=False)
+        snapshot = self.session.status() if snapshot is None else snapshot
+        campaign = snapshot.get('campaign') or {}
+        # Keep host paths, process details, and arbitrary backend fields out of this API.
+        public_campaign = {key:campaign[key] for key in ('track', 'engine', 'minimum_packets',
+            'turns', 'best_lap_s', 'best_reserve_m', 'stop_reason') if key in campaign}
+        for decision_key, allowed in (('next_decision', ('kind','method','count','reason')),
+                                      ('last_decision', ('kind','count','diagnosis','accepted'))):
+            decision = campaign.get(decision_key)
+            if isinstance(decision,dict):
+                public_campaign[decision_key] = {k:decision[k] for k in allowed if k in decision}
+        for key in ('best_lap_s','best_reserve_m'):
+            public_campaign[key] = finite(public_campaign.get(key))
+        return dict(configured=True, state=snapshot['state'], reason=snapshot['reason'],
+            capabilities={name:snapshot['capabilities'].get(name) is True for name in SESSION_ACTIONS},
+            updated_at=snapshot.get('updated_at'), campaign=public_campaign,
+            global_optimum_proven=False, progress=self.managed_progress(snapshot))
+
     def snapshot(self):
         with self.lock:
+            if self.session is not None:
+                return dict(mode='managed', name='Practice', workspace=str(self.workspace.root))
             if self.snapshot_cache is not None and time.monotonic()-self.last_poll < 1.:
                 return self.snapshot_cache
             self.warnings = []
@@ -1145,11 +1226,33 @@ class Dashboard:
 
     def map_payload(self):
         image, metadata = self.map_paths()
-        config = self.workspace.read(metadata, read_map_config)
-        return self.workspace.read(image, map_png), config
+        config = self.map_workspace.read(metadata, read_map_config)
+        return self.map_workspace.read(image, map_png), config
+
+    def managed_track(self):
+        points = self.derived_centerline()
+        layers = [dict(name='Extracted map centerline', kind='centerline', points=points)] if points else []
+        evidence = self.session.best_evidence()
+        best_id = None
+        if evidence is not None:
+            witness, _report = evidence
+            best_id = hashlib.sha256(witness.read_bytes()).hexdigest()
+            with np.load(witness, allow_pickle=False) as data:
+                points = np.asarray(data['state'][:2, :-1].T, dtype=float)
+            if 3 <= len(points) <= 512 and np.isfinite(points).all():
+                layers.append(dict(name='Best source-certified planned path', kind='best',
+                                   points=points.tolist()))
+        _, config = self.map_payload()
+        with Image.open(self.map_paths()[0]) as image:
+            return dict(layers=layers, width=image.width, height=image.height,
+                        resolution=float(config['resolution']), origin=config['origin'],
+                        centerline_status=self.centerline_status,
+                        centerline_message=self.centerline_message, best_id=best_id)
 
     def track(self):
         with self.lock:
+            if self.session is not None:
+                return self.managed_track()
             autonomous = self.is_autonomous()
             best = ((self.workspace.json('search.json').get('best') or {}) if autonomous
                     else self.optional('best.json'))
@@ -1191,6 +1294,11 @@ class Dashboard:
                             best_id=best.get('sha256' if autonomous else 'witness_sha256'))
 
     def download(self, name):
+        if self.session is not None:
+            evidence = self.session.best_evidence() if name == 'validation.json' else None
+            if evidence is None:
+                raise FileNotFoundError(name)
+            return evidence[1]
         mapping = {'raceline.csv': 'raceline', 'commands.csv': 'raceline_with_witness',
                    'validation.json': 'validation'}
         if name not in mapping:
@@ -1221,18 +1329,79 @@ def handler_for(dashboard):
         def log_message(self, *_):
             pass
 
+        def json_reply(self, result, status):
+            body = json_bytes(result)
+            self.send_response(status)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def only_loopback(self):
+            return self.server.server_address[0] == self.client_address[0] == '127.0.0.1'
+
+        def session_action(self):
+            if not self.only_loopback():
+                return self.json_reply(dict(error='Loopback control only.'),403)
+            if dashboard.session is None:
+                return self.json_reply(dict(error='Optimizer control is not configured.'),405)
+            fetch_site = self.headers.get('Sec-Fetch-Site')
+            if fetch_site is not None and fetch_site != 'same-origin':
+                return self.json_reply(dict(error='Same-origin control only.'),403)
+            try:
+                length_headers = self.headers.get_all('Content-Length') or []
+                if (self.headers.get_all('Content-Type') != ['application/json']
+                        or self.headers.get('Transfer-Encoding') is not None
+                        or len(length_headers) != 1
+                        or not re.fullmatch(r'[0-9]{1,3}', length_headers[0])):
+                    raise ValueError
+                length = int(length_headers[0])
+                if not 0 < length <= 128:
+                    raise ValueError
+                self.connection.settimeout(3.)
+                body = self.rfile.read(length)
+                if len(body) != length:
+                    raise ValueError
+                def unique(pairs):
+                    data = dict(pairs)
+                    if len(pairs) != len(data):
+                        raise ValueError
+                    return data
+                payload = json.loads(body, object_pairs_hook=unique)
+                if (not isinstance(payload, dict) or set(payload) != {'action'}
+                        or payload['action'] not in SESSION_ACTIONS):
+                    raise ValueError
+            except (ValueError, TypeError, OSError):
+                return self.json_reply(dict(error='Expected one allowed optimizer action.'),400)
+            try:
+                result = dashboard.session.action(payload['action'])
+                self.json_reply(dashboard.optimizer_session(result),200)
+            except Exception as error:
+                if isinstance(error, session_backend().SessionConflict):
+                    return self.json_reply(dict(error='That action is not available in the current state.'),409)
+                self.json_reply(dict(error='Optimizer control is temporarily unavailable. Check the local dashboard log.'),503)
+
         def do_POST(self):
             # Same-origin JSON only: no cross-site form/DNS-rebinding control.
             host = self.headers.get('Host')
             allowed = {f'127.0.0.1:{self.server.server_port}', f'localhost:{self.server.server_port}'}
-            if host not in allowed or self.headers.get('Origin') != 'http://'+host:
+            if (host not in allowed or self.headers.get_all('Host') != [host]
+                    or self.headers.get_all('Origin') != ['http://'+host]):
                 self.send_error(403, 'Same-origin requests only')
+                return
+            if self.path == SESSION_API+'/action':
+                self.session_action()
                 return
             if self.path != '/api/retry':
                 self.send_error(404)
                 return
-            if dashboard.is_autonomous():
-                self.send_error(405, 'Autonomous dashboard is read-only')
+            if dashboard.session is not None or dashboard.is_autonomous():
+                self.send_error(405, 'Unity retry is not available for offline optimizer sessions')
                 return
             try:
                 length = int(self.headers.get('Content-Length', '0'))
@@ -1257,14 +1426,24 @@ def handler_for(dashboard):
         def do_GET(self):
             # Localhost-only, no CORS or generic file serving.
             allowed = {f'127.0.0.1:{self.server.server_port}', f'localhost:{self.server.server_port}'}
-            if self.headers.get('Host') not in allowed:
+            host = self.headers.get('Host')
+            if host not in allowed or self.headers.get_all('Host') != [host]:
                 self.send_error(403, 'Localhost only')
                 return
-            origin = self.headers.get('Origin')
-            if origin and origin not in {f'http://{value}' for value in allowed}:
+            if self.headers.get_all('Origin') not in (None, [f'http://{host}']):
                 self.send_error(403, 'Same-origin requests only')
                 return
             path = urlsplit(self.path).path
+            if path == SESSION_API:
+                if self.path != path:
+                    self.send_error(404)
+                    return
+                if not self.only_loopback():
+                    return self.json_reply(dict(error='Loopback control only.'),403)
+                try:
+                    return self.json_reply(dashboard.optimizer_session(),200)
+                except Exception:
+                    return self.json_reply(dict(error='Optimizer status is temporarily unavailable.'),503)
             disposition = None
             try:
                 if path == '/':
@@ -1288,8 +1467,10 @@ def handler_for(dashboard):
                 else:
                     self.send_error(404)
                     return
-            except (OSError, KeyError, ValueError, TypeError) as error:
-                body, mime = json_bytes(dict(error=str(error))), 'application/json'
+            except (OSError, KeyError, ValueError, TypeError, RuntimeError) as error:
+                message = ('The optimizer track evidence is temporarily unavailable.'
+                           if dashboard.session is not None else str(error))
+                body, mime = json_bytes(dict(error=message)), 'application/json'
                 self.send_response(503)
             else:
                 self.send_response(200)
@@ -1328,20 +1509,32 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('workspace', nargs='?', help='optimizer output; auto-select only if exactly one exists')
     parser.add_argument('--port', type=int, default=8765)
-    parser.add_argument('--serve', action='store_true', help='run the read-only HTTP observer in this terminal')
+    parser.add_argument('--serve', action='store_true', help='serve the local dashboard in this terminal')
+    parser.add_argument('--optimizer-session-config', type=Path,
+                        help='enable offline optimizer controls from a trusted local config (requires --serve)')
     parser.add_argument('--no-open', action='store_true', help='print URL without opening a browser')
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535:
         parser.error('port must be between 1024 and 65535')
+    session = None
+    if args.optimizer_session_config is not None and not args.serve:
+        parser.error('--optimizer-session-config requires --serve')
     try:
-        root = select_workspace(args.workspace)
-    except ValueError as error:
+        if args.optimizer_session_config is not None:
+            session = session_backend().OptimizerSession(args.optimizer_session_config)
+            root = session.workspace
+            if args.workspace is not None and Path(args.workspace).resolve() != root:
+                raise ValueError('Workspace does not match the configured optimizer session')
+        else:
+            root = select_workspace(args.workspace)
+    except (OSError, ValueError, RuntimeError) as error:
         parser.error(str(error))
     url = f'http://127.0.0.1:{args.port}/'
     if args.serve:
-        server = ThreadingHTTPServer(('127.0.0.1', args.port), handler_for(Dashboard(root)))
+        server = ThreadingHTTPServer(('127.0.0.1', args.port), handler_for(Dashboard(root, session)))
         server.daemon_threads = True
-        print(f'Read-only optimizer dashboard: {url}\nWorkspace: {root}', flush=True)
+        kind = 'Optimizer control' if session else 'Read-only optimizer'
+        print(f'{kind} dashboard: {url}\nWorkspace: {root}', flush=True)
         try:
             server.serve_forever(poll_interval=.5)
         except KeyboardInterrupt:
