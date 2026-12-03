@@ -96,3 +96,37 @@ This entry point uses bounded same-time placement, breadth-first duration
 scouts and selected warm continuations. After a stall it widens to untried
 durations until its configured round budget. It does not enable experimental
 spatial/homotopy adapters by default.
+
+
+### Experimental same-time spatial proposer (V5 opt-in)
+
+V5 changes spatial shape and restores exact commands at **192 packets / 4.800 s**. It is not a shorter-lap result. The driver runs it only once against the exact externally pinned starting parent. V5 has its own bounded rigid finish, replacing the driver's first rigid-only stage when enabled. The ordinary shorter-time search then starts from the best independently certified result; any later faster incumbent uses the ordinary runner, not a new unpinned V5 attempt.
+
+Use one trusted, immutable checkout, compiler and Python environment throughout. Install the pinned optimizer requirements from this checkout; keep its sources and compiled verifier binaries fixed after sealing. Use an output workspace outside the repository. The commands below use the checked-in Practice witness as the input to an independent validation, and 50 mm extra wall clearance with no rear-slip cap. If you impose a rear-slip cap, pass the same `--rear-slip-limit NUMBER` to all three commands.
+
+```sh
+repo="$PWD"
+work="$(mktemp -d "$(dirname "$repo")/sdu-spatial-practice.XXXXXX")"
+map="$repo/f1tenth_planning/maps/practice.pgm"
+
+python3 raceline_optimizer/command_ocp.py \
+  --command-seed f1tenth_planning/trajectories/practice/witness.npz \
+  --map "$map" --output "$work/parent" --margin .05 --validate-only
+
+python3 raceline_optimizer/spatial_producer.py seal \
+  --repo-root "$repo" --witness "$work/parent/witness.npz" \
+  --report "$work/parent/report.json" --map "$map" --margin .05 \
+  --output "$work/policy-binding.json"
+
+# Copy the SHA-256 printed by seal into separate trusted storage,
+# and use that exact value below. Do not recalculate it from an unverified file.
+pin='<independently retained SHA-256 from seal>'
+python3 raceline_optimizer/autonomous_search.py \
+  --witness "$work/parent/witness.npz" --map "$map" \
+  --output "$work/search" --margin .05 --spatial \
+  --spatial-binding "$work/policy-binding.json" --spatial-binding-sha256 "$pin"
+```
+
+If the checked parent report is not beside the witness, use `--spatial-policy-report FILE`. Check the first validation reported `source_witness_passed` before sealing. Seal is a separate explicit trust step, not a fallback for a rejected or missing pin; the experimental runner verifies the pinned native cache before its first replay. A moved or changed checkout/compiler/cache may need a new independently verified and sealed parent.
+
+Pass `--resume` with the same arguments after interruption. The spatial receipt is checkpointed under `spatial/`; `search.json` shows its independent replay and whether its candidate became best. A completed receipt is reverified, not regenerated. A missing, changed or incompatible pin or receipt fails closed. No result here certifies Unity behaviour or deploys a reference.

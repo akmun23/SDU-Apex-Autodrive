@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path
 import signal
 
@@ -25,6 +26,9 @@ from command_ocp import (certify_witness, production_command_map, reported_clear
 DT = .025
 MIN_PACKETS = 30
 SCHEMA = 'sdu-apex-autonomous-search/v1'
+SPATIAL_PACKETS = 192
+SPATIAL_BINDING_SCHEMA = 'sdu-certified-parent-policy/v2'
+SPATIAL_PROPOSAL_SCHEMA = 'sdu-spatial-same-time-proposal/v1'
 
 
 def witness_shape(path):
@@ -110,16 +114,45 @@ def exact_output(path, source, count, winding):
             raise ValueError('certificate produced a different witness')
 
 
+def pinned_spatial_parent(binding, sha256, policy_report, contract):
+    """Match the external pin to the exact original input and equal campaign gates."""
+    if not isinstance(sha256, str) or re.fullmatch(r'[0-9a-f]{64}', sha256) is None:
+        raise ValueError('spatial search requires an independently supplied SHA-256 pin')
+    content = binding.read_bytes()
+    if hashlib.sha256(content).hexdigest() != sha256:
+        raise ValueError('spatial parent binding SHA-256 mismatch')
+    info = json.loads(content)
+    policy_hash = file_hash(policy_report)
+    expected = dict(schema=SPATIAL_BINDING_SCHEMA,
+                    witness_sha256=contract['seed_sha256'],
+                    report_sha256=policy_hash,
+                    map_sha256=contract['map_sha256'],
+                    yaml_sha256=contract['map_metadata_sha256'],
+                    source_plant_sha256=contract['source_plant_sha256'],
+                    required_margin_m=contract['margin_m'],
+                    rear_slip_limit=contract['rear_slip_limit'])
+    if (not isinstance(info, dict) or
+            any(k not in info or info[k] != v for k, v in expected.items())):
+        raise ValueError('spatial binding disagrees with witness, map, report or campaign policy')
+    return dict(binding_sha256=sha256, policy_report_sha256=policy_hash,
+                pinned_parent_sha256=contract['seed_sha256'], policy='once-before-shortening/v1')
+
+
 def run_search(*, repo, witness, map_path, output, margin=.05, rear_slip_limit=None,
                minimum=MIN_PACKETS, workers=1, scout_iterations=12, scout_cpu_s=8.,
                extended_iterations=60, extended_cpu_s=35., max_rounds=4, max_extensions=1,
                jobs_per_run=None, resume=False, solve=solve_witness, certify=certify_witness,
-               placement=None, cancel_requested=None, digest=None):
+               placement=None, cancel_requested=None, digest=None, spatial=None,
+               spatial_read_receipt=None, spatial_preflight=None, spatial_binding=None,
+               spatial_binding_sha256=None,
+               spatial_policy_report=None):
     """Run one bounded search or resume the same search contract after interruption.
 
     The injected placement provider may propose another witness at the same
     duration. Its own output cannot enter the archive without this driver's
-    independent source replay.
+    independent source replay. The experimental spatial provider, when opted
+    in, is bound once to the exact external starting parent and never follows
+    later incumbents without a separate, explicitly pinned campaign.
     """
     repo, witness, map_path, output = (Path(p).resolve() for p in (repo, witness, map_path, output))
     margin, rear_slip_limit = validate_margin(margin), validate_rear_slip_limit(rear_slip_limit)
@@ -137,8 +170,30 @@ def run_search(*, repo, witness, map_path, output, margin=.05, rear_slip_limit=N
             output.is_relative_to(repo/'f1tenth_planning') or
             output.is_relative_to(repo/'live_runs')):
         raise ValueError('choose a dedicated offline output, not a runtime or source directory')
+    spatial_enabled = spatial is not None
+    if spatial_enabled:
+        if spatial_read_receipt is None or spatial_preflight is None or spatial_binding is None:
+            raise ValueError('spatial search requires producer, gate preflight, verifier and external parent binding')
+        if count != SPATIAL_PACKETS or output.is_relative_to(repo):
+            raise ValueError('spatial v5 requires exactly 192 packets and an outside-repo workspace')
+        spatial_binding = Path(spatial_binding).resolve()
+        spatial_policy_report = (Path(spatial_policy_report).resolve() if spatial_policy_report is not None
+                                 else witness.with_name('report.json'))
+    elif any(x is not None for x in (spatial_read_receipt, spatial_preflight, spatial_binding,
+                                     spatial_binding_sha256, spatial_policy_report)):
+        raise ValueError('spatial options require explicit spatial search opt-in')
     metadata = map_path.with_suffix('.yaml')
-    if digest is None:
+    if spatial_enabled:
+        # The explicit pin must match the selected source/cache BEFORE any
+        # native factory or baseline recheck can load a library.
+        pinned_digest = spatial_preflight(repo=repo, witness=witness, map_path=map_path,
+            margin=margin, rear_slip_limit=rear_slip_limit,
+            expected_contract=dict(binding=spatial_binding, binding_sha256=spatial_binding_sha256,
+                                   policy_report=spatial_policy_report))
+        if digest is not None and digest != pinned_digest:
+            raise ValueError('requested source build differs from the pinned spatial gate')
+        digest = pinned_digest
+    elif digest is None:
         _, digest = production_command_map(repo, repo/'build_task/command_ocp')
     contract = dict(seed_sha256=file_hash(witness), map_sha256=file_hash(map_path),
                     map_metadata_sha256=file_hash(metadata), source_plant_sha256=digest,
@@ -148,6 +203,9 @@ def run_search(*, repo, witness, map_path, output, margin=.05, rear_slip_limit=N
                     extended_iterations=extended_iterations, extended_cpu_s=extended_cpu_s,
                     max_rounds=max_rounds, max_extensions=max_extensions,
                     placement_enabled=placement is not None)
+    if spatial_enabled:
+        contract['spatial'] = pinned_spatial_parent(spatial_binding, spatial_binding_sha256,
+                                                    spatial_policy_report, contract)
     if output.exists() and not resume:
         raise FileExistsError('output exists; use --resume with the same contract')
     output.mkdir(parents=True, exist_ok=True)
@@ -243,6 +301,95 @@ def run_search(*, repo, witness, map_path, output, margin=.05, rear_slip_limit=N
             if better(record, state['best']):
                 state['best'] = record
 
+    def spatial_inputs(directory):
+        return dict(repo=repo, witness=frozen_witness, map_path=frozen_map,
+                    output=directory, expected_contract=frozen_spatial, **caps)
+
+    def verify_spatial_receipt(directory, expected_sha=None):
+        directory = Path(directory).resolve()
+        if not directory.is_relative_to(output/'spatial'):
+            raise ValueError('spatial receipt is outside its offline stage')
+        marker = directory/'proposal.json'
+        sha = file_hash(marker)
+        if expected_sha is not None and sha != expected_sha:
+            raise ValueError('spatial receipt changed after checkpoint')
+        receipt = spatial_read_receipt(**spatial_inputs(directory))
+        if (receipt.get('schema') != SPATIAL_PROPOSAL_SCHEMA or receipt.get('stage') != 'done'
+                or receipt.get('result') not in ('candidate', 'no_improvement')
+                or file_hash(marker) != sha):
+            raise ValueError('spatial producer did not emit a stable completed receipt')
+        if receipt['result'] == 'candidate':
+            raw = receipt.get('candidate')
+            if not isinstance(raw, dict):
+                raise ValueError('spatial candidate missing in completed receipt')
+            candidate = Path(raw['witness']).resolve()
+            if (not candidate.is_relative_to(directory) or
+                    file_hash(candidate) != raw.get('artifact_sha256')):
+                raise ValueError('spatial candidate path/hash mismatch')
+        else:
+            if receipt.get('candidate') is not None:
+                raise ValueError('unexpected candidate in a no-improvement receipt')
+            candidate = None
+        return receipt, sha, candidate
+
+    def spatial_stage():
+        parent = state['best']
+        # The baseline was freshly checked on the same frozen bytes. Its new
+        # certificate can differ in audit paths; do not silently substitute it
+        # for the explicitly bound, external policy report.
+        exact_output(Path(parent['witness']), frozen_witness, SPATIAL_PACKETS, winding)
+        active = state['active']
+        if active and active.get('key') != 'spatial':
+            raise ValueError('unexpected active job before the pinned spatial stage')
+        if not active:
+            active = state['active'] = dict(key='spatial', kind='spatial', parent_sha256=file_hash(frozen_witness))
+            save()
+        if active.get('parent_sha256') != contract['spatial']['pinned_parent_sha256']:
+            raise ValueError('spatial checkpoint is anchored to a different parent')
+        previous = active.get('producer_dir')
+        directory = None
+        if previous is not None:
+            folder = Path(previous).resolve()
+            if not folder.is_relative_to(output/'spatial'):
+                raise ValueError('spatial checkpoint is outside its offline stage')
+            marker = folder/'proposal.json'
+            if marker.exists():
+                raw = json.loads(marker.read_text())
+                # A known interrupted attempt cannot be promoted. Its partial
+                # files are kept, and a fresh bounded attempt may resume it.
+                if (active.get('receipt_sha256') is not None
+                        or raw.get('result') not in ('running', 'cancelled')):
+                    directory = folder
+            elif active.get('receipt_sha256') is not None:
+                raise ValueError('completed spatial receipt went missing')
+        returned = None
+        produced_now = directory is None
+        if produced_now:
+            stop()
+            directory = unused_directory(output/'spatial'/'producer')
+            active['producer_dir'] = str(directory)
+            save()
+            returned = spatial(cancel_requested=cancel_requested, **spatial_inputs(directory))
+        receipt, receipt_sha, proposed = verify_spatial_receipt(directory, active.get('receipt_sha256'))
+        if produced_now and (Path(returned).resolve() if returned is not None else None) != proposed:
+            raise ValueError('spatial producer return and receipt disagree')
+        active['receipt_sha256'] = receipt_sha
+        save()
+        result = dict(status=receipt['result'], directory=str(directory), receipt_sha256=receipt_sha,
+                      parent_sha256=active['parent_sha256'], certified=False, selected=False)
+        if proposed is not None:
+            replay, candidate = independently_check(proposed, SPATIAL_PACKETS, active,
+                                                     output/'spatial'/'outer-certificate')
+            verify_spatial_receipt(directory, receipt_sha)
+            result.update(replay=replay,
+                          replay_report=str(Path(active['certificate_dir'])/'report.json'),
+                          certified=candidate is not None,
+                          selected=candidate is not None and better(candidate, state['best']))
+            keep(candidate)
+        state['spatial'] = result
+        state['active'] = {}
+        save()
+
     def solve_one(job, incumbent, current, directory):
         extend = job['kind'] == 'continue'
         parent = job.get('from_scout')
@@ -334,6 +481,21 @@ def run_search(*, repo, witness, map_path, output, margin=.05, rear_slip_limit=N
             snapshot(map_path, frozen_map, contract['map_sha256'])
             snapshot(metadata, frozen_map.with_suffix('.yaml'), contract['map_metadata_sha256'])
             snapshot(witness, frozen_witness, contract['seed_sha256'])
+            if spatial_enabled:
+                frozen_binding = inputs/'spatial-binding.json'
+                frozen_policy = inputs/'spatial-policy-report.json'
+                snapshot(spatial_binding, frozen_binding, contract['spatial']['binding_sha256'])
+                snapshot(spatial_policy_report, frozen_policy, contract['spatial']['policy_report_sha256'])
+                frozen_spatial = dict(binding=frozen_binding, policy_report=frozen_policy,
+                                      binding_sha256=contract['spatial']['binding_sha256'])
+                if spatial_preflight(repo=repo, witness=frozen_witness, map_path=frozen_map,
+                                     expected_contract=frozen_spatial, **caps) != digest:
+                    raise ValueError('frozen spatial gate changed before independent replay')
+                if state.get('spatial_error'):
+                    raise ValueError('prior spatial stage failed; inspect its receipt and use a fresh workspace')
+                previous_spatial = state.get('spatial')
+                if previous_spatial is not None:
+                    verify_spatial_receipt(previous_spatial['directory'], previous_spatial['receipt_sha256'])
             if state['best'] is None:
                 _, baseline = independently_check(frozen_witness, count, state['baseline'],
                                                   output/'baseline')
@@ -347,11 +509,19 @@ def run_search(*, repo, witness, map_path, output, margin=.05, rear_slip_limit=N
             state['status'] = 'running'
             completed = 0
             save()
+            if spatial_enabled and state.get('spatial') is None:
+                try:
+                    spatial_stage()
+                except (KeyError, OSError, TypeError, ValueError, RuntimeError) as error:
+                    state.update(status='spatial_failed', spatial_error=str(error))
+                    save()
+                    raise
+                completed += 1
             while True:
                 stop()
                 rounds = state['rounds']
                 if not rounds or 'outcome' in rounds[-1]:
-                    if state['best']['count'] <= minimum and (placement is None or rounds):
+                    if state['best']['count'] <= minimum and (placement is None or rounds or spatial_enabled):
                         state['status'] = 'minimum_reached'
                         break
                     depth = (rounds[-1]['depth']+1 if rounds and
@@ -363,7 +533,8 @@ def run_search(*, repo, witness, map_path, output, margin=.05, rear_slip_limit=N
                         state['status'] = 'round_budget_reached'
                         break
                     rounds.append(dict(index=len(rounds), depth=depth, entry=state['best'],
-                                       incumbent=None, placement_done=placement is None or depth > 0,
+                                       incumbent=None, placement_done=(placement is None or depth > 0 or
+                                                                       (spatial_enabled and not rounds)),
                                        jobs=None, attempts=[]))
                     save()
                 current = rounds[-1]
@@ -476,9 +647,24 @@ def main():
     parser.add_argument('--max-extensions', type=int, default=1)
     parser.add_argument('--max-rounds', type=int, default=4)
     parser.add_argument('--jobs-per-run', type=int, help='yield and save after this many jobs')
-    parser.add_argument('--no-placement', action='store_true', help='disable same-time placement proposals')
+    parser.add_argument('--no-placement', action='store_true', help='disable ordinary same-time placement proposals')
+    parser.add_argument('--spatial', action='store_true', help='opt in to one fixed-time v5 spatial stage')
+    parser.add_argument('--spatial-binding', type=Path, help='external v2 parent policy binding')
+    parser.add_argument('--spatial-binding-sha256', help='independently retained expected binding SHA-256')
+    parser.add_argument('--spatial-policy-report', type=Path, help='pinned report (default: report.json beside input)')
     parser.add_argument('--resume', action='store_true')
     options = vars(parser.parse_args())
+    if options.pop('spatial'):
+        if options['spatial_binding'] is None or options['spatial_binding_sha256'] is None:
+            parser.error('--spatial requires --spatial-binding and --spatial-binding-sha256')
+        if options['repo'].resolve() != Path(__file__).resolve().parents[1]:
+            parser.error('--spatial must use the trusted checkout containing this entry point')
+        from spatial_producer import preflight_spatial_parent, read_proposal_receipt, run_spatial_proposer
+        options.update(spatial=run_spatial_proposer, spatial_read_receipt=read_proposal_receipt,
+                       spatial_preflight=preflight_spatial_parent)
+    elif any(options[key] is not None for key in ('spatial_binding', 'spatial_binding_sha256',
+                                                 'spatial_policy_report')):
+        parser.error('spatial bindings and policy report require --spatial')
     if not options.pop('no_placement'):
         from placement_search import search_certified_placement
         options['placement'] = search_certified_placement
