@@ -11,10 +11,10 @@ from command_campaign import file_hash
 from command_ocp import save_command_checkpoint, save_json_checkpoint
 
 
-def fixture_archive(path, count=192, *, command=.1):
+def fixture_archive(path, count=192, *, command=.1, winding=-1):
     path.parent.mkdir(parents=True, exist_ok=True)
     state = np.zeros((21, count+1))
-    state[2] = np.linspace(0., -2*np.pi, count+1)
+    state[2] = np.linspace(0., winding*2*np.pi, count+1)
     held = np.full((2, count), command)
     save_command_checkpoint(path, state, held, 'current-source', 0., 0)
     return path
@@ -46,18 +46,20 @@ def pinned(tmp_path):
 
 
 class FixtureProducer:
-    def __init__(self, *, count=192, offer=True):
+    def __init__(self, *, count=192, offer=True, receipt_count=None, winding=-1):
         self.count, self.offer, self.calls = count, offer, []
+        self.receipt_count, self.winding = receipt_count, winding
 
     def make(self, **kw):
         self.calls.append(kw)
         out = kw['output']
         assert not out.exists()
         out.mkdir(parents=True)
-        proposal = fixture_archive(out/'proposal.npz', self.count, command=.2) if self.offer else None
+        proposal = fixture_archive(out/'proposal.npz', self.count, command=.2, winding=self.winding) if self.offer else None
         row = dict(witness=str(proposal), artifact_sha256=file_hash(proposal)) if proposal else None
         save_json_checkpoint(out/'proposal.json', dict(schema='sdu-spatial-same-time-proposal/v1',
-             stage='done', result='candidate' if row else 'no_improvement', candidate=row))
+             stage='done', result='candidate' if row else 'no_improvement', candidate=row,
+             hold_count=witness_shape(kw['witness'])[0] if self.receipt_count is None else self.receipt_count))
         return proposal
 
     def read(self, **kw):
@@ -90,6 +92,7 @@ def test_spatial_runs_at_minimum_and_outer_certificate_alone_decides(pinned, mod
     assert state['status'] == 'minimum_reached'
     row = state['spatial']
     assert state['contract']['spatial']['binding_sha256'] == pinned['spatial_binding_sha256']
+    assert state['contract']['spatial']['start_count'] == 192
     assert row['status'] == 'candidate' and row['selected'] == (mode=='improves')
     assert row['certified'] == (mode!='rejected')
     assert state['best']['slack_m'] == (.007 if mode=='improves' else .004)
@@ -186,8 +189,62 @@ def test_bad_cache_preflight_fails_before_factory_or_independent_replay(pinned, 
     assert not p.calls and not pinned['output'].exists()
 
 
-def test_faster_certified_scout_displaces_spatial_clearance_incumbent(pinned):
-    p = FixtureProducer()
+def repin_count(pinned, count):
+    fixture_archive(pinned['witness'], count)
+    binding = pinned['spatial_binding']
+    data = json.loads(binding.read_text())
+    data['witness_sha256'] = file_hash(pinned['witness'])
+    save_json_checkpoint(binding, data)
+    return dict(pinned, spatial_binding_sha256=file_hash(binding), minimum=count)
+
+
+@pytest.mark.parametrize('bad_receipt', [192, 194., True])
+def test_dynamic_count_receipt_cannot_be_substituted(pinned, bad_receipt):
+    pinned = repin_count(pinned, 194)
+    p = FixtureProducer(count=194, receipt_count=bad_receipt)
+    settings = dict(pinned, spatial=p.make, spatial_read_receipt=p.read, certify=independent)
+    with pytest.raises(ValueError, match='receipt has the wrong packet count'):
+        run_search(**settings)
+    state = json.loads((pinned['output']/'search.json').read_text())
+    assert state['best']['count'] == 194 and state['status'] == 'spatial_failed'
+
+
+def test_dynamic_count_cannot_replace_the_externally_pinned_witness(pinned):
+    fixture_archive(pinned['witness'], 194)
+    p = FixtureProducer(count=194)
+    settings = dict(pinned, spatial=p.make, spatial_read_receipt=p.read, certify=independent)
+    with pytest.raises(ValueError, match='binding disagrees'):
+        run_search(**settings)
+    assert not p.calls and not pinned['output'].exists()
+
+
+def test_dynamic_count_does_not_allow_a_different_winding(pinned):
+    pinned = repin_count(pinned, 194)
+    p = FixtureProducer(count=194, winding=1)
+    settings = dict(pinned, spatial=p.make, spatial_read_receipt=p.read, certify=independent)
+    with pytest.raises(ValueError, match='wrong packet count or travel direction'):
+        run_search(**settings)
+    assert not (pinned['output']/'spatial'/'outer-certificate').exists()
+
+
+def test_previous_spatial_contract_is_not_migrated_in_place(pinned):
+    p = FixtureProducer(offer=False)
+    settings = dict(pinned, spatial=p.make, spatial_read_receipt=p.read, certify=independent)
+    state = run_search(**settings)
+    state['contract']['spatial'].pop('start_count')
+    state['contract']['spatial']['policy'] = 'once-before-shortening/v1'
+    checkpoint = pinned['output']/'search.json'
+    save_json_checkpoint(checkpoint, state)
+    original = checkpoint.read_bytes()
+    with pytest.raises(ValueError, match='contract changed; choose a fresh output'):
+        run_search(**settings, resume=True)
+    assert checkpoint.read_bytes() == original and len(p.calls) == 1
+
+
+@pytest.mark.parametrize('count', [192, 194])
+def test_faster_certified_scout_displaces_spatial_clearance_incumbent(pinned, count):
+    pinned = repin_count(pinned, count)
+    p = FixtureProducer(count=count)
     solves = []
 
     def solve(**kw):
@@ -199,11 +256,12 @@ def test_faster_certified_scout_displaces_spatial_clearance_incumbent(pinned):
                                                     max_constraint_violation=0.))
 
     settings = dict(pinned, spatial=p.make, spatial_read_receipt=p.read, certify=independent,
-                    solve=solve, minimum=191)
+                    solve=solve, minimum=count-1)
     state = run_search(**settings)
     assert state['status'] == 'minimum_reached'
     assert state['spatial']['selected']
-    assert state['best']['count'] == 191 and state['best']['slack_m'] == .004
+    assert state['best']['count'] == count-1 and state['best']['slack_m'] == .004
+    assert run_search(**settings, resume=True)['best'] == state['best']
     assert state['rounds'][0]['incumbent']['slack_m'] == .007
     assert len(p.calls) == 1 and len(solves) == 2
     assert all(kw['command_seed'].parent.name == 'outer-certificate' for kw in solves)

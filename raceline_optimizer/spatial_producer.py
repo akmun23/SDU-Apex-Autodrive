@@ -1,4 +1,4 @@
-"""Opt-in, fixed-192-hold spatial candidate generation. No publication or promotion.
+"""Opt-in, same-duration spatial candidate generation. No publication or promotion.
 
 A caller must supply a trusted parent policy binding and its out-of-band digest.
 The producer replays the parent and every candidate on frozen map bytes. Its
@@ -8,6 +8,7 @@ Use a trusted, immutable checkout, native build cache, and dependency environmen
 from __future__ import annotations
 
 import hashlib
+from io import BytesIO
 import json
 import math
 from pathlib import Path
@@ -21,8 +22,14 @@ import numpy as np
 
 SCHEMA = 'sdu-spatial-same-time-proposal/v1'
 BINDING_SCHEMA = 'sdu-certified-parent-policy/v2'
-HOLD_COUNT = 192
+# Keep the existing source-solver floor, with a producer-specific upper bound
+# on full-state projection, recursive replay and the number of dense samples.
+# Neither end changes source certification or claims a feasible time floor.
+MIN_HOLDS = 30
+MAX_HOLDS = 512
 HOLD_DT = .025
+SOURCE_DT = .001
+TICKS_PER_HOLD = 25
 HEXDIGEST = re.compile(r'[a-f0-9]{64}')
 PLANT_SOURCE_PATHS = ('f1tenth_mpc/src/unity_source_plant.cpp',
                       'f1tenth_mpc/src/unity_source_plant_c.cpp',
@@ -136,7 +143,12 @@ def _inputs(witness, map_path, expected_contract):
     }
 
 
-def _policy(table, binding, report, expected_contract, margin, rear_slip_limit):
+def _require_report_duration(report, count):
+    if report.get('trial_lap_s') != count * HOLD_DT:
+        raise ValueError(f'wrong source report duration for the exact {count}-hold archive')
+
+
+def _policy(table, binding, report, expected_contract, margin, rear_slip_limit, *, count):
     _path_sha(table, 'policy-binding.json', expected_contract['binding_sha256'])
     if binding.get('schema') != BINDING_SCHEMA or report.get('status') != 'source_witness_passed':
         raise ValueError('spatial input needs v2 binding to a passing parent report')
@@ -147,9 +159,9 @@ def _policy(table, binding, report, expected_contract, margin, rear_slip_limit):
             or report.get('map_sha256') != binding['map_sha256']
             or report.get('required_margin_m') != binding.get('required_margin_m')
             or 'rear_slip_limit' not in report or 'rear_slip_limit' not in binding
-            or report['rear_slip_limit'] != binding['rear_slip_limit']
-            or report.get('trial_lap_s') != HOLD_COUNT * HOLD_DT):
-        raise ValueError('bound report disagrees with spatial input policy or duration')
+            or report['rear_slip_limit'] != binding['rear_slip_limit']):
+        raise ValueError('bound report disagrees with spatial input policy')
+    _require_report_duration(report, count)
     floor = float(binding['required_margin_m'])
     cap = binding['rear_slip_limit']
     if (not math.isfinite(floor) or not math.isfinite(margin) or margin < max(.05, floor)
@@ -159,16 +171,23 @@ def _policy(table, binding, report, expected_contract, margin, rear_slip_limit):
         raise ValueError('spatial request would weaken or invalidate the bound parent policy')
 
 
-def _witness_arrays(path, expected_digest):
-    with np.load(path, allow_pickle=False) as data:
+def _witness_arrays(archive, expected_digest, *, expected_count=None):
+    """Derive count from exact archive commands, never from duration metadata."""
+    with np.load(archive, allow_pickle=False) as data:
         if (str(data['schema'].item()) != 'production-command-ocp/v1'
                 or float(data['dt_s']) != HOLD_DT
                 or str(data['source_sha256'].item()) != expected_digest):
             raise ValueError('spatial parent has incompatible schema, hold period, or plant')
         x, u = np.asarray(data['state']), np.asarray(data['controls'])
-    if (x.shape != (21, HOLD_COUNT + 1) or u.shape != (2, HOLD_COUNT)
-            or not np.isfinite(x).all() or not np.isfinite(u).all()):
-        raise ValueError('spatial producer needs exactly 192 finite full held commands')
+    if u.ndim != 2 or u.shape[0] != 2:
+        raise ValueError('spatial witness must contain two full held commands per interval')
+    count = u.shape[1]
+    if not MIN_HOLDS <= count <= MAX_HOLDS:
+        raise ValueError(f'spatial hold count must be between {MIN_HOLDS} and {MAX_HOLDS} inclusive')
+    if expected_count is not None and count != expected_count:
+        raise ValueError(f'spatial candidate changes duration: {count} holds instead of {expected_count}')
+    if x.shape != (21, count + 1) or not np.isfinite(x).all() or not np.isfinite(u).all():
+        raise ValueError('spatial witness has bad state or command dimensions or non-finite values')
     guard = [(u[0], -np.pi/6, np.pi/6), (u[1], .001, 1), (x[3], .35, 16),
              (x[12], -np.pi/3, np.pi/3), (x[14], -np.pi/3, np.pi/3),
              (x[10], -.1, .1), (x[16], -np.pi/6, np.pi/6)]
@@ -177,7 +196,17 @@ def _witness_arrays(path, expected_digest):
     winding = round((x[2,-1] - x[2,0]) / (2*np.pi))
     if abs(winding) != 1:
         raise ValueError('spatial parent is not exactly one winding')
-    return x, winding
+    return x, winding, count
+
+
+def _require_exact_baseline_arrays(parent_archive, baseline_archive):
+    """Match the pinned source primal, ignoring archive metadata and compression."""
+    with np.load(parent_archive, allow_pickle=False) as parent, np.load(baseline_archive, allow_pickle=False) as baseline:
+        for name in ('state','controls'):
+            expected, actual = parent[name], baseline[name]
+            if (actual.shape != expected.shape or actual.dtype != expected.dtype
+                    or actual.tobytes(order='C') != expected.tobytes(order='C')):
+                raise ValueError(f'spatial receipt baseline {name} differs from the exact pinned parent')
 
 
 def _initialize_paths(repo, output):
@@ -218,7 +247,7 @@ def run_spatial_proposer(*, repo, witness, map_path, output, margin, rear_slip_l
     """Return a strictly better same-time source proposal, or None after a completed search.
 
     Rejected attempts, errors, and cancellations never return an artifact.
-    The fixed-size attempt is manual opt-in through the campaign. It uses no
+    The same-duration attempt is manual opt-in through the campaign. It uses no
     IPOPT budget or deployment knobs. Preserve output to examine the receipt.
     """
     repo, output = _initialize_paths(repo, output)
@@ -255,8 +284,11 @@ def run_spatial_proposer(*, repo, witness, map_path, output, margin, rear_slip_l
         for name, original in inputs.items():
             (frozen/name).write_bytes(original.read_bytes())
         hashes = {name: _sha(frozen/name) for name in inputs}
+        _path_sha(hashes, 'policy-binding.json', expected_contract['binding_sha256'])
         binding, parent_report = (_json(frozen/name) for name in ('policy-binding.json','report.json'))
-        _policy(hashes, binding, parent_report, expected_contract, margin, rear_slip_limit)
+        _path_sha(hashes, 'witness.npz', binding.get('witness_sha256'))
+        xs, turn, count = _witness_arrays(frozen/'witness.npz', binding.get('source_plant_sha256'))
+        _policy(hashes, binding, parent_report, expected_contract, margin, rear_slip_limit, count=count)
         gates = _pin_gate(repo, binding)
         _module_origins(repo)
         # Native/cache allowlist and policy were checked before calling or loading repo code.
@@ -270,24 +302,23 @@ def run_spatial_proposer(*, repo, witness, map_path, output, margin, rear_slip_l
         if binding['source_plant_sha256'] != digest or _pin_gate(repo, binding) != gates:
             raise ValueError('bound source gate changed during model load')
         producers = _producer_files()
-        xs, turn = _witness_arrays(frozen/'witness.npz', digest)
         journal('recertifying-input', inputs=hashes, gate_files=gates, source_sha256=digest,
-                configuration=dict(seed=seed, basin=basin, scale=scale, wall_seconds=wall_seconds), producer_files=producers)
+                hold_count=count, configuration=dict(seed=seed, basin=basin, scale=scale, wall_seconds=wall_seconds), producer_files=producers)
 
         def evaluate(candidate, folder):
             poll()
-            x, winding = _witness_arrays(candidate, digest)
+            x, winding, _ = _witness_arrays(candidate, digest, expected_count=count)
             if winding != turn or np.max(np.linalg.norm(x[:2] - xs[:2], axis=0)) > .50:
                 raise ValueError('candidate departed the ordered parent geometry basin')
             data = certify_witness(repo, candidate, frozen/'track.pgm', folder,
                                    margin=margin, rear_slip_limit=rear_slip_limit)
             poll()
+            _require_report_duration(data, count)
             raw = float(data['rollout']['minimum_1ms_footprint_slack_m'])
             accepted = (
                 data['status'] == 'source_witness_passed' and raw >= 0 and math.isfinite(raw)
                 and data['source_plant_sha256'] == digest and data['map_sha256'] == hashes['track.pgm']
                 and data['required_margin_m'] == margin and data['rear_slip_limit'] == rear_slip_limit
-                and data['trial_lap_s'] == HOLD_COUNT * HOLD_DT
             )
             entry = dict(
                 passed=accepted, raw_status=data['status'], lap_s=data['trial_lap_s'],
@@ -310,8 +341,8 @@ def run_spatial_proposer(*, repo, witness, map_path, output, margin, rear_slip_l
         if not baseline['passed']:
             raise ValueError('pinned spatial parent failed fresh source replay')
         with np.load(baseline_path/'source_trace.npz',allow_pickle=False) as trace, np.load(frozen/'witness.npz',allow_pickle=False) as parent:
-            if (float(trace['dt_s']) != .001 or float(trace['command_dt_s']) != HOLD_DT
-                    or trace['state'].shape != (21,HOLD_COUNT*25+1)
+            if (float(trace['dt_s']) != SOURCE_DT or float(trace['command_dt_s']) != HOLD_DT
+                    or trace['state'].shape != (21, count*TICKS_PER_HOLD+1)
                     or not np.isfinite(trace['state']).all()
                     or not np.array_equal(trace['commands'],parent['controls'])
                     or not np.allclose(trace['state'][:,0],xs[:,0],atol=1e-12,rtol=0.)):
@@ -396,21 +427,32 @@ def read_proposal_receipt(*, output, repo, witness, map_path, margin,
     hashes = {name: _sha(path) for name, path in inputs.items()}
     if data['inputs'] != hashes or hashes != {name:_sha(_inside(frozen/name,output)) for name in inputs}:
         raise ValueError('spatial receipt input mismatch')
+    _path_sha(hashes, 'policy-binding.json', expected_contract['binding_sha256'])
     binding, report = (_json(frozen/name) for name in ('policy-binding.json','report.json'))
-    _policy(hashes,binding,report,expected_contract,margin,rear_slip_limit)
+    _path_sha(hashes, 'witness.npz', binding.get('witness_sha256'))
+    _, turn, count = _witness_arrays(frozen/'witness.npz', binding.get('source_plant_sha256'))
+    _policy(hashes,binding,report,expected_contract,margin,rear_slip_limit,count=count)
+    if type(data.get('hold_count')) is not int or data['hold_count'] != count:
+        raise ValueError('spatial receipt hold count disagrees with the exact bound witness')
     gates = _pin_gate(repo,binding)
     if data['gate_files'] != gates or data['source_sha256'] != binding['source_plant_sha256']:
         raise ValueError('spatial receipt gate mismatch')
     if data['producer_files'] != _producer_files():
         raise ValueError('spatial producer implementation changed since receipt creation')
 
-    def check(entry):
+    def check(entry, *, baseline=False):
         if not isinstance(entry,dict) or not entry.get('passed'):
             raise ValueError('spatial receipt lost a passing source record')
         ww,rr,bb = [_inside(entry[k],output) for k in ('witness','report','binding')]
         if [_sha(p) for p in (ww,rr,bb)] != [entry[k] for k in ('artifact_sha256','report_sha256','binding_sha256')]:
             raise ValueError('spatial receipt artifact hash mismatch')
+        _, proposed_turn, _ = _witness_arrays(ww, data['source_sha256'], expected_count=count)
+        if baseline:
+            _require_exact_baseline_arrays(frozen/'witness.npz', ww)
+        if proposed_turn != turn:
+            raise ValueError('spatial receipt artifact reversed parent winding')
         r,b = _json(rr),_json(bb)
+        _require_report_duration(r, count)
         if b != dict(schema=BINDING_SCHEMA,witness_sha256=entry['artifact_sha256'],
                      report_sha256=entry['report_sha256'],map_sha256=hashes['track.pgm'],
                      yaml_sha256=hashes['track.yaml'],source_plant_sha256=data['source_sha256'],
@@ -418,13 +460,13 @@ def read_proposal_receipt(*, output, repo, witness, map_path, margin,
             raise ValueError('spatial receipt output binding mismatch')
         measured = r['rollout']['minimum_1ms_footprint_slack_m']
         if (r['status'] != 'source_witness_passed' or not math.isfinite(measured) or measured < 0
-                or measured != entry['minimum_extra_margin_m'] or r['trial_lap_s'] != HOLD_COUNT * HOLD_DT
+                or measured != entry['minimum_extra_margin_m'] or entry.get('lap_s') != count * HOLD_DT
                 or r['source_plant_sha256'] != data['source_sha256'] or r['map_sha256'] != hashes['track.pgm']
                 or r['required_margin_m'] != margin or r['rear_slip_limit'] != rear_slip_limit):
             raise ValueError('spatial receipt failed stored source certificate integrity')
         return measured
 
-    floor = check(data['baseline'])
+    floor = check(data['baseline'], baseline=True)
     selected = data['candidate']
     if data['result'] == 'candidate':
         if selected not in data['trials'] or check(selected) <= floor:
@@ -452,7 +494,9 @@ def preflight_spatial_parent(*,repo,witness,map_path,margin,rear_slip_limit=None
     _path_sha(hashes,'policy-binding.json',expected_contract['binding_sha256'])
     binding = json.loads(raw['policy-binding.json'])
     report = json.loads(raw['report.json'])
-    _policy(hashes,binding,report,expected_contract,margin,rear_slip_limit)
+    _path_sha(hashes, 'witness.npz', binding.get('witness_sha256'))
+    _, _, count = _witness_arrays(BytesIO(raw['witness.npz']), binding.get('source_plant_sha256'))
+    _policy(hashes,binding,report,expected_contract,margin,rear_slip_limit,count=count)
     _pin_gate(repo,binding)
     return binding['source_plant_sha256']
 
@@ -481,6 +525,8 @@ def seal_spatial_parent(*,repo,witness,map_path,report,output,margin,rear_slip_l
             (temp/name).write_bytes(path.read_bytes())
         hashes = {name:_sha(temp/name) for name in origin}
         previous = _json(temp/'report.json')
+        _, _, count = _witness_arrays(temp/'witness.npz',digest)
+        _require_report_duration(previous, count)
         binding = dict(
             schema=BINDING_SCHEMA,witness_sha256=hashes['witness.npz'],
             report_sha256=hashes['report.json'],map_sha256=hashes['track.pgm'],
@@ -492,17 +538,16 @@ def seal_spatial_parent(*,repo,witness,map_path,report,output,margin,rear_slip_l
                 or previous.get('map_sha256') != hashes['track.pgm']
                 or previous.get('required_margin_m') != margin
                 or 'rear_slip_limit' not in previous or previous['rear_slip_limit'] != rear_slip_limit
-                or previous.get('trial_lap_s') != HOLD_COUNT * HOLD_DT
                 or not math.isfinite(margin) or margin < .05
                 or (rear_slip_limit is not None and (not math.isfinite(rear_slip_limit) or rear_slip_limit <= 0))):
-            raise ValueError('report and gate must describe the same passing 192-command parent and policy')
+            raise ValueError('report and gate must describe the same passing command parent and policy')
         _pin_gate(repo,binding)
-        _witness_arrays(temp/'witness.npz',digest)
         _module_origins(repo)
         from command_ocp import certify_witness
         _module_origins(repo)
         fresh = certify_witness(repo,temp/'witness.npz',temp/'track.pgm',temp/'recertification',
                                 margin=margin,rear_slip_limit=rear_slip_limit)
+        _require_report_duration(fresh, count)
         if (fresh.get('status') != 'source_witness_passed'
                 or not math.isfinite(float(fresh['rollout']['minimum_1ms_footprint_slack_m']))
                 or fresh['rollout']['minimum_1ms_footprint_slack_m'] < 0):
