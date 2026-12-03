@@ -112,11 +112,16 @@ main.autonomous .layout{display:block}
   <div class="mpc-fact"><div class="mpc-fact-label">Best source-certified lap</div><div class="mpc-fact-value" id="autonomousLap">—</div><div class="mpc-fact-foot" id="autonomousPackets">No certificate yet</div></div>
   <div class="mpc-fact"><div class="mpc-fact-label">Minimum planned body-to-wall clearance</div><div class="mpc-fact-value" id="autonomousClearance">—</div><div class="mpc-fact-foot" id="autonomousReserve">1 ms source samples, not measured Unity tracking</div></div>
   <div class="mpc-fact"><div class="mpc-fact-label">Search round</div><div class="mpc-fact-value" id="autonomousRound">—</div><div class="mpc-fact-foot" id="autonomousQueue">Waiting for the first round</div></div>
-  <div class="mpc-fact"><div class="mpc-fact-label">Attempts not certified</div><div class="mpc-fact-value" id="autonomousFailed">—</div><div class="mpc-fact-foot">These attempts do not change the qualified best</div></div>
+  <div class="mpc-fact"><div class="mpc-fact-label">Round attempts not certified</div><div class="mpc-fact-value" id="autonomousFailed">—</div><div class="mpc-fact-foot">These attempts do not change the qualified best</div></div>
  </div>
  <p id="autonomousAttempt" role="status"></p>
  <p class="description" id="autonomousOutcome" style="margin-top:8px"></p>
- <h2 style="margin:18px 0 7px">Recent attempts</h2>
+ <div id="autonomousSpatial" style="margin:12px 0 16px">
+  <h3 style="margin:0 0 4px;font-size:14px">Fixed-time spatial search (V5)</h3>
+  <p id="autonomousSpatialOutcome" role="status"></p>
+  <p class="description" id="autonomousSpatialEvidence"></p>
+ </div>
+ <h2 style="margin:18px 0 7px">Recent round attempts</h2>
  <div id="autonomousAttempts" style="overflow-x:auto"></div>
 </section>
 <section class="panel legacy-only" style="margin-bottom:18px" aria-label="Search explained">
@@ -646,17 +651,55 @@ function renderAcceptance(acceptance){
   `Configured numerical clearance tolerance: ${num((acceptance?.clearance_numerical_tolerance_m||0)*1000,3)} mm. Clearance is a conservative occupancy-map/source-model check, not a direct Unity wall-distance measurement.`);
 }
 
+const elapsed=(value)=>value==null?'n/a':num(value,1)+' s';
+const slackMM=(value)=>value==null?'n/a':num(value*1000,2)+' mm';
+function renderAutonomousSpatial(stage){
+ if(!stage){
+  set('autonomousSpatialOutcome','Off for this run');
+  set('autonomousSpatialEvidence','');
+  return;
+ }
+ const outcomes={
+  pending:'Waiting for the baseline replay',running:'Producer running (last saved state)',
+  outer_replay:'Proposal recorded · awaiting independent replay',
+  finalizing:'No proposal · awaiting the saved search result',
+  interrupted:'Stopped · can resume',error:'Stage failed',
+  no_improvement:'Finished · no higher-clearance candidate',
+  replay_rejected:'Proposal rejected by the independent replay',
+  not_selected:'Source-certified · did not outrank incumbent',
+  selected:stage.current_best===true?'Selected · still current best':
+    stage.current_best===false?'Selected then · later superseded':'Selected at this stage'
+ };
+ const evidence=[];
+ if(stage.parent_slack_m!=null||stage.outer_slack_m!=null)
+  evidence.push(`Margin reserve: parent ${slackMM(stage.parent_slack_m)} · outer replay ${slackMM(stage.outer_slack_m)}`);
+ if(stage.replay_status)
+  evidence.push(`Outer replay: ${human(stage.replay_status)} · XY drift ${slackMM(stage.outer_xy_m)}`);
+ if(stage.outcome==='replay_rejected'&&(stage.outer_defect!=null||stage.outer_periodicity!=null))
+  evidence.push(`Replay defects: local ${stage.outer_defect==null?'n/a':sci(stage.outer_defect)} · periodic ${stage.outer_periodicity==null?'n/a':sci(stage.outer_periodicity)}`);
+ if(stage.producer_trial_count!=null){
+  const best=stage.best_passing_producer_slack_m;
+  evidence.push(`Producer replay: ${stage.producer_passing_count}/${stage.producer_trial_count} passed${best==null?'':', best reserve '+slackMM(best)}`);
+ }
+ evidence.push(`Geometry sweep wall ${elapsed(stage.geometry_wall_s)} · whole-stage elapsed n/a · cooperative wall cap ${elapsed(stage.wall_cap_s)}`);
+ if(stage.reason)evidence.push(human(stage.reason));
+ set('autonomousSpatialOutcome',outcomes[stage.outcome]||human(stage.outcome));
+ if(stage.producer_stage&&stage.producer_stage!=='done')
+  evidence.unshift(`Producer checkpoint: ${human(stage.producer_stage)}`);
+ set('autonomousSpatialEvidence',evidence.join(' · '));
+}
+
 function renderAutonomous(data){
  snapshot=data;
  const best=data.best,job=data.attempt,labels={
   initializing:'Checking starting witness',running:'Search recorded as running',yielded:'Paused at job limit · can resume',
   interrupted:'Interrupted · can resume',minimum_reached:'Configured packet floor reached',
   search_exhausted:'No shorter line in queued search',round_budget_reached:'Round budget reached',
-  failed:'Search failed',waiting:'Waiting for search'
+  failed:'Search failed',spatial_failed:'Spatial stage failed',waiting:'Waiting for search'
  };
  set('trackName',data.name);
  set('statusText',labels[data.status]||human(data.status));
- $('status').dataset.kind=data.status==='failed'?'error':data.status==='running'?'active':'quiet';
+ $('status').dataset.kind=['failed','spatial_failed'].includes(data.status)?'error':data.status==='running'?'active':'quiet';
  set('connection',`Connected · ${new Date().toLocaleTimeString()} · 2 s polling`);
  set('autonomousSummary',`${data.certified_count} source-certified`);
  set('autonomousLap',best.lap_s==null?'—':`${num(best.lap_s)} s`);
@@ -667,31 +710,35 @@ function renderAutonomous(data){
  set('autonomousRound',data.round==null?'—':`${data.round}${data.max_rounds!=null?' / '+data.max_rounds:''}`);
  set('autonomousQueue',data.round==null?'Waiting for the first round':`${data.completed_in_round} of ${data.queued_in_round} duration attempts recorded`);
  set('autonomousFailed',data.failed_attempts);
- set('autonomousAttempt',job?(job.kind==='placement'?
+ set('autonomousAttempt',job?(job.kind==='spatial'?'Fixed-time spatial stage (see below)':job.kind==='placement'?
   `Equal-time placement stage${job.count!=null?' · '+num(job.count*.025)+' s target':''}`:
   `${job.phase==='current'?'Active record':'Next'} · attempt ${job.number} · ${human(job.kind)} / ${human(job.method)} · ${num(job.count*.025)} s target`):
   'No attempt currently recorded.');
  set('autonomousOutcome',data.round_outcome?`Recorded round outcome: ${human(data.round_outcome)}.`:'A running status is the latest saved state, not a process-liveness check.');
  set('trackTitle','Track · best source-certified line');
  set('trackDescription','Map coordinates · source-checked travel direction, not a Unity run');
+ renderAutonomousSpatial(data.spatial);
  reconcileCollection('autonomousAttempts',JSON.stringify(data.attempts),target=>{
   target.replaceChildren();
-  if(!data.attempts.length){target.append(mpcEl('p','empty','No completed attempts yet.'));return;}
+  if(!data.attempts.length){target.append(mpcEl('p','empty','No completed round attempts yet.'));return;}
   const table=mpcEl('table','attempts'),header=table.createTHead().insertRow();
-  for(const label of ['Round','Attempt','Target','Replay','Minimum slack','Reason']){
+  for(const label of ['Round','Attempt','Target','Replay','Minimum slack','Termination','Solve wall','IPOPT CPU cap','Iterations']){
    const cell=mpcEl('th','',label);cell.scope='col';header.append(cell);
   }
   const body=table.createTBody();
   for(const item of data.attempts){
    const row=body.insertRow(),description=[item.key,item.kind,item.method].filter(Boolean).join(' · ');
    const status=item.certified?'Source-certified':item.replay_status?human(item.replay_status):'Not certified';
+   const solve=item.solve||{};
+   const reason=[solve.termination||item.reason,solve.ipopt_status]
+    .filter((value,i,values)=>value&&value!==item.replay_status&&values.indexOf(value)===i).map(human).join(' · ');
    for(const value of [item.round,description,item.count==null?'—':`${num(item.count*.025)} s`,status,
-    item.slack_m==null?'—':`${num(item.slack_m*1000,2)} mm`,
-    item.reason&&item.reason!==item.replay_status?human(item.reason):'—']){
+    slackMM(item.slack_m),reason||'n/a',elapsed(solve.wall_s),elapsed(solve.cpu_cap_s),solve.iterations??'n/a']){
     row.insertCell().textContent=value;
    }
   }
-  target.append(table);
+  target.append(table,mpcEl('p','description',
+   'Solve wall is recorded time for the solve and its internal replay; the independent replay is separate. IPOPT CPU cap is a setting, not CPU time used.'));
  });
  set('workspace',`Workspace: ${data.workspace}`);
  renderDownloads(best.available_downloads);
