@@ -142,6 +142,9 @@ main.inputs #pauseDisplay,main.inputs .legacy-track-only{display:none}
 #inputPanel fieldset{margin:12px 0;padding:14px;border:1px solid var(--stroke);border-radius:8px}
 #inputPanel legend{font-weight:650;padding:0 6px}
 #inputPanel .input-note{margin-top:8px}
+#inputRoutePreview{display:block;width:100%;height:220px;border-radius:8px;background:#141b26;margin:10px 0}
+#inputRoutePreview polyline{fill:none;stroke:#8ba3c1;stroke-width:2;vector-effect:non-scaling-stroke;opacity:.5}
+#inputRoutePreview polyline.chosen{stroke:#54e3b5;stroke-width:3;opacity:1}
 #inputPanel .input-milestones{display:grid;grid-template-columns:1fr auto;gap:4px 12px;max-width:28em;margin:8px 0}
 #inputPanel .input-milestones dd{margin:0;font-variant-numeric:tabular-nums}
 </style>
@@ -153,13 +156,13 @@ main.inputs #pauseDisplay,main.inputs .legacy-track-only{display:none}
 </div></header>
 <div id="errorBanner" class="notice error hidden" role="alert"></div>
 <section class="panel session-panel input-only" id="inputPanel" aria-labelledby="inputTitle">
- <div class="session-top"><div><div class="eyebrow">Offline optimizer · Practice</div>
+ <div class="session-top"><div><div class="eyebrow">Offline optimizer</div>
   <h2 id="inputTitle">Start from a map</h2>
-  <p class="session-copy">Choose your map and, optionally, a command seed. After you start, the local optimizer chooses its own steps. You can close this tab; keep the optimizer computer powered on.</p>
+  <p class="session-copy">Choose a map, check its closed route and choose the racing direction. After you start, the local optimizer chooses its own steps. You can close this tab; keep the optimizer computer powered on.</p>
  </div><span class="session-status" id="inputBadge" data-kind="quiet" role="status">Connecting</span></div>
  <fieldset id="inputForm" disabled class="hidden"><legend>Inputs for a new run</legend>
   <div class="input-grid">
-   <label>Map <select class="input-control" id="inputMapChoice"><option value="">Choose a map…</option><option value="bundled">Use the included Practice map</option><option value="files">Choose a Practice PGM and YAML</option></select></label>
+   <label>Map <select class="input-control" id="inputMapChoice"><option value="">Choose a map…</option><option value="bundled">Use the included Practice map</option><option value="files">Upload a PGM and YAML map</option></select></label>
    <label>Starting line <select class="input-control" id="inputSeedChoice"><option value="cold">No seed · start from the map alone</option><option value="seeded">Use a command-witness NPZ</option></select></label>
   </div>
   <div class="input-grid input-note hidden" id="inputMapFiles">
@@ -169,7 +172,17 @@ main.inputs #pauseDisplay,main.inputs .legacy-track-only{display:none}
   <div class="input-grid input-note hidden" id="inputSeedFile">
    <label>Current line (production command-witness NPZ)<input id="inputSeed" class="input-control" type="file" accept=".npz"></label>
   </div>
-  <p class="description input-note">Only the approved Practice map is supported in this version. CSV trajectories are not executable seeds. An uploaded seed is checked before it can count as a result.</p>
+  <p class="description input-note">Use a binary 8-bit P5 image and matching metric ROS YAML. CSV trajectories are not executable seeds. An uploaded seed is checked before it can count as a result.</p>
+  <div class="session-actions"><button type="button" class="button" id="inputPreview" disabled>Preview routes</button></div>
+  <p class="input-note description" role="status" id="inputRouteMessage"></p>
+  <div id="inputRoutes" class="hidden">
+   <svg id="inputRoutePreview" viewBox="0 0 640 220" role="img" aria-label="Closed route preview in the map plane"></svg>
+   <div class="input-grid">
+    <label>Closed route <select id="inputRouteChoice" class="input-control"><option value="">Choose a route…</option></select></label>
+    <label>Racing direction <select id="inputDirection" class="input-control"><option value="">Choose direction…</option><option value="clockwise">Clockwise</option><option value="counterclockwise">Counterclockwise</option></select></label>
+   </div>
+   <p class="description input-note">A preview shows possible closed loops, not an official course. Confirm the route and direction before starting.</p>
+  </div>
   <div class="session-actions"><button type="button" class="button" id="inputPrepare" disabled>Prepare new run</button><button type="button" class="button hidden" id="inputCancel">Cancel</button></div>
   <p class="description">Preparing saves a new, separate run without starting a solver. Earlier runs are not overwritten.</p>
  </fieldset>
@@ -183,13 +196,18 @@ main.inputs #pauseDisplay,main.inputs .legacy-track-only{display:none}
  <div class="session-next"><strong>Optimizer progress</strong><p id="inputStage" class="description">Waiting for local status.</p></div>
  <p id="inputBest">No verified source-model lap for this run.</p>
  <details class="input-note"><summary>Time from Start to verified results</summary>
-  <p class="description">Wall-clock time from the first Start, including setup, pauses and downtime. Targets are for the Practice source-model reference of 4.800 s. Only a map-only run measures a cold start.</p>
+  <p class="description">Wall-clock time from the first Start, including setup, pauses and downtime. Only a map-only run measures a cold start.</p>
   <dl class="input-milestones">
    <dt>First verified lap</dt><dd id="inputFirstValid">Not reached</dd>
-   <dt>Within 1% (≤ 4.848 s)</dt><dd id="inputOnePct">Not reached</dd>
-   <dt>4.825 s or faster</dt><dd id="inputOneHold">Not reached</dd>
-   <dt>Match or beat 4.800 s</dt><dd id="inputMatch">Not reached</dd>
   </dl>
+  <div class="hidden" id="inputReference">
+   <p class="description">Comparison with the clockwise Practice source-model reference.</p>
+   <dl class="input-milestones">
+    <dt>Within 1% (≤ 4.848 s)</dt><dd id="inputOnePct">Not reached</dd>
+    <dt>4.825 s or faster</dt><dd id="inputOneHold">Not reached</dd>
+    <dt>Match or beat 4.800 s</dt><dd id="inputMatch">Not reached</dd>
+   </dl>
+  </div>
  </details>
  <p class="description">These results are for the source model, not Unity. Finishing a search does not prove a global minimum.</p>
  <p id="inputMessage" class="input-note" role="alert"></p>
@@ -1033,7 +1051,7 @@ async function sendOptimizerAction(name){
 for(const [name,id] of Object.entries(sessionButtons))$(id).addEventListener('click',()=>sendOptimizerAction(name));
 
 const inputApi='/api/optimizer-inputs',inputButtons={start:'inputStart',pause:'inputPause',resume:'inputResume'};
-let inputState=null,inputHealthy=false,inputBusy=false,inputEpoch=0,inputPollPending=false,inputNew=false;
+let inputState=null,inputHealthy=false,inputBusy=false,inputEpoch=0,inputPollPending=false,inputNew=false,inputRoutes=null;
 const inputStages={
  input_ready:'Inputs are saved. Start begins the autonomous offline search.',
  starting:'Starting the local worker.', source_seed_validation:'Checking the supplied command seed in the source model.',
@@ -1048,16 +1066,50 @@ const inputStages={
 };
 function clearInputFiles(){
  for(const id of ['inputPgm','inputYaml','inputSeed','inputMapChoice'])$(id).value='';
- $('inputSeedChoice').value='cold';
+ $('inputSeedChoice').value='cold';resetPreview();
 }
-function selectedBundle(){
- const choice=$('inputMapChoice').value, wantSeed=$('inputSeedChoice').value==='seeded';
+function resetPreview(){
+ inputRoutes=null;$('inputRouteChoice').value='';$('inputDirection').value='';
+ set('inputRouteMessage','');
+}
+function selectedBundle(preview=false){
+ const choice=$('inputMapChoice').value, wantSeed=!preview&&$('inputSeedChoice').value==='seeded';
  const pgm=choice==='files'?$('inputPgm').files[0]:null,yaml=choice==='files'?$('inputYaml').files[0]:null;
  const seed=wantSeed?$('inputSeed').files[0]:null;
  if(!['bundled','files'].includes(choice)||(choice==='files'&&(!pgm||!yaml))||(wantSeed&&!seed))return null;
- const parts=[pgm,yaml,seed],limits=[4194304,4096,4194304];
+ const parts=[pgm,yaml,seed],limits=[1049600,4096,4194304];
  if(parts.some((part,i)=>part&&(part.size===0||part.size>limits[i])))return {invalid:true};
  return {parts};
+}
+function renderPreview(result){
+ const menu=$('inputRouteChoice'),svg=$('inputRoutePreview');
+ const options=result.routes,ns='http://www.w3.org/2000/svg';
+ menu.replaceChildren();
+ const placeholder=document.createElement('option');
+ placeholder.value='';placeholder.textContent='Choose a route…';menu.append(placeholder);
+ svg.replaceChildren();
+ options.forEach((route,i)=>{
+  const option=document.createElement('option');option.value=route.id;
+  option.textContent=`Route ${i+1} · ${num(route.length_m,1)} m`;menu.append(option);
+ });
+ const points=options.flatMap(route=>route.preview);
+ if(points.length){
+  const xs=points.map(p=>p[0]),ys=points.map(p=>p[1]),left=Math.min(...xs),top=Math.max(...ys);
+  const width=Math.max(...xs)-left,height=top-Math.min(...ys);
+  const scale=Math.min(604/Math.max(width,.01),184/Math.max(height,.01));
+  for (const route of options){
+   const line=document.createElementNS(ns,'polyline');line.dataset.route=route.id;
+   const closed=[...route.preview,route.preview[0]];
+   line.setAttribute('points',closed.map(p=>`${320-width*scale/2+(p[0]-left)*scale},${110-height*scale/2+(top-p[1])*scale}`).join(' '));
+   svg.append(line);
+  }
+ }
+ menu.value=result.selected_route_id||'';
+ $('inputDirection').value='';
+ set('inputRouteMessage',options.length===0?
+  'No valid closed route found. Check the map and its scale or upload a corrected pair.':
+  options.length===1?'One closed route found. Choose its racing direction.':
+  `${options.length} possible closed routes found. Choose the one you want, then choose its racing direction.`);
 }
 function renderInputState(){
  const s=inputState,showForm=(s?.phase==='empty'||inputNew)&&s?.can_create===true;
@@ -1066,8 +1118,14 @@ function renderInputState(){
  $('inputForm').disabled=!inputHealthy||inputBusy||!showForm;
  $('inputMapFiles').classList.toggle('hidden',$('inputMapChoice').value!=='files');
  $('inputSeedFile').classList.toggle('hidden',$('inputSeedChoice').value!=='seeded');
- const files=showForm?selectedBundle():null;
- $('inputPrepare').disabled=!(showForm&&inputHealthy&&!inputBusy&&files&&!files.invalid);
+ const files=showForm?selectedBundle():null,map=showForm?selectedBundle(true):null;
+ const route=$('inputRouteChoice').value,direction=$('inputDirection').value;
+ const validRoute=inputRoutes?.routes.some(item=>item.id===route);
+ $('inputPreview').disabled=!(showForm&&inputHealthy&&!inputBusy&&map&&!map.invalid);
+ $('inputRoutes').classList.toggle('hidden',!(showForm&&inputRoutes?.routes.length));
+ $('inputPrepare').disabled=!(showForm&&inputHealthy&&!inputBusy&&files&&!files.invalid&&validRoute&&
+  ['clockwise','counterclockwise'].includes(direction));
+ for(const line of $('inputRoutePreview').children)line.classList.toggle('chosen',line.dataset.route===route);
  $('inputCancel').classList.toggle('hidden',!inputNew);
  for(const [name,id] of Object.entries(inputButtons)){
   const offered=!showForm&&inputHealthy&&s?.actions?.includes(name)===true;
@@ -1080,14 +1138,17 @@ function renderInputState(){
  set('inputBadge',label);set('statusText',label);
  const kind=!inputHealthy||s?.phase==='failed'?'error':s?.phase==='running'?'active':'quiet';
  $('inputBadge').dataset.kind=kind;$('status').dataset.kind=kind;
- set('inputCurrent',s?.id?`Selected run ${s.id.slice(0,8)} · ${s.mode==='cold'?'Cold start (map only)':'Supplied command seed'}`:
-  'No run is selected. Choose the included map or upload its image and metadata.');
+ const directionLabel=s?.direction==='clockwise'?' · Clockwise':s?.direction==='counterclockwise'?' · Counterclockwise':'';
+ set('inputCurrent',s?.id?`Selected run ${s.id.slice(0,8)} · ${s.mode==='cold'?'Cold start (map only)':'Supplied command seed'}${directionLabel}`:
+  'No run is selected. Choose the included map or upload your own image and metadata.');
  set('inputStage',!inputHealthy?'Status is unavailable. Controls are disabled until reconnection.':
-  files?.invalid?'A selected file is empty or too large. Limits: PGM 4 MiB, YAML 4 KiB, NPZ 4 MiB.':
+  files?.invalid?'A selected file is empty or too large. Limits: PGM 1,048,576 pixels plus header, YAML 4 KiB, NPZ 4 MiB.':
+  s?.phase==='ready'&&!s.direction?'No route and direction saved. Prepare a new run to continue.':
   inputStages[s?.stage]||(s?.phase==='empty'?'Prepare inputs first. No solver has started.':'No stage reported yet.'));
  const reserve=s?.best_reserve_m!=null?` · ${num(s.best_reserve_m*1000,2)} mm beyond the 50 mm wall margin`:'';
  set('inputBest',s?.best_lap_s!=null?`Best verified source-model lap for this run: ${num(s.best_lap_s)} s${reserve}.`:
   'No verified source-model lap for this run.');
+ $('inputReference').classList.toggle('hidden',s?.practice_reference!==true);
  for(const [key,id] of Object.entries({first_valid:'inputFirstValid',within_1pct:'inputOnePct',within_one_hold:'inputOneHold',match_4_800:'inputMatch'})){
   const seconds=s?.milestones_wall_s?.[key];set(id,seconds!=null?`${num(seconds,1)} s`:'Not reached');
  }
@@ -1111,30 +1172,49 @@ async function refreshInputs(){
 async function inputRequest(name){
  const s=inputState;
  if(inputBusy||!inputHealthy||!s)return;
+ const preview=name==='preview',prepare=name==='prepare';
  let raw,type;
- if(name==='prepare'){
+ const headers={};
+ if(preview||prepare){
   if(!s.can_create||!(s.phase==='empty'||inputNew))return;
-  const selection=selectedBundle();if(!selection||selection.invalid)return;
+  const selection=selectedBundle(preview);if(!selection||selection.invalid)return;
+  if(prepare){
+   const route=$('inputRouteChoice').value,direction=$('inputDirection').value;
+   if(!inputRoutes?.routes.some(item=>item.id===route)||!['clockwise','counterclockwise'].includes(direction))return;
+   headers['X-Optimizer-Route']=route;headers['X-Optimizer-Direction']=direction;
+  }
   // RCI1 then three big-endian byte counts; no filename/path leaves the browser.
   const header=new Uint8Array(16),sizes=new DataView(header.buffer);header.set([82,67,73,49]);
   selection.parts.forEach((f,i)=>sizes.setUint32(4+4*i,f?.size||0));
   raw=new Blob([header,...selection.parts.filter(Boolean)]);type='application/octet-stream';
  }else{
-  if(inputNew||!s.actions.includes(name))return;
+  if(inputNew||!s.actions.includes(name)||(name==='start'&&!s.direction))return;
   raw=JSON.stringify({action:name});type='application/json';
  }
- inputBusy=true;++inputEpoch;set('inputMessage',name==='prepare'?'Checking the selected inputs…':'Sending the request…');renderInputState();
+ inputBusy=true;++inputEpoch;
+ if(preview)resetPreview();else headers['If-Match']='"'+(s.id||'empty')+'"';
+ set('inputMessage',preview?'Looking for closed routes…':prepare?'Checking the selected inputs…':'Sending the request…');
+ renderInputState();
  try{
-  const response=await fetch(inputApi+(name==='prepare'?'/prepare':'/action'),{method:'POST',mode:'same-origin',
-   headers:{'Content-Type':type,'If-Match':'"'+(s.id||'empty')+'"'},body:raw});
+  const path=preview?'/preview':prepare?'/prepare':'/action';
+  const response=await fetch(inputApi+path,{method:'POST',mode:'same-origin',
+   headers:{'Content-Type':type,...headers},body:raw});
   const result=await response.json();
   if(!response.ok)throw Error(typeof result.error==='string'?result.error:'The request was not confirmed.');
-  acceptInputState(result);inputNew=false;set('inputMessage',name==='prepare'?'Inputs saved. The solver has not started.':'Request confirmed.');
+  if(preview){
+   if(!Array.isArray(result.routes))throw Error('The local service did not return a route preview.');
+   inputRoutes=result;renderPreview(result);set('inputMessage','');
+  }else{
+   acceptInputState(result);inputNew=false;
+   set('inputMessage',prepare?'Inputs saved. The solver has not started.':'Request confirmed.');
+  }
  }catch(error){inputHealthy=false;set('inputMessage',error.message||'The request was not confirmed.');}
  finally{inputBusy=false;renderInputState();await refreshInputs();}
 }
 for(const [name,id] of Object.entries(inputButtons))$(id).addEventListener('click',()=>inputRequest(name));
-for(const id of ['inputPgm','inputYaml','inputSeed','inputMapChoice','inputSeedChoice'])$(id).addEventListener('change',()=>{set('inputMessage','');renderInputState();});
+for(const id of ['inputPgm','inputYaml','inputMapChoice'])$(id).addEventListener('change',()=>{if(inputBusy)return;resetPreview();set('inputMessage','');renderInputState();});
+for(const id of ['inputSeed','inputSeedChoice','inputRouteChoice','inputDirection'])$(id).addEventListener('change',()=>{set('inputMessage','');renderInputState();});
+$('inputPreview').addEventListener('click',()=>inputRequest('preview'));
 $('inputPrepare').addEventListener('click',()=>inputRequest('prepare'));
 $('inputNew').addEventListener('click',()=>{if(!inputBusy&&inputHealthy&&inputState?.can_create){clearInputFiles();inputNew=true;set('inputMessage','');renderInputState();$('inputMapChoice').focus();}});
 $('inputCancel').addEventListener('click',()=>{if(inputBusy)return;clearInputFiles();inputNew=false;set('inputMessage','');renderInputState();});
@@ -1145,7 +1225,7 @@ function render(data){
  main.classList.toggle('managed',data.mode==='managed');
  main.classList.toggle('inputs',data.mode==='inputs');
  if(data.mode==='inputs'){
-  snapshot=data;set('trackName','Practice · offline map and seed setup');
+  snapshot=data;set('trackName','Offline map and seed setup');
   set('workspace','Private local runs');set('connection','Local service · refreshed every 2 seconds');
   $('errorBanner').classList.add('hidden');renderInputState();return;
  }

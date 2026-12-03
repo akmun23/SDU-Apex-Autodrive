@@ -1,9 +1,7 @@
 """Private map uploads, process lifetime, fail-closed evidence; never solve a cold lap here."""
 import io
-import json
 import os
 from pathlib import Path
-import threading
 import time
 import zipfile
 
@@ -27,7 +25,7 @@ def test_fresh_inputs_durable_cold_and_seeded(tmp_path,maps):
     for name,seed in (('cold',None),('seeded',actual_seed())):
         m=app.InputCampaignManager(tmp_path/name)
         assert m.status()['phase']=='empty' and m.can_replace
-        x=m.create(*maps,seed)
+        x=m.create(*maps,seed,direction='clockwise')
         assert (x['mode'],x['phase'],x['actions'],x['best_lap_s'])==(name,'ready',['start'],None)
         assert x==app.InputCampaignManager(tmp_path/name).status()
         assert m.can_replace and not list(m.workspace.iterdir())
@@ -40,20 +38,20 @@ def test_fresh_inputs_durable_cold_and_seeded(tmp_path,maps):
             assert (m.bundle/'seed.npz').stat().st_mode & 0o777==0o400
         else:
             assert not (m.bundle/'seed.npz').exists()
-        with pytest.raises(RuntimeError): m.create(*maps)
+        with pytest.raises(RuntimeError): m.create(*maps,direction='clockwise')
 
 
 def test_failed_upload_does_not_consume_job(tmp_path,maps):
     m=app.InputCampaignManager(tmp_path/'job')
     pgm,y=maps
     iros=(app.REPO/'f1tenth_planning/maps/competition.pgm').read_bytes()
-    for data,cfg in [(iros,y),(pgm[:250],y),(pgm,y.replace(b'-3.68',b'-3.69')),
+    for data,cfg in [(iros,y),(pgm[:250],y),
                      (pgm,y.replace(b'practice.pgm',b'../../x.pgm')),
                      (pgm,y+b'image: evil.pgm\n'),(pgm,y+b'extra: &x [*x]\n'),
                      (pgm,y.replace(b'0.05',b'.inf'))]:
         with pytest.raises(ValueError): m.create(data,cfg)
         assert m.status()['phase']=='empty' and not m.job.exists()
-    assert m.create(pgm.replace(b'P5\n',b'P5\n# generated PGM\n',1),y)['phase']=='ready'
+    assert m.create(pgm.replace(b'P5\n',b'P5\n# generated PGM\n',1),y,direction='clockwise')['phase']=='ready'
 
 
 def test_npz_bounds_before_array_read(tmp_path,maps):
@@ -95,7 +93,7 @@ def test_guards_private_roots_and_immutable_inputs(tmp_path,maps):
     (private/'foreign').touch()
     with pytest.raises(ValueError): app.InputCampaignManager(private)
     m=app.InputCampaignManager(tmp_path/'valid')
-    m.create(*maps)
+    m.create(*maps,direction='clockwise')
     (m.bundle/'map.pgm').chmod(0o600)
     (m.bundle/'map.pgm').write_bytes(b'changed')
     assert m.status()['actions']==[]
@@ -106,7 +104,7 @@ def test_pause_real_detached_worker_without_starting_search(tmp_path,maps):
     # Race-free: pause in the same control transition that spawns the actual
     # script. As soon as parent lock releases, the real child sees a pause.
     m=app.InputCampaignManager(tmp_path/'valid')
-    m.create(*maps)
+    m.create(*maps,direction='clockwise')
     original=m._spawn
     def pause_pending(fd,token):
         original(fd,token)
@@ -127,7 +125,7 @@ def test_pause_real_detached_worker_without_starting_search(tmp_path,maps):
 
 def test_failed_evidence_while_owner_alive_cannot_replace(tmp_path,maps):
     m=app.InputCampaignManager(tmp_path/'active')
-    m.create(*maps)
+    m.create(*maps,direction='clockwise')
     fd=m._owner()
     try:
         # Even with an invalid engine checkpoint, held ownership is authoritative.
@@ -142,7 +140,7 @@ def test_seeded_engine_only_takes_clean_normalized_inputs_no_unity(tmp_path,maps
     import track_optimizer
     import private_native_build
     m=app.InputCampaignManager(tmp_path/'seeded')
-    m.create(*maps,actual_seed())
+    m.create(*maps,actual_seed(),direction='clockwise')
     captured={}
     monkeypatch.setattr(track_optimizer,'REPO',track_optimizer.REPO)
     monkeypatch.setattr(track_optimizer,'save_json_checkpoint',track_optimizer.save_json_checkpoint)
@@ -159,11 +157,16 @@ def test_seeded_engine_only_takes_clean_normalized_inputs_no_unity(tmp_path,maps
     assert captured['command_seed']==m.bundle/'seed.npz'
     assert captured['output']==m.workspace and captured['margin']==.05
     assert captured['hybrid_time'] and 'runtime' not in captured
+    assert captured['approved_route']==m.bundle/'selected_route.csv'
+    c,d=m._route_contract(m._verify(m._load()))
+    assert captured['route_sha256']==c['csv_sha256']
+    assert captured['route_direction']==c['direction']=='clockwise'
+    assert captured['route_gates']==c['gates']
 
 
 def test_elapsed_and_reserve_require_independent_proof(tmp_path,maps):
     m=app.InputCampaignManager(tmp_path/'tested')
-    m.create(*maps)
+    m.create(*maps,direction='clockwise')
     manifest=m._verify(m._load())
     export=m.work/'exports'/'isolated'
     export.mkdir(parents=True)
@@ -171,16 +174,26 @@ def test_elapsed_and_reserve_require_independent_proof(tmp_path,maps):
     wp.write_bytes(actual_seed())
     rp=export/'report.json'
     src='a'*64
+    route,route_sha=m._route_contract(manifest)
+    trace=m.work/'starts'/'seed'/'source_trace.npz'
+    trace.parent.mkdir(parents=True)
+    trace.write_bytes(b'unit serializer stand-in for the independently replayed archive')
     report=dict(status='source_witness_passed',source_plant_sha256=src,required_margin_m=.05,
-        map_sha256=app.PRACTICE_PGM,trial_lap_s=4.8,rollout={'minimum_1ms_footprint_slack_m':.01})
+        map_sha256=app.PRACTICE_PGM,trial_lap_s=4.8,rollout={'minimum_1ms_footprint_slack_m':.01,
+        'source_trace':str(trace)},map_route_validation=dict(schema='sdu-native-map-route-proof/v1',
+        status='passed',direction='clockwise',route_sha256=route_sha,crossing_ticks=[{}, {}, {}, {}],
+        trace_sha256=app._sha(trace.read_bytes())))
     app.write_json(rp,report)
     mp=export/'manifest.json'
     app.write_json(mp,dict(lap_s=4.8,witness_sha256=app._sha(wp.read_bytes()),source_plant_sha256=src,
         unity_validated=False,mpc_validated=False,runtime_promoted=False,source_only=True,
+        direction='clockwise',map_route_sha256=route_sha,
         files={'witness':str(wp),'validation':str(rp)}))
     protected=dict(schema='sdu-map-optimizer/v1',source_only=True,global_minimum_proven=False,runtime_promoted=False,
         contract=dict(image_sha256=app.PRACTICE_PGM,metadata_sha256=manifest['files']['map.yaml'],source_sha256=src,
-                      direction='clockwise',expected_winding=-1,required_margin_m=.05),
+                      direction='clockwise',expected_winding=-1,required_margin_m=.05,map_route=route,
+                      map_route_sha256=route_sha,route_implementation_sha256=app._sha(
+                          (app.HERE/'optimizer_route_contract.py').read_bytes())),
         best_lap_s=4.8,best_manifest=str(mp))
     app.write_json(m.work/'optimizer.json',protected)
     app.write_json(m.job/'clock.json',dict(id=manifest['id'],start_wall_ns=time.time_ns()-2_000_000_000,
@@ -198,7 +211,7 @@ def test_elapsed_and_reserve_require_independent_proof(tmp_path,maps):
 
 def test_recover_ready_clock_after_first_start_crash(tmp_path,maps,monkeypatch):
     m=app.InputCampaignManager(tmp_path/'recover')
-    ready=m.create(*maps)
+    ready=m.create(*maps,direction='clockwise')
     old=dict(id=ready['id'],start_wall_ns=time.time_ns()-1_000_000_000,milestones_wall_s={})
     app.write_json(m.job/'clock.json',old)
     def launch_fails(fd,token): raise OSError('injected launch failure')
@@ -209,7 +222,7 @@ def test_recover_ready_clock_after_first_start_crash(tmp_path,maps,monkeypatch):
 
 def test_exact_one_hold_threshold_not_rounded_percentage(tmp_path,maps,monkeypatch):
     m=app.InputCampaignManager(tmp_path/'hold')
-    ready=m.create(*maps)
+    ready=m.create(*maps,direction='clockwise')
     app.write_json(m.job/'clock.json',dict(id=ready['id'],start_wall_ns=time.time_ns(),milestones_wall_s={}))
     monkeypatch.setattr(m,'_progress',lambda manifest:(None,193*.025,.001))
     m._measure(m._verify(m._load()))

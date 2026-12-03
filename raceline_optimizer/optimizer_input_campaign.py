@@ -27,12 +27,12 @@ import zipfile
 import zlib
 
 import numpy as np
-import yaml
 
 if __package__:
-    from . import optimizer_session as _session
+    from . import optimizer_session as _session, optimizer_map_routes as _routes
 else:
     import optimizer_session as _session
+    import optimizer_map_routes as _routes
 
 _canonical, _flock, _open_private, _private_dir = (_session._canonical, _session._flock,
                                                    _session._open_private, _session._private_dir)
@@ -41,14 +41,13 @@ read_json, write_json = _session.read_json, _session.write_json
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
-MAX_PGM = 4 * 1024**2
-MAX_YAML = 4096
+MAX_PGM = _routes.MAX_PGM
+MAX_YAML = _routes.MAX_YAML
 MAX_SEED = 4 * 1024**2
 MAX_PACKETS = 1024
-SCHEMA = 'sdu-private-map-input/v1'
-PRACTICE_PGM = '0c39e17b3ae88ca70067c76c830c6de542af08c149f0616c06c9de227d79d016'
-METRIC = dict(mode='trinary', resolution=.05, origin=[-3.68, -8.49, 0.],
-              negate=0, occupied_thresh=.65, free_thresh=.25)
+SCHEMA = 'sdu-private-map-input/v3'
+PRACTICE_PGM = _routes.PRACTICE_PARENT
+DIRECTIONS = ('clockwise','counterclockwise')
 SOURCE_FILES = ('f1tenth_mpc/src/unity_source_plant.cpp','f1tenth_mpc/src/unity_source_plant_c.cpp',
                 'f1tenth_mpc/include/unity_source_plant.hpp','f1tenth_mpc/include/unity_source_plant_c.h',
                 'tools/raceline/build_mapped_raceline.py','raceline_optimizer/command_ocp_kernel.cpp')
@@ -58,31 +57,6 @@ PHASES = {'ready','running','pausing','paused','finished','failed'}
 _SEED_SCHEMA = 'production-command-ocp/v1'
 _REQUIRED = {'schema','state','controls','dt_s'}
 _OPTIONAL = {'source_sha256','iteration','lap_time_s','max_constraint_violation'}
-def _pgm_header(data):
-    # Linear scanner; bound comments/header and never skip any raster samples.
-    header=data[:1024]
-    i=0
-    tokens=[]
-    for _ in range(4):
-        while i<len(header):
-            if header[i] in b' \t\n\r':
-                i+=1
-            elif header[i]==35:
-                end=header.find(b'\n',i+1)
-                if end<0: raise ValueError('invalid PGM comment')
-                i=end+1
-            else:
-                break
-        start=i
-        while i<len(header) and header[i] not in b' \t\r\n#': i+=1
-        tokens.append(header[start:i])
-    if (tokens[0]!=b'P5' or tokens[-1]!=b'255' or not all(
-            re.fullmatch(rb'[1-9][0-9]{0,4}',t) for t in tokens[1:3])
-            or i==len(header) or header[i] not in b' \t\r\n'):
-        raise ValueError('map must be binary 8-bit P5 PGM')
-    return int(tokens[1]),int(tokens[2]),i+(2 if header[i:i+2]==b'\r\n' else 1)
-
-
 def _sha(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -91,43 +65,6 @@ def _bytes(data, limit, field):
     if type(data) is not bytes or not 0 < len(data) <= limit:
         raise ValueError(f'{field} missing or over its size limit')
     return data
-
-
-def _map(pgm, raw_yaml):
-    _bytes(pgm, MAX_PGM, 'map PGM')
-    # Split the bounded ASCII header, not binary samples (first pixel can be LF or '#').
-    w,h,offset=_pgm_header(pgm)
-    if not (w >= 2 and h >= 2 and w*h == len(pgm)-offset):
-        raise ValueError('PGM dimensions do not match samples')
-    image = f'P5\n{w} {h}\n255\n'.encode() + pgm[offset:]
-    if _sha(image) != PRACTICE_PGM:
-        raise ValueError('Map revision is not locally approved. Only Practice is enabled; IROS is on hold.')
-    text = _bytes(raw_yaml, MAX_YAML, 'map YAML').decode('utf-8')
-    try:
-        # A ROS map is flat; prohibit aliases, custom tags, directives, duplicates
-        # and excessive nesting before constructing any objects.
-        tokens = list(yaml.scan(text))
-        if (len(tokens) > 80 or any(isinstance(t, (yaml.tokens.AliasToken, yaml.tokens.AnchorToken,
-                yaml.tokens.TagToken, yaml.tokens.DirectiveToken)) for t in tokens)):
-            raise ValueError('unexpected YAML structure')
-        node = yaml.compose(text, Loader=yaml.SafeLoader)
-        if (not isinstance(node,yaml.MappingNode) or len(node.value) != 7
-                or len({k.value for k,v in node.value if isinstance(k,yaml.ScalarNode)}) != 7
-                or any(not isinstance(v,(yaml.ScalarNode,yaml.SequenceNode)) or
-                       isinstance(v,yaml.SequenceNode) and (len(v.value)!=3 or not all(
-                          isinstance(i,yaml.ScalarNode) for i in v.value)) for k,v in node.value)):
-            raise ValueError('invalid map metadata keys')
-        cfg = yaml.safe_load(text)
-    except (yaml.YAMLError, ValueError, TypeError, RecursionError):
-        raise ValueError('invalid ROS map YAML') from None
-    if (set(cfg) != set(METRIC)|{'image'} or type(cfg['image']) is not str
-            or not re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_. -]{0,116}\.pgm', cfg['image'], re.I)
-            or cfg['mode'] != 'trinary' or type(cfg['negate']) is not int
-            or not all(type(cfg[k]) in (int,float) for k in ('resolution','occupied_thresh','free_thresh'))
-            or type(cfg['origin']) is not list or not all(type(x) in (float,int) for x in cfg['origin'])
-            or {k:cfg[k] for k in METRIC} != METRIC):
-        raise ValueError('map metadata does not match the approved Practice metric frame')
-    return image, (json.dumps(dict(METRIC,image='map.pgm'),sort_keys=True)+'\n').encode()
 
 
 def _npy_member(z, info):
@@ -290,8 +227,27 @@ class InputCampaignManager:
                 or m.get('work')!=_identity(self.work) or m.get('engine')!=_identity(self.engine)):
             raise ValueError('workspace or immutable inputs replaced')
         files = m['files']
-        expected = {'map.pgm','map.yaml'} | ({'seed.npz'} if m['mode']=='seeded' else set())
-        if set(files)!=expected or files['map.pgm']!=PRACTICE_PGM:
+        routes,selected,direction=m['routes'],m['selected_route_id'],m['direction']
+        if (type(routes) is not list or not 1<=len(routes)<=_routes.MAX_ROUTES
+                or direction not in (*DIRECTIONS,None) or type(m['practice_reference']) is not bool
+                or not all(type(r) is dict and set(r)=={'id','length_m','preview'}
+                           and isinstance(r['id'],str) and re.fullmatch('[a-f0-9]{64}',r['id']) for r in routes)
+                or len({r['id'] for r in routes})!=len(routes)
+                or (selected is not None and selected not in {r['id'] for r in routes})
+                or ((st['phase'] not in ('ready','failed')) and (not selected or direction is None))):
+            raise ValueError('invalid route selection')
+        expected = {'map.pgm','map.yaml','original.pgm','original.yaml'}
+        if m['mode']=='seeded': expected.add('seed.npz')
+        gates=m['route_gates']
+        if selected:
+            expected.add('selected_route.csv')
+            if (type(gates) is not list or len(gates)!=4 or any(
+                    type(g) is not list or len(g)!=4 or not all(type(v) in (float,int) and math.isfinite(v)
+                                                              and abs(v)<=1200 for v in g) for g in gates)):
+                raise ValueError('invalid route gates')
+        elif gates is not None:
+            raise ValueError('unselected route has gates')
+        if set(files)!=expected:
             raise ValueError('invalid input bundle')
         for name,val in files.items():
             f = _regular(self.bundle/name)
@@ -305,12 +261,34 @@ class InputCampaignManager:
                     raise ValueError('private engine source has changed')
         return m
 
-    def create(self,map_pgm,map_yaml,seed_npz=None):
+    @staticmethod
+    def preview(map_pgm,map_yaml):
+        return _routes.prepare_map(map_pgm,map_yaml).public()
+
+    def create(self,map_pgm,map_yaml,seed_npz=None,*,route_id=None,direction=None):
         with self._control():
             if self.job.exists() or self.job.is_symlink():
                 raise RuntimeError('existing campaign is immutable; create a new revision')
-            image,meta = _map(map_pgm,map_yaml)
-            values = {'map.pgm':image,'map.yaml':meta}
+            candidate=_routes.prepare_map(map_pgm,map_yaml)
+            if not candidate.routes:
+                raise ValueError(candidate.route_error or 'No available closed route.')
+            if direction not in (*DIRECTIONS,None):
+                raise ValueError('select an explicit clockwise or counterclockwise direction')
+            choices={r.id:r for r in candidate.routes}
+            if route_id is None:
+                if len(choices)!=1:
+                    raise ValueError('Choose one of the proposed closed routes before preparing.')
+                route_id=next(iter(choices))
+            if route_id is not None and (type(route_id) is not str or route_id not in choices):
+                raise ValueError('selected route does not match the supplied map and metric metadata')
+            route=choices.get(route_id)
+            gates=list(route.gates) if route else None
+            if gates and direction=='counterclockwise':
+                gates=[(*g[2:],*g[:2]) for g in gates[::-1]]
+            values={'map.pgm':candidate.pgm,'map.yaml':candidate.yaml,
+                    'original.pgm':map_pgm,'original.yaml':map_yaml}
+            if route is not None:
+                values['selected_route.csv']=route.xy_csv
             if seed_npz is not None:
                 values['seed.npz']=_seed(seed_npz)
             with tempfile.TemporaryDirectory(prefix='.prepare-',dir=self.root) as tmp:
@@ -328,6 +306,9 @@ class InputCampaignManager:
                 ident=uuid.uuid4().hex
                 m=dict(schema=SCHEMA,id=ident,mode='cold' if seed_npz is None else 'seeded',
                        files={name:_sha(data) for name,data in values.items()},
+                       routes=[r.public() for r in candidate.routes],
+                       selected_route_id=route_id,direction=direction,route_gates=gates,
+                       practice_reference=candidate.practice_raster and direction=='clockwise' and route is not None,
                        work=_identity(work),engine=_identity(engine),code=_files_digest())
                 write_json(bundle/'manifest.json',m,new=True)
                 (bundle/'manifest.json').chmod(0o400)
@@ -352,6 +333,12 @@ class InputCampaignManager:
                     os.close(fd)
         return st
 
+    @staticmethod
+    def _route_contract(m):
+        route=dict(schema='sdu-selected-map-route/v1',csv_sha256=m['files']['selected_route.csv'],
+                   direction=m['direction'],gates=[[float(v) for v in g] for g in m['route_gates']])
+        return route,_sha(json.dumps(route,sort_keys=True,allow_nan=False,separators=(',',':')).encode())
+
     def _progress(self,m):
         """Use only the engine's independently exported and bound best, never its proposals."""
         p=self.work/'optimizer.json'
@@ -359,11 +346,15 @@ class InputCampaignManager:
             return None,None,None
         info=read_json(p)
         c=info.get('contract',{})
+        route_contract,route_sha=self._route_contract(m)
         if (info.get('schema')!='sdu-map-optimizer/v1' or info.get('source_only') is not True
                 or info.get('global_minimum_proven') is not False or info.get('runtime_promoted') is not False
                 or c.get('image_sha256')!=m['files']['map.pgm'] or c.get('metadata_sha256')!=m['files']['map.yaml']
                 or c.get('command_seed_sha256')!=m['files'].get('seed.npz') or c.get('required_margin_m')!=.05
-                or c.get('expected_winding')!=-1 or c.get('direction')!='clockwise'
+                or c.get('expected_winding')!=(-1 if m['direction']=='clockwise' else 1)
+                or c.get('direction')!=m['direction'] or c.get('map_route')!=route_contract
+                or c.get('map_route_sha256')!=route_sha
+                or c.get('route_implementation_sha256')!=_sha(_regular(HERE/'optimizer_route_contract.py').read_bytes())
                 or not re.fullmatch('[a-f0-9]{64}',str(c.get('source_sha256')))):
             raise ValueError('foreign optimizer checkpoint')
         stage=info.get('stage') if info.get('stage') in STAGES else None
@@ -379,6 +370,7 @@ class InputCampaignManager:
         if wp.parent!=mp.parent or rp.parent!=mp.parent or wp.name!='witness.npz' or rp.name!='report.json':
             raise ValueError('foreign exported proof')
         report=read_json(rp)
+        route=report.get('map_route_validation',{})
         slack=report.get('rollout',{}).get('minimum_1ms_footprint_slack_m')
         if (type(lap) not in (float,int) or not math.isfinite(lap) or lap<=0 or
                 any(record.get(k) is not False for k in ('unity_validated','mpc_validated','runtime_promoted'))
@@ -386,10 +378,24 @@ class InputCampaignManager:
                 or not record.get('source_plant_sha256')==report.get('source_plant_sha256')==c['source_sha256']
                 or type(slack) not in (int,float) or not math.isfinite(slack) or slack < -1e-6
                 or report.get('required_margin_m')!=.05 or report.get('map_sha256')!=m['files']['map.pgm']
+                or route.get('schema')!='sdu-native-map-route-proof/v1' or route.get('status')!='passed'
+                or route.get('direction')!=m['direction'] or route.get('route_sha256')!=route_sha
+                or record.get('map_route_sha256')!=route_sha or record.get('direction')!=m['direction']
+                or not isinstance(route.get('crossing_ticks'),list) or len(route['crossing_ticks'])!=len(m['route_gates'])
+                or not self._matches_trace(report,route)
                 or not lap==record.get('lap_s')==report.get('trial_lap_s')
                 or _sha(_regular(wp).read_bytes())!=record.get('witness_sha256')):
             raise ValueError('best is not bound to independently checked source evidence')
         return stage,lap,slack
+
+    def _matches_trace(self,report,proof):
+        trace=Path(report.get('rollout',{}).get('source_trace',''))
+        if not trace.is_relative_to(self.work/'starts') or trace.name!='source_trace.npz':
+            return False
+        file=_regular(trace)
+        if not 0<file.stat().st_size<=64*1024**2: return False
+        with file.open('rb') as f:
+            return hashlib.file_digest(f,'sha256').hexdigest()==proof.get('trace_sha256')
 
     @property
     def workspace(self):
@@ -422,21 +428,26 @@ class InputCampaignManager:
         if elapsed<0:
             raise ValueError('wall clock moved before campaign start')
         marks=clock.get('milestones_wall_s',{})
-        for name,threshold in (('first_valid',math.inf),('within_1pct',4.8480000001),
-                               ('within_one_hold',4.8250000001),('match_4_800',4.8000000001)):
+        limits=[('first_valid',math.inf)]
+        if m['practice_reference']:
+            limits.extend((('within_1pct',4.8480000001),('within_one_hold',4.8250000001),
+                           ('match_4_800',4.8000000001)))
+        for name,threshold in limits:
             if name not in marks and lap<=threshold:
                 marks[name]=elapsed
         clock['milestones_wall_s']=marks
         write_json(self.job/'clock.json',clock)
 
     def _snapshot(self,st):
-        out=dict(phase='empty',mode=None,id=None,actions=[],best_lap_s=None,best_reserve_m=None,milestones_wall_s={},source_only=True,stage=None)
+        out=dict(phase='empty',mode=None,id=None,actions=[],best_lap_s=None,best_reserve_m=None,milestones_wall_s={},source_only=True,stage=None,
+                 direction=None,selected_route_id=None,routes=[],practice_reference=False)
         if st is None:
             return out
         out.update(phase=st['phase'],stage=st['stage'],id=st['id'])
         try:
             m=self._verify(st)
-            out['mode']=m['mode']
+            out.update(mode=m['mode'],direction=m['direction'],selected_route_id=m['selected_route_id'],
+                       routes=m['routes'],practice_reference=m['practice_reference'])
             stage,lap,reserve=self._progress(m)
             out.update(best_lap_s=lap,best_reserve_m=reserve)
             if lap is not None and (self.job/'clock.json').exists():
@@ -450,8 +461,10 @@ class InputCampaignManager:
             if stage and st['phase'] in ('running','pausing'):
                 out['stage']=stage
             out['actions']={'ready':['start'],'running':['pause'],'paused':['resume']}.get(st['phase'],[])
+            if not (m['direction'] and m['selected_route_id']): out['actions']=[]
         except (OSError,ValueError,KeyError,TypeError,AttributeError):
-            out.update(phase='failed',stage='evidence_changed',actions=[])
+            out.update(phase='failed',stage='evidence_changed',actions=[],
+                       best_lap_s=None,best_reserve_m=None,milestones_wall_s={})
         return out
 
     def status(self):
@@ -519,6 +532,8 @@ class InputCampaignManager:
         # The private build root has exactly the four production source files
         # and map geometry helper; no runtime, Unity exports or archived lines.
         # This process is detached and single-purpose; never mutate GUI globals.
+        if m['direction'] not in DIRECTIONS or not m['selected_route_id']:
+            raise ValueError('closed route and explicit direction are required')
         import track_optimizer as driver
         from private_native_build import prepare_private_native
         if not (self.engine/'build_task').exists():
@@ -539,7 +554,10 @@ class InputCampaignManager:
         return driver.run_track(image=image,metadata=metadata,config=config,output=self.work,
                                 workers=min(8,os.cpu_count() or 1),driving_reference=None,
                                 command_seed=self.bundle/'seed.npz' if m['mode']=='seeded' else None,
-                                hybrid_time=True,time_sectors=12,margin=.05,cancel=cancel)
+                                hybrid_time=True,time_sectors=12,margin=.05,cancel=cancel,
+                                approved_route=self.bundle/'selected_route.csv',
+                                route_sha256=m['files']['selected_route.csv'],route_direction=m['direction'],
+                                route_gates=m['route_gates'])
 
     def worker(self,fd,token):
         if fd<3 or not re.fullmatch('[a-f0-9]{32}',token) or not _same_inode(

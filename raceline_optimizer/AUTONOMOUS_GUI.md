@@ -16,26 +16,39 @@ From the checkout, using the optimizer's installed Python environment:
 
 ```sh
 python3 tools/raceline/optimizer_dashboard.py --serve \
-  --inputs-dir "$HOME/.sdu-apex-optimizer"
+  --inputs-dir "$HOME/.sdu-apex-optimizer-v3"
 ```
 
-Open `http://127.0.0.1:8765`. Choose **Use the included Practice map** or
-supply the approved Practice `PGM` and its matching metric `YAML`. Optionally
-choose a native command-witness `NPZ` as a seed. Leave that option off for
-a map-only start. A CSV raceline is not a native witness in this UI.
+Use a new private state directory for this version. Previous
+`~/.sdu-apex-optimizer` map-input jobs stay with their original checkout and
+runtime; resume them there rather than trying to migrate them automatically.
 
-**Prepare inputs** freezes a private copy without starting work. Check whether the
-run is marked map-only or seeded and press **Start**. The worker does not need
-the page to stay open or an AI to choose the next attempt. An uploaded seed
-does not count as a result until the worker independently checks it on the
-selected map. A new accepted input revision gets a new directory; pause a running
-revision before changing its inputs. Previously saved results are not overwritten.
+Open `http://127.0.0.1:8765`. Use the included Practice map or select your own
+compatible ROS occupancy map: `PGM` plus its metric `YAML`. Optionally choose a
+native command-witness `NPZ` as a seed. Leave that option off for a map-only
+start. A CSV raceline is not a native witness in this UI.
 
-This initial picker accepts the approved Practice raster and matching metrics,
-not unreviewed alternate maps or IROS. Preserve your original map files. Elapsed
-milestones refer to verified source-model laps and include setup; “not reached”
-does not prove a global bound. If a worker or computer stops, select the same
-state directory again and use **Resume** rather than preparing over the old run.
+First preview the map. A single supported closed route is selected
+automatically. If there are multiple supported routes, pick the one to run
+and choose **clockwise** or **counterclockwise**. Occupancy files do not
+establish an official race direction. Maps that do not yield an unambiguous,
+supported closed route and a set of finite cross-sections cannot start in
+this version; an arbitrary file or every branch-network topology is not
+supported. The known IROS run is still disabled in this workflow.
+
+**Prepare inputs** freezes the exact map, route, direction and optional seed
+without starting work. Press **Start** when the selection is ready. The worker
+does not depend on the page or an AI to choose the next attempt. An uploaded
+seed does not count as a result until it is independently replayed on the
+selected map and passes all physical route gates in order at native resolution.
+A new map or seed revision keeps the previous run's files; pause a running
+revision before changing its inputs.
+
+Elapsed milestones refer to verified source-model laps and include setup;
+the 4.825 s and 4.800 s targets apply only to clockwise Practice. A failure
+to reach them does not prove a global bound. If a worker or computer stops,
+open the same state directory and select **Resume** rather than preparing
+over the old run. This does not start on machine reboot or deploy a line.
 
 ## Advanced: set up the pinned warm search once
 

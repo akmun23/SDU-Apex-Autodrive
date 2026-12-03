@@ -44,13 +44,45 @@ SESSION_API = '/api/optimizer-session'
 INPUT_API = '/api/optimizer-inputs'
 # Fixed-width, uncompressed upload envelope. No filenames or user-controlled paths.
 INPUT_HEADER = struct.Struct('!4sIII')
-PGM_LIMIT, YAML_LIMIT, SEED_LIMIT = 4 << 20, 4096, 4 << 20
+# The map parser also limits dimensions and caps the header at 1024 bytes.
+PGM_LIMIT, YAML_LIMIT, SEED_LIMIT = (1 << 20)+1024, 4096, 4 << 20
 PRACTICE_MAP = REPO/'f1tenth_planning/maps/practice.pgm'
 INPUT_PHASES = {'empty','ready','running','pausing','paused','finished','failed'}
 INPUT_STAGES = {'input_ready','starting','source_seed_validation','centerline_and_geometry',
                 'periodic_bootstrap','adaptive_minimum_time_search','paused_at_checkpoint',
                 'interrupted','plateau','search_domain_reached','no_validated_raceline',
                 'engine_failed','seed_rejected','evidence_changed'}
+
+
+INPUT_DIRECTIONS = ('clockwise', 'counterclockwise')
+ROUTE_ID = re.compile(r'[a-f0-9]{64}\Z')
+MAX_PREVIEW_ROUTES, MAX_PREVIEW_POINTS = 8, 96
+
+
+def public_route_preview(preview):
+    routes, default = preview['routes'], preview['selected_route_id']
+    if not isinstance(routes, (list, tuple)) or len(routes) > MAX_PREVIEW_ROUTES:
+        raise ValueError('Invalid route preview')
+    public, seen = [], set()
+    for route in routes:
+        key, rows = route['id'], route['preview']
+        length = nonnegative(route.get('length_m'))
+        if (not isinstance(key, str) or not ROUTE_ID.fullmatch(key) or key in seen or
+                not length or not isinstance(rows,(list,tuple)) or not 3 <= len(rows) <= MAX_PREVIEW_POINTS):
+            raise ValueError('Invalid route preview')
+        clean = []
+        for point in rows:
+            if not isinstance(point,(list,tuple)) or len(point) != 2:
+                raise ValueError('Invalid route preview point')
+            xy = [finite(x) for x in point]
+            if any(x is None or abs(x) > 1e5 for x in xy):
+                raise ValueError('Invalid route preview point')
+            clean.append(xy)
+        public.append(dict(id=key, length_m=length, preview=clean))
+        seen.add(key)
+    # An ambiguous map must never inherit an automatic selection.
+    return dict(routes=public,
+                selected_route_id=public[0]['id'] if len(public)==1 and default==public[0]['id'] else None)
 
 
 def public_inputs(status):
@@ -69,11 +101,21 @@ def public_inputs(status):
     if not isinstance(times, dict):
         raise ValueError('Invalid milestone values')
     best = nonnegative(status.get('best_lap_s'))
+    route = status.get('selected_route_id')
+    if not isinstance(route, str) or not ROUTE_ID.fullmatch(route):
+        route = None
+    direction = status.get('direction')
+    if direction not in INPUT_DIRECTIONS or route is None:
+        direction = None
+    practice = status.get('practice_reference') is True and direction == 'clockwise'
+    reference_keys = ('within_1pct','within_one_hold','match_4_800') if practice else ()
     return dict(configured=True, phase=phase, mode=mode, id=revision,
-                actions=[name for name in SESSION_ACTIONS if name in actions],
+                selected_route_id=route, direction=direction, practice_reference=practice,
+                actions=[name for name in SESSION_ACTIONS if name in actions and
+                         (name!='start' or (direction is not None and phase=='ready'))],
                 best_lap_s=best, best_reserve_m=finite(status.get('best_reserve_m')) if best else None,
                 milestones_wall_s={k:nonnegative(times.get(k)) for k in
-                    ('first_valid','within_1pct','within_one_hold','match_4_800')},
+                    ('first_valid',*reference_keys)},
                 source_only=True, stage=stage if stage in INPUT_STAGES else None,
                 can_create=status.get('can_create') is True)
 
@@ -86,7 +128,7 @@ def read_limited_file(path, limit):
     return data
 
 
-def read_input_bundle(stream, length):
+def read_input_bundle(stream, length, *, allow_seed=True):
     def exact(n):
         part = stream.read(n)
         if len(part) != n:
@@ -94,7 +136,7 @@ def read_input_bundle(stream, length):
         return part
     magic, pgm, yaml_size, seed = INPUT_HEADER.unpack(exact(INPUT_HEADER.size))
     if (magic != b'RCI1' or pgm > PGM_LIMIT or yaml_size > YAML_LIMIT or seed > SEED_LIMIT
-            or bool(pgm) != bool(yaml_size) or length != INPUT_HEADER.size+pgm+yaml_size+seed):
+            or (seed and not allow_seed) or bool(pgm) != bool(yaml_size) or length != INPUT_HEADER.size+pgm+yaml_size+seed):
         raise ValueError('Invalid bundle')
     if pgm:
         image, metadata = exact(pgm), exact(yaml_size)
@@ -987,7 +1029,7 @@ class Dashboard:
     def snapshot(self):
         with self.lock:
             if self.inputs is not None:
-                return dict(mode='inputs', name='Practice')
+                return dict(mode='inputs', name='Offline optimizer')
             if self.session is not None:
                 return dict(mode='managed', name='Practice', workspace=str(self.workspace.root))
             if self.snapshot_cache is not None and time.monotonic()-self.last_poll < 1.:
@@ -1456,22 +1498,34 @@ def handler_for(dashboard):
                     return self.json_reply(dict(error='That action is not available in the current state.'),409)
                 self.json_reply(dict(error='Optimizer control is temporarily unavailable. Check the local dashboard log.'),503)
 
-        def input_mutation(self, prepare):
+        def input_request(self, operation):
             if not self.only_loopback():
                 return self.json_reply(dict(error='Loopback control only.'),403)
             if dashboard.inputs is None:
                 return self.json_reply(dict(error='Input setup was not enabled.'),405)
             if self.headers.get_all('Sec-Fetch-Site') not in (None, ['same-origin']):
                 return self.json_reply(dict(error='Same-origin control only.'),403)
-            token = self.headers.get('If-Match', '')
-            if self.headers.get_all('If-Match') != [token] or not re.fullmatch(r'"(empty|[a-f0-9]{32})"',token):
-                return self.json_reply(dict(error='Refresh the selected run before making changes.'),428)
-            revision = None if token == '"empty"' else token[1:-1]
+            preview = operation == 'preview'
+            prepare = operation == 'prepare'
+            upload = preview or prepare
+            revision = None
+            if not preview:
+                token = self.headers.get('If-Match', '')
+                if self.headers.get_all('If-Match') != [token] or not re.fullmatch(r'"(empty|[a-f0-9]{32})"',token):
+                    return self.json_reply(dict(error='Refresh the selected run before making changes.'),428)
+                revision = None if token == '"empty"' else token[1:-1]
+            route, direction = None, None
+            if prepare:
+                route = self.headers.get('X-Optimizer-Route', '')
+                direction = self.headers.get('X-Optimizer-Direction', '')
+                if (self.headers.get_all('X-Optimizer-Route') != [route] or not ROUTE_ID.fullmatch(route)
+                        or self.headers.get_all('X-Optimizer-Direction') != [direction] or direction not in INPUT_DIRECTIONS):
+                    return self.json_reply(dict(error='Select a previewed closed route and its racing direction first.'),400)
             if not dashboard.input_mutation.acquire(blocking=False):
                 return self.json_reply(dict(error='Another change is in progress.'),409)
             try:
-                content_type = 'application/octet-stream' if prepare else 'application/json'
-                limit = INPUT_HEADER.size+PGM_LIMIT+YAML_LIMIT+SEED_LIMIT if prepare else 128
+                content_type = 'application/octet-stream' if upload else 'application/json'
+                limit = INPUT_HEADER.size+PGM_LIMIT+YAML_LIMIT+(SEED_LIMIT if prepare else 0) if upload else 128
                 headers = self.headers.get_all('Content-Length') or []
                 if (self.headers.get_all('Content-Type') != [content_type]
                         or self.headers.get('Transfer-Encoding') is not None or len(headers) != 1
@@ -1480,12 +1534,16 @@ def handler_for(dashboard):
                 length = int(headers[0])
                 if length > limit:
                     return self.json_reply(dict(error='Input exceeds its size limit.'),413)
-                if length < (INPUT_HEADER.size if prepare else 1):
+                if length < (INPUT_HEADER.size if upload else 1):
                     return self.json_reply(dict(error='Incomplete request.'),400)
                 self.connection.settimeout(10.)
-                if prepare:
-                    data = read_input_bundle(self.rfile, length)
-                    result = dashboard.inputs.create(*data, expected_revision=revision)
+                if upload:
+                    data = read_input_bundle(self.rfile, length, allow_seed=prepare)
+                    if preview:
+                        result = dashboard.inputs.preview(*data[:2])
+                        return self.json_reply(public_route_preview(result),200)
+                    result = dashboard.inputs.create(*data, expected_revision=revision,
+                                                     route_id=route,direction=direction)
                 else:
                     # No arbitrary fields, path, command or solver arguments.
                     raw = self.rfile.read(length)
@@ -1497,8 +1555,9 @@ def handler_for(dashboard):
             except RuntimeError:
                 self.json_reply(dict(error='The run changed or this action is no longer available. Refresh its status.'),409)
             except (TypeError, ValueError, struct.error):
-                message = ('Inputs were not accepted. Use the approved Practice P5 PGM and matching ROS YAML; '
-                           'a seed must be a production command-witness NPZ.' if prepare else 'Invalid optimizer action.')
+                message = ('No usable preview. Check that the P5 PGM and metric ROS YAML describe a closed driveable circuit.'
+                           if preview else 'Inputs did not match the previewed route, map settings or NPZ command-witness format.'
+                           if prepare else 'Invalid optimizer action.')
                 self.json_reply(dict(error=message),400)
             except Exception:
                 self.json_reply(dict(error='Local optimizer service unavailable. No action was confirmed.'),503)
@@ -1513,8 +1572,8 @@ def handler_for(dashboard):
                     or self.headers.get_all('Origin') != ['http://'+host]):
                 self.send_error(403, 'Same-origin requests only')
                 return
-            if self.path in (INPUT_API+'/prepare',INPUT_API+'/action'):
-                return self.input_mutation(self.path.endswith('/prepare'))
+            if self.path in (INPUT_API+'/preview',INPUT_API+'/prepare',INPUT_API+'/action'):
+                return self.input_request(self.path.removeprefix(INPUT_API+'/'))
             if self.path == SESSION_API+'/action':
                 self.session_action()
                 return
@@ -1646,7 +1705,7 @@ def main():
     parser.add_argument('--serve', action='store_true', help='serve the local dashboard in this terminal')
     control = parser.add_mutually_exclusive_group()
     control.add_argument('--inputs-dir', type=Path,
-                         help='open local Practice map/optional seed setup in a private run directory (requires --serve)')
+                         help='open local map/optional seed setup in a private run directory (requires --serve)')
     control.add_argument('--optimizer-session-config', type=Path,
                         help='enable offline optimizer controls from a trusted local config (requires --serve)')
     parser.add_argument('--no-open', action='store_true', help='print URL without opening a browser')
