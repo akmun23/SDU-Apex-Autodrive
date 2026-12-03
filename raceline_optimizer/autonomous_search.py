@@ -26,7 +26,7 @@ from command_ocp import (certify_witness, production_command_map, reported_clear
 DT = .025
 MIN_PACKETS = 30
 SCHEMA = 'sdu-apex-autonomous-search/v1'
-SPATIAL_PACKETS = 192
+MIN_SPATIAL_PACKETS, MAX_SPATIAL_PACKETS = 30, 512
 SPATIAL_BINDING_SCHEMA = 'sdu-certified-parent-policy/v2'
 SPATIAL_PROPOSAL_SCHEMA = 'sdu-spatial-same-time-proposal/v1'
 
@@ -135,7 +135,8 @@ def pinned_spatial_parent(binding, sha256, policy_report, contract):
             any(k not in info or info[k] != v for k, v in expected.items())):
         raise ValueError('spatial binding disagrees with witness, map, report or campaign policy')
     return dict(binding_sha256=sha256, policy_report_sha256=policy_hash,
-                pinned_parent_sha256=contract['seed_sha256'], policy='once-before-shortening/v1')
+                pinned_parent_sha256=contract['seed_sha256'], start_count=contract['start_count'],
+                policy='once-before-shortening/v2')
 
 
 def run_search(*, repo, witness, map_path, output, margin=.05, rear_slip_limit=None,
@@ -177,8 +178,10 @@ def run_search(*, repo, witness, map_path, output, margin=.05, rear_slip_limit=N
     if spatial_enabled:
         if spatial_read_receipt is None or spatial_preflight is None or spatial_binding is None:
             raise ValueError('spatial search requires producer, gate preflight, verifier and external parent binding')
-        if count != SPATIAL_PACKETS or output.is_relative_to(repo):
-            raise ValueError('spatial v5 requires exactly 192 packets and an outside-repo workspace')
+        if output.is_relative_to(repo):
+            raise ValueError('spatial search requires an outside-repo workspace')
+        if not MIN_SPATIAL_PACKETS <= count <= MAX_SPATIAL_PACKETS:
+            raise ValueError(f'spatial start requires {MIN_SPATIAL_PACKETS}–{MAX_SPATIAL_PACKETS} packets')
         spatial_binding = Path(spatial_binding).resolve()
         spatial_policy_report = (Path(spatial_policy_report).resolve() if spatial_policy_report is not None
                                  else witness.with_name('report.json'))
@@ -323,6 +326,9 @@ def run_search(*, repo, witness, map_path, output, margin=.05, rear_slip_limit=N
                 or receipt.get('result') not in ('candidate', 'no_improvement')
                 or file_hash(marker) != sha):
             raise ValueError('spatial producer did not emit a stable completed receipt')
+        pinned_count = contract['spatial']['start_count']
+        if type(receipt.get('hold_count')) is not int or receipt['hold_count'] != pinned_count:
+            raise ValueError('spatial receipt has the wrong packet count for the pinned parent')
         if receipt['result'] == 'candidate':
             raw = receipt.get('candidate')
             if not isinstance(raw, dict):
@@ -342,7 +348,7 @@ def run_search(*, repo, witness, map_path, output, margin=.05, rear_slip_limit=N
         # The baseline was freshly checked on the same frozen bytes. Its new
         # certificate can differ in audit paths; do not silently substitute it
         # for the explicitly bound, external policy report.
-        exact_output(Path(parent['witness']), frozen_witness, SPATIAL_PACKETS, winding)
+        exact_output(Path(parent['witness']), frozen_witness, contract['spatial']['start_count'], winding)
         active = state['active']
         if active and active.get('key') != 'spatial':
             raise ValueError('unexpected active job before the pinned spatial stage')
@@ -383,8 +389,8 @@ def run_search(*, repo, witness, map_path, output, margin=.05, rear_slip_limit=N
         result = dict(status=receipt['result'], directory=str(directory), receipt_sha256=receipt_sha,
                       parent_sha256=active['parent_sha256'], certified=False, selected=False)
         if proposed is not None:
-            replay, candidate = independently_check(proposed, SPATIAL_PACKETS, active,
-                                                     output/'spatial'/'outer-certificate')
+            replay, candidate = independently_check(
+                proposed, contract['spatial']['start_count'], active, output/'spatial'/'outer-certificate')
             verify_spatial_receipt(directory, receipt_sha)
             result.update(replay=replay,
                           replay_report=str(Path(active['certificate_dir'])/'report.json'),
@@ -703,7 +709,7 @@ def main():
     parser.add_argument('--duplicate-scout-retries', type=int, default=0,
                         help='allow this many extra exact repeats when deduplicating scouts')
     parser.add_argument('--no-placement', action='store_true', help='disable ordinary same-time placement proposals')
-    parser.add_argument('--spatial', action='store_true', help='opt in to one fixed-time v5 spatial stage')
+    parser.add_argument('--spatial', action='store_true', help='opt in to one same-time stage at the externally pinned starting count')
     parser.add_argument('--spatial-binding', type=Path, help='external v2 parent policy binding')
     parser.add_argument('--spatial-binding-sha256', help='independently retained expected binding SHA-256')
     parser.add_argument('--spatial-policy-report', type=Path, help='pinned report (default: report.json beside input)')
