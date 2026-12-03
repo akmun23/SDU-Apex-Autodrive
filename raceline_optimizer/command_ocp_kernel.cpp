@@ -127,6 +127,80 @@ const casadi_int *jac_sdu_command_prefix_sparsity_out(casadi_int) { return kPref
 int jac_sdu_command_prefix_work(casadi_int *a, casadi_int *r, casadi_int *i, casadi_int *w)
 { *a=2; *r=1; *i=0; *w=0; return 0; }
 
+// A single fixed packet, with terminal state followed by 6/12/18/24 ms poses.
+int sdu_command_packet(const double **a, double **r, casadi_int *, double *, int)
+{
+  UnitySourcePlantInputC in{};
+  UnitySourcePlantOutputC out{};
+  double poses[4][3];
+  if (!command_input(a[0], &in) ||
+      !unity_source_plant_command_packet_c(&in, &out, poses, nullptr, nullptr)) return 1;
+  if (!r[0]) return 0;
+  const double yaw = a[0][2], c = std::cos(yaw), s = std::sin(yaw);
+  const auto emit_pose = [&](int row, const double dx, const double dy, const double dyaw) {
+    r[0][row] = a[0][0]+c*dx-s*dy;
+    r[0][row+1] = a[0][1]+s*dx+c*dy;
+    r[0][row+2] = yaw+dyaw;
+  };
+  emit_pose(0, out.integrated_body_forward_displacement_m,
+      out.integrated_body_lateral_displacement_m, out.integrated_yaw_delta_rad);
+  for (int i = 0; i < 18; ++i) r[0][i+3] = out.state[i];
+  for (int i = 0; i < 4; ++i)
+    emit_pose(kNx+3*i, poses[i][0], poses[i][1], poses[i][2]);
+  return 0;
+}
+int jac_sdu_command_packet(const double **a, double **r, casadi_int *, double *, int)
+{
+  constexpr int rows = kNx+12;
+  UnitySourcePlantInputC in{};
+  UnitySourcePlantOutputC out{};
+  UnitySourcePlantSensitivityC sensitivity{};
+  double poses[4][3], tangents[4][3][20];
+  if (!command_input(a[0], &in) ||
+      !unity_source_plant_command_packet_c(&in, &out, poses, &sensitivity, tangents)) return 1;
+  if (!r[0]) return 0;
+  double *jac = r[0];
+  for (int i = 0; i < rows*kInput; ++i) jac[i] = 0.;
+  const double c = std::cos(a[0][2]), s = std::sin(a[0][2]);
+  const auto emit_pose = [&](int row, double dx, double dy,
+                             const double *adx, const double *ady, const double *adyaw) {
+    jac[row] = jac[rows+row+1] = jac[2*rows+row+2] = 1.;
+    jac[2*rows+row] = -s*dx-c*dy;
+    jac[2*rows+row+1] = c*dx-s*dy;
+    for (int lane = 0; lane < 20; ++lane) {
+      const int i = (lane+3)*rows+row;
+      jac[i] = c*adx[lane]-s*ady[lane];
+      jac[i+1] = s*adx[lane]+c*ady[lane];
+      jac[i+2] = adyaw[lane];
+    }
+  };
+  emit_pose(0, out.integrated_body_forward_displacement_m,
+      out.integrated_body_lateral_displacement_m, sensitivity.body_forward_displacement,
+      sensitivity.body_lateral_displacement, sensitivity.yaw_delta);
+  for (int i = 0; i < 18; ++i)
+    for (int lane = 0; lane < 20; ++lane)
+      jac[(lane+3)*rows+i+3] = sensitivity.state[i][lane];
+  for (int i = 0; i < 4; ++i)
+    emit_pose(kNx+3*i, poses[i][0], poses[i][1],
+        tangents[i][0], tangents[i][1], tangents[i][2]);
+  return 0;
+}
+casadi_int sdu_command_packet_n_in() { return 1; }
+casadi_int sdu_command_packet_n_out() { return 1; }
+const casadi_int *sdu_command_packet_sparsity_in(casadi_int) { return kInputSparsity; }
+const casadi_int *sdu_command_packet_sparsity_out(casadi_int)
+{ static const casadi_int shape[]{kNx+12, 1, 1}; return shape; }
+int sdu_command_packet_work(casadi_int *a, casadi_int *r, casadi_int *i, casadi_int *w)
+{ *a=1; *r=1; *i=0; *w=0; return 0; }
+casadi_int jac_sdu_command_packet_n_in() { return 2; }
+casadi_int jac_sdu_command_packet_n_out() { return 1; }
+const casadi_int *jac_sdu_command_packet_sparsity_in(casadi_int i)
+{ return i == 0 ? kInputSparsity : sdu_command_packet_sparsity_out(0); }
+const casadi_int *jac_sdu_command_packet_sparsity_out(casadi_int)
+{ static const casadi_int shape[]{kNx+12, kInput, 1}; return shape; }
+int jac_sdu_command_packet_work(casadi_int *a, casadi_int *r, casadi_int *i, casadi_int *w)
+{ *a=2; *r=1; *i=0; *w=0; return 0; }
+
 int sdu_command_rear_slip(const double **a, double **r, casadi_int *, double *, int)
 {
   UnitySourcePlantInputC in{};

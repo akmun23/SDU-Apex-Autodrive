@@ -1731,7 +1731,8 @@ bool step_interval(const UnitySourcePlantStateT<Scalar> &state,
                    UnitySourcePlantOutputT<Scalar> *output,
                    bool sensitivity_only = false,
                    std::array<std::array<Scalar, 2>, 25> *rear_slip_trace = nullptr,
-                   unsigned int substep_cap = 0)
+                   unsigned int substep_cap = 0,
+                   std::array<Vec3T<Scalar>, 4> *prefix_poses = nullptr)
 {
   if (!output || !scalar_finite(Scalar(duration_s)) || duration_s <= 0.0 ||
       duration_s > 0.2500001) return false;
@@ -1739,7 +1740,7 @@ bool step_interval(const UnitySourcePlantStateT<Scalar> &state,
       std::llround(duration_s / kDt));
   if (exact_steps == 0 || std::abs(exact_steps * kDt - duration_s) > 1.0e-8)
     return false;
-  if (rear_slip_trace && exact_steps != 25) return false;
+  if ((rear_slip_trace || prefix_poses) && exact_steps != 25) return false;
   UnitySourcePlantStateT<Scalar> current = state;
   UnitySourcePlantOutputT<Scalar> result{};
   Scalar integrated_forward_m = 0.0;
@@ -1779,6 +1780,9 @@ bool step_interval(const UnitySourcePlantStateT<Scalar> &state,
     integrated_lateral_m += kDt *
         (u_mid * yaw.sine + v_rear_mid * yaw.cosine);
     integrated_yaw_rad += kDt * yaw_rate_euler;
+    if (prefix_poses && (i + 1) % 6 == 0)
+      (*prefix_poses)[(i + 1) / 6 - 1] = {
+          integrated_forward_m, integrated_lateral_m, integrated_yaw_rad};
     for (std::size_t wheel = 0;
          wheel < maximum_positive_slip.size(); ++wheel) {
       maximum_positive_slip[wheel] = scalar_max(maximum_positive_slip[wheel],
@@ -1976,7 +1980,8 @@ static bool source_interval_sensitivities(
     const UnitySourcePlantSensitivitySeeds &seeds,
     UnitySourcePlantSensitivity *sensitivity,
     UnitySourcePlantRearSlipTrace *rear_slip_trace = nullptr,
-    unsigned int substep_cap = 0)
+    unsigned int substep_cap = 0,
+    UnitySourcePlantPrefixTangents *prefix_tangents = nullptr)
 {
   if (!sensitivity || !finite_state(state)) return false;
   *sensitivity = {};
@@ -2035,6 +2040,7 @@ static bool source_interval_sensitivities(
   }
 
   UnitySourcePlantOutputT<SourceDual<Width>> dual_output;
+  std::array<Vec3T<SourceDual<Width>>, 4> prefix_poses;
   if (rear_slip_trace) {
     std::array<std::array<SourceDual<Width>, 2>, 25> dual_slip;
     if (!step_interval(dual_state, dual_input, duration_s, &dual_output, true, &dual_slip))
@@ -2049,7 +2055,17 @@ static bool source_interval_sensitivities(
     }
   } else if (!step_interval(dual_state, dual_input, duration_s, &dual_output, true,
                             static_cast<std::array<std::array<SourceDual<Width>, 2>, 25> *>(nullptr),
-                            substep_cap)) {
+                            substep_cap, prefix_tangents ? &prefix_poses : nullptr)) {
+    return false;
+  }
+  if constexpr (Width == 20) {
+    if (prefix_tangents)
+      for (std::size_t sample = 0; sample < 4; ++sample)
+        for (std::size_t component = 0; component < 3; ++component)
+          for (std::size_t lane = 0; lane < Width; ++lane)
+            (*prefix_tangents)[sample][component][lane] =
+                prefix_poses[sample][component].derivative[lane];
+  } else if (prefix_tangents) {
     return false;
   }
   for (std::size_t wheel = 0; wheel < 4; ++wheel) {
@@ -2111,6 +2127,26 @@ static bool source_interval_sensitivities(
         dual_output.integrated_yaw_delta_rad.derivative[lane];
   }
   return true;
+}
+
+bool unity_source_plant_command_packet(
+    const UnitySourcePlantState &state, const UnitySourcePlantInput &input,
+    UnitySourcePlantOutput *output, UnitySourcePlantPrefixPoses *poses,
+    UnitySourcePlantSensitivity *sensitivity, UnitySourcePlantPrefixTangents *tangents)
+{
+  if (!output || !poses || bool(sensitivity) != bool(tangents) ||
+      !(input.throttle_normalized >= .001 && input.throttle_normalized <= 1.))
+    return false;
+  if (!step_interval(state, input, .025, output, false,
+      static_cast<std::array<std::array<double, 2>, 25> *>(nullptr), 0, poses))
+    return false;
+  if (!sensitivity) return true;
+  UnitySourcePlantSensitivitySeeds seeds{};
+  for (std::size_t i = 0; i < 18; ++i) seeds.state[i][i] = 1.;
+  seeds.steering_target[18] = 1.;
+  seeds.throttle[19] = 1.;
+  return source_interval_sensitivities<20>(state, input, .025, seeds,
+      sensitivity, nullptr, 0, tangents);
 }
 
 bool unity_source_plant_rear_slip_trace(

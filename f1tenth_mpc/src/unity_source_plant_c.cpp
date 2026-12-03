@@ -119,6 +119,42 @@ extern "C" int unity_source_plant_step_c(
   return 1;
 }
 
+extern "C" int unity_source_plant_command_packet_c(
+    const UnitySourcePlantInputC *input, UnitySourcePlantOutputC *output,
+    double poses[4][3], UnitySourcePlantSensitivityC *sensitivity,
+    double tangents[4][3][20])
+{
+  if (!input || !output || !poses || bool(sensitivity) != bool(tangents)) return 0;
+  auto state = from_c(input->state, input->suspension_history_initialized);
+  std::copy_n(input->wheel_rotation_angle_rad, 4, state.wheel_rotation_angle_rad.begin());
+  const f1tenth_mpc::UnitySourcePlantInput command{
+      input->steering_target_rad, input->throttle_normalized};
+  f1tenth_mpc::UnitySourcePlantOutput terminal;
+  f1tenth_mpc::UnitySourcePlantPrefixPoses prefix;
+  f1tenth_mpc::UnitySourcePlantSensitivity deriv;
+  f1tenth_mpc::UnitySourcePlantPrefixTangents prefix_deriv;
+  if (!f1tenth_mpc::unity_source_plant_command_packet(state, command, &terminal, &prefix,
+      sensitivity ? &deriv : nullptr, sensitivity ? &prefix_deriv : nullptr))
+    return 0;
+  to_c(terminal, output);
+  for (std::size_t sample = 0; sample < 4; ++sample)
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+      poses[sample][axis] = prefix[sample][axis];
+      if (tangents)
+        std::copy_n(prefix_deriv[sample][axis].begin(), 20, tangents[sample][axis]);
+    }
+  if (sensitivity) {
+    // Only the 20 active optimizer lanes are populated.
+    *sensitivity = {};
+    for (std::size_t i = 0; i < 18; ++i)
+      std::copy_n(deriv.state[i].begin(), 20, sensitivity->state[i]);
+    std::copy_n(deriv.body_forward_displacement.begin(), 20, sensitivity->body_forward_displacement);
+    std::copy_n(deriv.body_lateral_displacement.begin(), 20, sensitivity->body_lateral_displacement);
+    std::copy_n(deriv.yaw_delta.begin(), 20, sensitivity->yaw_delta);
+  }
+  return 1;
+}
+
 extern "C" int unity_source_plant_rear_slip_trace_c(
     const UnitySourcePlantInputC *input, double slip[50], double jacobian[50][20])
 {

@@ -239,6 +239,15 @@ bool unity_source_plant_step_with_sensitivities(
     UnitySourcePlantSensitivity *sensitivity,
     unsigned int force_substep_cap = 0);
 
+// Command optimizer only: 6/12/18/24 ms integrated body poses and 25 ms terminal.
+// Optional tangents use the active branch for state[0..17], steer, throttle.
+using UnitySourcePlantPrefixPoses = std::array<std::array<double, 3>, 4>;
+using UnitySourcePlantPrefixTangents = std::array<std::array<std::array<double, 20>, 3>, 4>;
+bool unity_source_plant_command_packet(
+    const UnitySourcePlantState &state, const UnitySourcePlantInput &input,
+    UnitySourcePlantOutput *output, UnitySourcePlantPrefixPoses *poses,
+    UnitySourcePlantSensitivity *sensitivity, UnitySourcePlantPrefixTangents *tangents);
+
 }  // namespace f1tenth_mpc
 
 #endif
