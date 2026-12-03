@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import signal
 import time
+from zipfile import BadZipFile
 
 import numpy as np
 
@@ -141,6 +142,79 @@ def reopen_budget_limited_attempts(state):
     state['attempts'] = retained
 
 
+def predictor_resume_checkpoint(path, contract, incumbent_hash, count):
+    """Reuse only a compatible, finite primal on the same incumbent/map/plant."""
+    try:
+        with np.load(path, allow_pickle=False) as saved:
+            fraction = np.asarray(saved['fraction'])
+            state, controls = saved['state'], saved['controls']
+            sectors = contract['time_sectors']
+            return (str(saved['schema'].item()) == 'source-time-predictor/v1' and
+                    str(saved['seed_sha256'].item()) == incumbent_hash and
+                    str(saved['source_sha256'].item()) == contract['source_sha256'] and
+                    str(saved['map_sha256'].item()) == contract['map_sha256'] and
+                    str(saved['map_metadata_sha256'].item()) ==
+                        (contract['map_metadata_sha256'] or '') and
+                    (int(saved['time_sectors'].item()) if 'time_sectors' in saved else 1) == sectors and
+                    state.shape == (21, count+1) and controls.shape == (2, count) and
+                    fraction.size == sectors and np.isfinite(state).all() and
+                    np.isfinite(controls).all() and np.isfinite(fraction).all() and
+                    np.all((0. <= fraction) & (fraction <= 1.)))
+    except (OSError, ValueError, KeyError, TypeError, EOFError, BadZipFile):
+        return False
+
+
+def reopen_budget_limited_predictor(state, previous, requested, output):
+    """Queue one warm retry for the current incumbent when its limiting cap rose."""
+    if (not state.get('best_witness') or state.get('active_predictor') or
+            state.get('predictor_retry') or state['status'] in
+            ('target_reached', 'search_domain_reached')):
+        return False
+    incumbent = Path(state['best_witness'])
+    incumbent_hash = file_hash(incumbent)
+    stored = state.get('time_predictions', {})
+    report = stored.get(incumbent_hash) or {}
+    # Do not replace a usable proposal or rerun a completed comparison that
+    # already found the candidate worse than plain resampling.
+    if report.get('status') != 'no_time_proposal' or report.get('retained_shorter_proposals', 0):
+        return False
+    reason = report.get('termination_reason') or report.get('ipopt_status')
+    budget_key = {'Maximum_Iterations_Exceeded': 'iterations',
+                  'time_stagnation': 'stagnation_iterations'}.get(reason)
+    if not budget_key or requested[budget_key] <= previous[budget_key]:
+        return False
+
+    count = source_count(incumbent)
+    location = state.get('time_prediction_outputs', {}).get(incumbent_hash)
+    candidates = ([Path(location)] if location else
+                  sorted((output/f'time_from{count:03d}').glob('solve*')))
+
+    # v1 campaign files did not persist the predictor directory. Recover it
+    # only if the saved report exactly matches a unique completed run.
+    matching = []
+    for candidate in candidates:
+        try:
+            if json.loads((candidate/'report.json').read_text()) == report:
+                matching.append(candidate)
+        except (OSError, ValueError):
+            continue
+    if len(matching) != 1:
+        return False
+    prior = matching[0]
+    checkpoint = prior/'best_predictor.npz'
+    if not predictor_resume_checkpoint(checkpoint, requested, incumbent_hash, count):
+        return False
+
+    state.setdefault('time_prediction_history', []).append(dict(
+        incumbent_sha256=incumbent_hash, output=str(prior), report=report,
+        previous_budget=previous[budget_key], requested_budget=requested[budget_key],
+        limiting_budget=budget_key))
+    state['predictor_retry'] = dict(incumbent_sha256=incumbent_hash,
+                                    resume_checkpoint=str(checkpoint))
+    del stored[incumbent_hash]
+    return True
+
+
 def run_campaign(*, repo, seed, map_path, output, target_seconds=4.7,
                  phases=8, workers=8, iterations=1500, stagnation_iterations=250,
                  refinements=6, resume=False, include_packet_starts=True,
@@ -226,7 +300,7 @@ def run_campaign(*, repo, seed, map_path, output, target_seconds=4.7,
         return solve(**kwargs)
 
     def time_prediction(incumbent, old_count):
-        """One time-objective proposal per incumbent, always followed by exact repair."""
+        """Cache proposals per incumbent; warm retry only after an eligible budget increase."""
         ident = file_hash(incumbent)
         stored = state.setdefault('time_predictions', {})
         if ident in stored:
@@ -234,20 +308,30 @@ def run_campaign(*, repo, seed, map_path, output, target_seconds=4.7,
         active = state.get('active_predictor')
         parent = output/f'time_from{old_count:03d}'
         destination = unused_directory(parent/'solve')
-        resume_checkpoint = None
+        retry = state.get('predictor_retry') or {}
+        resume_checkpoint = (Path(retry['resume_checkpoint'])
+                             if retry.get('incumbent_sha256') == ident else None)
+        outputs = state.setdefault('time_prediction_outputs', {})
         if active and active['incumbent_sha256'] == ident:
             previous = Path(active['output'])
             if (previous/'report.json').exists():
                 stored[ident] = json.loads((previous/'report.json').read_text())
+                outputs[ident] = str(previous)
                 state.pop('active_predictor', None)
                 save()
                 return stored[ident]
+            if active.get('resume_checkpoint'):
+                resume_checkpoint = Path(active['resume_checkpoint'])
             for name in ('best_time_candidate.npz', 'best_predictor.npz'):
                 if (previous/name).exists():
                     resume_checkpoint = previous/name
                     break
         state['active_predictor'] = dict(incumbent_sha256=ident,
             output=str(destination), seed=str(incumbent))
+        if resume_checkpoint is not None:
+            state['active_predictor']['resume_checkpoint'] = str(resume_checkpoint)
+        if retry.get('incumbent_sha256') == ident:
+            state.pop('predictor_retry')
         save()
         event('minimum_time_prediction', source_lap_s=old_count*.025,
               output=str(destination), source_certified=False)
@@ -259,6 +343,7 @@ def run_campaign(*, repo, seed, map_path, output, target_seconds=4.7,
             cancel_requested=cancel_requested, resume_checkpoint=resume_checkpoint,
             time_sectors=time_sectors, **margin_kwargs)
         stored[ident] = report
+        outputs[ident] = str(destination)
         state.pop('active_predictor', None)
         save()
         event('time_prediction_finished', status=report['status'],
@@ -415,12 +500,15 @@ def run_campaign(*, repo, seed, map_path, output, target_seconds=4.7,
                     previous=state['contract'], requested=contract, epoch_s=time.time()))
                 state['contract'] = contract
                 reopen_budget_limited_attempts(state)
-                if state.get('retry_starts') and state['status'] == 'plateau':
+                predictor_reopened = (hybrid_time and reopen_budget_limited_predictor(
+                    state, previous_contract, contract, output))
+                if (state.get('retry_starts') or predictor_reopened) and state['status'] == 'plateau':
                     state['status'] = 'running'
                 save()
                 event('budgets_increased', iterations=iterations,
                       stagnation_iterations=stagnation_iterations,
-                      reopened=len(state.get('retry_starts', {})))
+                      reopened=len(state.get('retry_starts', {})),
+                      predictor_reopened=predictor_reopened)
             elif state['contract'] != contract:
                 # Record the default margin without invalidating a matching campaign.
                 state['contract'] = contract
@@ -470,7 +558,9 @@ def run_campaign(*, repo, seed, map_path, output, target_seconds=4.7,
             improved = False
             starts = search_starts(counts, rotations, old_count, include_packet_starts)
             prediction = state.get('time_predictions', {}).get(file_hash(incumbent))
-            if hybrid_time and state.get('active_predictor'):
+            pending_retry = state.get('predictor_retry') or {}
+            if hybrid_time and (state.get('active_predictor') or
+                                pending_retry.get('incumbent_sha256') == file_hash(incumbent)):
                 prediction = time_prediction(incumbent, old_count)
             if prediction and prediction.get('status') == 'uncertified_time_proposal':
                 suggested = max(minimum, prediction['proposed_intervals'])
