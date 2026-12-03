@@ -130,3 +130,16 @@ python3 raceline_optimizer/autonomous_search.py \
 If the checked parent report is not beside the witness, use `--spatial-policy-report FILE`. Check the first validation reported `source_witness_passed` before sealing. Seal is a separate explicit trust step, not a fallback for a rejected or missing pin; the experimental runner verifies the pinned native cache before its first replay. A moved or changed checkout/compiler/cache may need a new independently verified and sealed parent.
 
 Pass `--resume` with the same arguments after interruption. The spatial receipt is checkpointed under `spatial/`; `search.json` shows its independent replay and whether its candidate became best. A completed receipt is reverified, not regenerated. A missing, changed or incompatible pin or receipt fails closed. No result here certifies Unity behaviour or deploys a reference.
+
+### After an update to the exact command model
+
+The offline optimizer shares the fixed-tick rollout and sensitivities between
+the four standard footprint poses and the terminal equality. The independent
+1 ms replay remains separate. This changes the source digest: existing
+campaigns refuse to resume rather than mix model provenance.
+
+Use a fresh output directory and the prior best witness as your input seed.
+Repeat validation with the same map, wall margin and rear-slip policy. Check
+that the fresh `report.json` has `status: source_witness_passed` before using
+the exported witness. For `--spatial`, use the fresh report to create a new
+seal in the updated checkout. Do not edit old manifests or reuse an old seal.

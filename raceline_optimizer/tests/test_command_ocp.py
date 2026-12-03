@@ -73,6 +73,35 @@ def test_command_kernel_matches_production_map_pose_and_all_physical_states(maps
             np.testing.assert_allclose(jac[:, column], finite, rtol=.005, atol=.003)
 
 
+def test_fused_packet_matches_literal_prefixes_terminal_and_jacobian():
+    root = Path(__file__).resolve().parents[2]
+    build = root/'build_task/command_ocp'
+    function, digest = production_command_map(root, build)
+    packet = command_ocp.production_command_packet(build, digest)
+    z = ca.MX.sym('packet_input', 23, 4)
+    baseline = ca.vertcat(mapped_transition(function, 4, 1)(z), *[
+        production_fixed_prefix(root, build, digest, z, tick)[:3, :]
+        for tick in (6, 12, 18, 24)])
+    fused = mapped_transition(packet, 4, 1)(z)
+    ref_jac = ca.jacobian(ca.vec(baseline), ca.vec(z))
+    fused_jac = ca.jacobian(ca.vec(fused), ca.vec(z))
+    assert packet.sparsity_in(0).shape == (23, 1)
+    assert packet.sparsity_out(0).shape == (33, 1)
+    assert ref_jac.sparsity() == fused_jac.sparsity()
+    compare = ca.Function('packet_parity', [z], [baseline, fused, ref_jac, fused_jac])
+    plant = SourcePlant(root, build)
+    positions = []
+    for speed, rack, q in ((3., .2, .08), (5.-1.e-8, -.3, .001),
+                           (5.+1.e-8, .3, 1.), (12., -.2, .12)):
+        plant.reset(1., -2., .7, speed)
+        plant.step(rack, q)
+        positions.append(np.r_[plant.state.x, plant.state.y, plant.state.yaw,
+                               plant.input.state[:18], -rack, q])
+    reference, packet_result, reference_jac, packet_jac = compare(np.stack(positions, axis=1))
+    np.testing.assert_array_equal(reference, packet_result)
+    np.testing.assert_array_equal(reference_jac.nonzeros(), packet_jac.nonzeros())
+
+
 def test_kernel_rejects_zero_brake_mode(maps):
     function, _, plant, _ = maps
     plant.reset(0., 0., 0., 5.)

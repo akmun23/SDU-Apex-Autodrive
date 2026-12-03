@@ -275,6 +275,12 @@ def production_fixed_prefix(repo, build, digest, packed, tick, *, workers=1):
     return mapped_transition(prefix, columns, workers)(inputs)
 
 
+def production_command_packet(build, digest):
+    """Fixed 25 ms terminal state and XY/yaw at 6, 12, 18 and 24 ms."""
+    library = Path(build).resolve()/f'command_ocp_{digest[:20]}.so'
+    return ca.external('sdu_command_packet', str(library))
+
+
 def production_rear_slip(build, digest):
     """50 signed slips: RL, RR at each of a packet's 25 literal source ticks."""
     library = Path(build).resolve()/f'command_ocp_{digest[:20]}.so'
@@ -714,16 +720,24 @@ def command_problem(repo, function, digest, initial_x, initial_u, winding, grid,
         # Two signed inequalities avoid abs/max kinks and smoothing bias.
         # Normalize so IPOPT's feasibility tolerance is relative to the limit.
         opti.subject_to(opti.bounded(-1., ca.vec(slip)/rear_slip_limit, 1.))
-    mapped = mapped_transition(function, count, workers)(packed)
-    prefix24 = production_fixed_prefix(repo, repo/'build_task/command_ocp', digest,
-                                       packed, 24, workers=workers)
+    build = repo/'build_task/command_ocp'
     fraction = None
     if time_predictor:
+        # The predictor needs the complete 24 ms state, not just its pose.
+        mapped = mapped_transition(function, count, workers)(packed)
+        prefix24 = production_fixed_prefix(repo, build, digest, packed, 24, workers=workers)
+        prefix_poses = [production_fixed_prefix(repo, build, digest, packed, tick,
+                                               workers=workers)[:3, :]
+                        for tick in (6, 12, 18)] + [prefix24[:3, :]]
         fraction = opti.variable(time_sectors)
         opti.subject_to(opti.bounded(0., fraction, 1.))
         opti.set_initial(fraction, 1.)  # incumbent is an exact feasible endpoint
         fractions = ca.mtimes(ca.DM(periodic_sector_weights(count,time_sectors)),fraction)
         mapped = prefix24+ca.repmat(fractions.T,21,1)*(mapped-prefix24)
+    else:
+        packet = mapped_transition(production_command_packet(build, digest), count, workers)(packed)
+        mapped = packet[:21, :]
+        prefix_poses = [packet[row:row+3, :] for row in (21, 24, 27, 30)]
     opti.subject_to(ca.vec((x[:, 1:]-mapped)/scales[:, 1:]) == 0.)
     periodic_delta = x[:, -1]-x[:, 0]
     periodic_delta[2] -= 2*math.pi*winding
@@ -744,10 +758,7 @@ def command_problem(repo, function, digest, initial_x, initial_u, winding, grid,
     opti.subject_to(ca.dot(x[:2, 0]-initial_x[:2, 0], tangent) == 0.)
     # Use source prefixes to catch wall-margin violations between 25 ms nodes;
     # linearly interpolated poses can miss the vehicle motion.
-    pose_parts = [x[:3, :], *[
-        production_fixed_prefix(repo, repo/'build_task/command_ocp', digest, packed,
-                                tick, workers=workers)[:3, :]
-        for tick in (6, 12, 18)], prefix24[:3, :]]
+    pose_parts = [x[:3, :], *prefix_poses]
     for interval, tick in clearance_cuts:
         if not isinstance(interval, int) or not 0 <= interval < count:
             raise ValueError('invalid clearance-cut interval')

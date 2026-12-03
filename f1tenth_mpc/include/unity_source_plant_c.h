@@ -112,6 +112,13 @@ int unity_source_plant_step_c(const UnitySourcePlantInputC *input,
                               double duration_s,
                               UnitySourcePlantOutputC *output);
 
+/* Fixed 6/12/18/24 ms body pose prefixes and 25 ms terminal. Optional paired
+ * derivatives in state[0..17], steering, throttle order. */
+int unity_source_plant_command_packet_c(
+    const UnitySourcePlantInputC *input, UnitySourcePlantOutputC *output,
+    double poses[4][3], UnitySourcePlantSensitivityC *sensitivity,
+    double tangents[4][3][20]);
+
 /* Optional 25 ms trace, rows tick*2 + rear wheel (RL, RR), ticks 0..24.
  * Slip is WheelHit.sidewaysSlip at each 1 ms tick's final vehicle substep,
  * exactly as step_c(..., .001) reports. Jacobian columns: state[0..17],

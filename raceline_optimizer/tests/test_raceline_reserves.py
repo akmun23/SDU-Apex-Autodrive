@@ -158,7 +158,8 @@ def test_command_problem_adds_only_enabled_signed_tick_bounds(tmp_path, monkeypa
     point = ca.SX.sym('point', 2)
     wall = ca.Function('wall_fixture', [point], [point[0]+1.])
     monkeypatch.setattr(ocp, 'clearance_interpolant', lambda grid: wall)
-    monkeypatch.setattr(ocp, 'production_fixed_prefix', lambda a,b,c,packed,*args,**kw: packed[:21, :])
+    packet = ca.Function('packet_fixture', [p], [ca.vertcat(p[:21], ca.repmat(p[:3], 4, 1))])
+    monkeypatch.setattr(ocp, 'production_command_packet', lambda *args: packet)
     monkeypatch.setattr(ocp, 'production_rear_slip',
                         lambda *a: slip if enabled else pytest.fail('option off'))
     state, controls = np.zeros((21, 3)), np.full((2, 2), .05)
