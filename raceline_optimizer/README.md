@@ -51,3 +51,48 @@ described in [../docs/raceline-optimization.md](../docs/raceline-optimization.md
 ```bash
 cd raceline_optimizer && .venv/bin/python -m pytest
 ```
+
+## Unattended search from a certified witness
+
+Use the autonomous optimizer to search further from an existing witness without
+choosing every duration or restart by hand. Keep each campaign in its own output
+directory. The tool preserves the best source-certified result, the history
+of other attempts and their logs; it does not edit the checked-in race line
+or deploy a reference.
+
+The search prefers a lower certified lap time. At equal duration, greater
+minimum footprint clearance in the same model and gate is an improvement.
+Bounded rigid placement is a same-duration candidate generator; unchanged
+fresh source checks decide whether any candidate gets accepted. An exhausted
+budget or a plateau is not a proof of global optimality.
+
+From the repository root, with the optimizer's Python requirements installed:
+
+```sh
+python3 raceline_optimizer/autonomous_search.py \
+  --witness f1tenth_planning/trajectories/practice/witness.npz \
+  --map f1tenth_planning/maps/practice.pgm \
+  --output build_task/autonomous-practice
+```
+
+Add `--resume` to the same invocation after an interruption. Keep the same
+source, input witness, map/metadata, and budget settings for that campaign.
+Read `best.json` in the output directory to find the verified witness and its
+report; `search.json` contains the run status and attempted alternatives.
+The result is source-model validation, not a Unity or MPC track test.
+
+Watch that workspace in a separate terminal:
+
+```sh
+python3 tools/raceline/optimizer_dashboard.py build_task/autonomous-practice --serve
+```
+
+Open `http://127.0.0.1:8765/` on that computer. The dashboard reads saved
+progress and shows the search round, recent replay failures and best
+source-certified witness. It neither starts the optimizer nor proves that
+the saved process is still alive.
+
+This entry point uses bounded same-time placement, breadth-first duration
+scouts and selected warm continuations. After a stall it widens to untried
+durations until its configured round budget. It does not enable experimental
+spatial/homotopy adapters by default.
