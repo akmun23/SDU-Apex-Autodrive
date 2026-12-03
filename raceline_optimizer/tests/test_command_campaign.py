@@ -1,4 +1,5 @@
 """Search orchestration fixtures, not synthetic claims about vehicle plant_library."""
+import hashlib
 import json
 from pathlib import Path
 
@@ -476,6 +477,93 @@ def test_interrupted_time_predictor_resumes_checkpoint_before_exact_repair(setup
                          certify=checked, hybrid_time=True, predict=resume, resume=True)
     assert state['status'] == 'target_reached'
     assert state['attempts'][-1]['key'].endswith('time-predictor')
+
+
+def stopped_predictor(kwargs, reason, *, checkpoint_seed=None, degraded=False):
+    """Report a real-format cache entry and the incumbent-specific warm primal."""
+    report = predictor_report(kwargs, proposal=False)
+    report.update(termination_reason=reason,
+                  retained_shorter_proposals=int(degraded))
+    out = kwargs['output']
+    (out/'report.json').write_text(json.dumps(report))
+    seed, grid = kwargs['command_seed'], kwargs['map_path']
+    with np.load(seed, allow_pickle=False) as dat:
+        np.savez(out/'best_predictor.npz', schema='source-time-predictor/v1',
+            state=dat['state'], controls=dat['controls'],
+            fraction=np.ones(kwargs['time_sectors']), time_sectors=kwargs['time_sectors'],
+            source_sha256='fixture-source', source_certified=False,
+            seed_sha256=checkpoint_seed or hashlib.sha256(seed.read_bytes()).hexdigest(),
+            map_sha256=hashlib.sha256(grid.read_bytes()).hexdigest(),
+            map_metadata_sha256='')
+    return report
+
+
+@pytest.mark.parametrize('limited,key,legacy', [
+    ('Maximum_Iterations_Exceeded', 'iterations', False),
+    ('time_stagnation', 'stagnation_iterations', True),
+])
+def test_budget_raised_retries_predictor_checkpoint_once_without_overwriting_history(
+        setup, limited, key, legacy):
+    calls = []
+
+    def predict(**kwargs):
+        calls.append(kwargs)
+        return stopped_predictor(kwargs, limited)
+
+    settings = dict(setup, certify=checked, hybrid_time=True, predict=predict,
+                    solve=lambda **kw: solver_report(kw, passed=False, residual=.1))
+    first = run_campaign(**settings)
+    old = calls[0]['output']/'report.json'
+    first_report = old.read_bytes()
+    assert first['status'] == 'plateau'
+    assert run_campaign(**settings, resume=True)['status'] == 'plateau'
+    assert len(calls) == 1
+
+    # Increasing the other cap does not unblock this termination reason.
+    other = 'stagnation_iterations' if key == 'iterations' else 'iterations'
+    settings[other] += 5
+    assert run_campaign(**settings, resume=True)['status'] == 'plateau'
+    assert len(calls) == 1
+
+    if legacy:
+        path = setup['output']/'campaign.json'
+        old_state = json.loads(path.read_text())
+        old_state.pop('time_prediction_outputs')
+        path.write_text(json.dumps(old_state))
+    settings[key] += 5
+    state = run_campaign(**settings, resume=True)
+
+    assert state['status'] == 'plateau' and len(calls) == 2
+    assert calls[-1]['resume_checkpoint'] == old.with_name('best_predictor.npz')
+    assert calls[-1]['output'] != old.parent
+    assert old.read_bytes() == first_report
+    history, = state['time_prediction_history']
+    assert history['report'] == json.loads(first_report)
+    assert history['output'] == str(old.parent)
+    assert history['limiting_budget'] == key
+    assert history['requested_budget'] == settings[key]
+    assert run_campaign(**settings, resume=True)['status'] == 'plateau'
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize('reason,degraded,checkpoint_seed', [
+    ('Solve_Succeeded', False, None),
+    ('Maximum_Iterations_Exceeded', True, None),
+    ('Maximum_Iterations_Exceeded', False, 'different incumbent'),
+])
+def test_budget_raise_does_not_repeat_converged_degraded_or_incompatible_predictor(
+        setup, reason, degraded, checkpoint_seed):
+    calls = []
+    def predict(**kwargs):
+        calls.append(kwargs)
+        return stopped_predictor(kwargs, reason, checkpoint_seed=checkpoint_seed,
+                                 degraded=degraded)
+    settings = dict(setup, certify=checked, hybrid_time=True, predict=predict,
+                    solve=lambda **kw: solver_report(kw, passed=False, residual=.1))
+    assert run_campaign(**settings)['status'] == 'plateau'
+    settings.update(iterations=200, stagnation_iterations=40)
+    assert run_campaign(**settings, resume=True)['status'] == 'plateau'
+    assert len(calls) == 1
 
 
 def test_plateau_tries_both_packet_and_time_objectives_from_distinct_elites(
