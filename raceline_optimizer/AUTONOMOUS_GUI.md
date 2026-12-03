@@ -1,20 +1,46 @@
 # Unattended Practice optimization
 
-The local dashboard can start an offline warm search from an independently checked
-Practice raceline. Once configured, press **Start** once. The browser does not
-dispatch individual attempts and can be closed while the host and worker remain
-running. The dashboard can be reopened against the same session.
+The local dashboard can start an offline Practice search from just a map or
+with an optional source-model seed. Press **Start** once after preparing your
+inputs. The browser does not dispatch individual attempts and can be closed
+while the host and worker remain running.
 
-This mode does not move a live raceline, run IROS, or validate Unity or hardware
-performance. It uses the repository's certified Practice strategies: shorter
-command-sequence scouts, alternate initialization, same-time geometry search,
-and one targeted recovery when the independent replay supports it. The newer
-experimental free-timing solver is not connected to this mode yet. A supported
-policy reaching its exploration limit is not a proof of global optimality.
-The search runs one native solver at a time; it does not claim optimal use of all
-CPU cores or enable research-only accelerators implicitly.
+Neither mode moves a live raceline, runs IROS, or validates Unity or hardware
+performance. The current workers run one native solver at a time; they do not
+claim optimal use of all CPU cores. The experimental free-timing solver is not
+connected. A search or work limit is not a proof of global optimality.
 
-## Set up once
+## Start with the map picker
+
+From the checkout, using the optimizer's installed Python environment:
+
+```sh
+python3 tools/raceline/optimizer_dashboard.py --serve \
+  --inputs-dir "$HOME/.sdu-apex-optimizer"
+```
+
+Open `http://127.0.0.1:8765`. Choose **Use the included Practice map** or
+supply the approved Practice `PGM` and its matching metric `YAML`. Optionally
+choose a native command-witness `NPZ` as a seed. Leave that option off for
+a map-only start. A CSV raceline is not a native witness in this UI.
+
+**Prepare inputs** freezes a private copy without starting work. Check whether the
+run is marked map-only or seeded and press **Start**. The worker does not need
+the page to stay open or an AI to choose the next attempt. An uploaded seed
+does not count as a result until the worker independently checks it on the
+selected map. A new accepted input revision gets a new directory; pause a running
+revision before changing its inputs. Previously saved results are not overwritten.
+
+This initial picker accepts the approved Practice raster and matching metrics,
+not unreviewed alternate maps or IROS. Preserve your original map files. Elapsed
+milestones refer to verified source-model laps and include setup; “not reached”
+does not prove a global bound. If a worker or computer stops, select the same
+state directory again and use **Resume** rather than preparing over the old run.
+
+## Advanced: set up the pinned warm search once
+
+This separate mode starts a bounded shorter-time and geometry campaign from an
+already independently verified warm parent.
 
 Run from the root of your trusted checkout using the optimizer's Python
 environment. The session, source witness, report and binding must stay on the

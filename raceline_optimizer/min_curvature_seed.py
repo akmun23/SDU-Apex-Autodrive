@@ -84,24 +84,62 @@ def _footprint_clearance_grid(grid: MapGrid, xy: np.ndarray, heading: np.ndarray
                               offsets: np.ndarray, margin: float,
                               chunk_size: int = 24) -> np.ndarray:
     """Clearance for all normal offsets, using the mapped vehicle perimeter."""
-    n = len(xy)
-    result = np.empty((n, len(offsets)), dtype=np.float64)
+    normal, body = _footprint_geometry(heading)
+    return _clearance_offsets(grid, xy, normal, body, offsets, margin, chunk_size)
+
+
+def _footprint_geometry(heading):
     cos_h, sin_h = np.cos(heading), np.sin(heading)
     local = _FOOTPRINT_LOCAL
     local_x = cos_h[:, None] * local[None, :, 0] - sin_h[:, None] * local[None, :, 1]
     local_y = sin_h[:, None] * local[None, :, 0] + cos_h[:, None] * local[None, :, 1]
-    normal = np.column_stack((-sin_h, cos_h))
+    return np.column_stack((-sin_h, cos_h)), np.stack((local_x, local_y), axis=-1)
+
+
+def _clearance_offsets(grid, xy, normal, body, offsets, margin, chunk_size=24):
+    n = len(xy)
+    result = np.empty((n, len(offsets)), dtype=np.float64)
     for begin in range(0, n, chunk_size):
         end = min(n, begin + chunk_size)
         base = xy[begin:end, None, None, :] + (
             offsets[None, :, None, None] * normal[begin:end, None, None, :])
-        body = np.stack((local_x[begin:end], local_y[begin:end]), axis=-1)
-        probes = base + body[:, None, :, :]
+        probes = base + body[begin:end, None, :, :]
         values = np.asarray(grid.distance(probes.reshape(-1, 2))).reshape(
-            end - begin, len(offsets), len(local))
+            end - begin, len(offsets), len(_FOOTPRINT_LOCAL))
         result[begin:end] = (np.min(values, axis=2)
                              - _FOOTPRINT_UNSAMPLED_CORRECTION - margin)
     return result
+
+
+def _connected_offset_bounds(grid, xy, heading, offsets, margin, *, batch=8):
+    """Sample outwards, not across the whole track width after a wall.
+
+    The consumed corridor is the connected run of nonnegative offsets around
+    the zero placement. A failed side is permanently done even if a different
+    free lane exists farther out. Every probe up to the first failure is still
+    evaluated with the unmodified complete perimeter/clearance interpolation.
+    """
+    if batch < 1:
+        raise ValueError('offset batch must be positive')
+    zero = int(np.argmin(np.abs(offsets)))
+    if np.abs(offsets[zero]) > 1.e-10:
+        raise ValueError('Offset grid must include zero')
+    normal, body = _footprint_geometry(heading)
+    values = np.full((len(xy),len(offsets)), np.nan)
+    values[:,zero:zero+1] = _clearance_offsets(grid,xy,normal,body,offsets[zero:zero+1],margin)
+    if np.all(values[:,zero] >= 0.):
+        for sequence in (np.arange(zero-1,-1,-1), np.arange(zero+1,len(offsets))):
+            active = np.arange(len(xy))
+            for begin in range(0,len(sequence),batch):
+                if not active.size:
+                    break
+                block = sequence[begin:begin+batch]
+                exact = _clearance_offsets(grid,xy[active],normal[active],body[active],offsets[block],margin)
+                values[np.ix_(active,block)] = exact
+                active = active[np.all(exact >= 0.,axis=1)]
+    # Unknown entries only follow an already observed unsafe placement and
+    # cannot affect the dense routine's result, including station error order.
+    return _safe_offset_bounds(values,offsets)
 
 
 def _safe_offset_bounds(clearance: np.ndarray, offsets: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -661,9 +699,7 @@ def generate(map_path: Path, source_path: Path, output_path: Path,
     offsets = np.arange(-max_offset, max_offset + 0.5 * offset_step, offset_step)
     if not np.any(np.isclose(offsets, 0.0, atol=1.0e-10)):
         offsets = np.sort(np.r_[offsets, 0.0])
-    clearance_grid = _footprint_clearance_grid(
-        grid, base_xy, base_psi, offsets, margin)
-    lower, upper = _safe_offset_bounds(clearance_grid, offsets)
+    lower, upper = _connected_offset_bounds(grid, base_xy, base_psi, offsets, margin)
     if outer_wall_attraction_per_m4 > 0.0:
         if (aligned_reference is None or outer_wall_region_x_m is None
                 or outer_wall_region_y_m is None):

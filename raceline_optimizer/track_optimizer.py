@@ -700,6 +700,8 @@ def main():
     parser.add_argument('--no-elite-first', dest='elite_first', action='store_false',
                         help='defer equal-time diversification until the first plateau')
     parser.set_defaults(elite_first=True)
+    parser.add_argument('--private-native-prebuild', action='store_true',
+                        help='try a verified one-shot native build in a fresh private (0700) checkout')
     parser.add_argument('--prepare-only', action='store_true')
     parser.add_argument('--bootstrap-only', action='store_true')
     parser.add_argument('--time-sectors', type=int, default=12,
@@ -751,6 +753,9 @@ def main():
                 time.sleep(2.)
         except KeyboardInterrupt:
             return 0
+    if args.private_native_prebuild:
+        from private_native_build import prepare_private_native
+        print(json.dumps(dict(event='private_native_prebuild', **prepare_private_native(REPO))),flush=True)
     stop = [False]
     def interrupted(signum, frame):
         stop[0] = True

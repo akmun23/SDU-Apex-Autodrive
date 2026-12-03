@@ -12,6 +12,7 @@ import json
 import math
 from pathlib import Path
 import re
+import struct
 import subprocess
 import threading
 import time
@@ -40,6 +41,68 @@ SPATIAL_SCHEMA = 'sdu-spatial-same-time-proposal/v1'
 SPATIAL_PORTFOLIO_SCHEMA = 'sdu-spatial-portfolio/v1'
 SESSION_ACTIONS = ('start', 'pause', 'resume')
 SESSION_API = '/api/optimizer-session'
+INPUT_API = '/api/optimizer-inputs'
+# Fixed-width, uncompressed upload envelope. No filenames or user-controlled paths.
+INPUT_HEADER = struct.Struct('!4sIII')
+PGM_LIMIT, YAML_LIMIT, SEED_LIMIT = 4 << 20, 4096, 4 << 20
+PRACTICE_MAP = REPO/'f1tenth_planning/maps/practice.pgm'
+INPUT_PHASES = {'empty','ready','running','pausing','paused','finished','failed'}
+INPUT_STAGES = {'input_ready','starting','source_seed_validation','centerline_and_geometry',
+                'periodic_bootstrap','adaptive_minimum_time_search','paused_at_checkpoint',
+                'interrupted','plateau','search_domain_reached','no_validated_raceline',
+                'engine_failed','seed_rejected','evidence_changed'}
+
+
+def public_inputs(status):
+    phase, revision, mode = status['phase'], status['id'], status['mode']
+    if (phase not in INPUT_PHASES or status.get('source_only') is not True
+            or ((revision is None or mode is None) and phase != 'empty')
+            or (phase == 'empty' and (revision is not None or mode is not None))
+            or (revision is not None and not re.fullmatch('[a-f0-9]{32}', revision))
+            or mode not in (None, 'cold', 'seeded')):
+        raise ValueError('Invalid input campaign status')
+    actions = status['actions']
+    if not isinstance(actions, (tuple,list)):
+        raise ValueError('Invalid input campaign capabilities')
+    stage = status.get('stage')
+    times = status.get('milestones_wall_s') or {}
+    if not isinstance(times, dict):
+        raise ValueError('Invalid milestone values')
+    best = nonnegative(status.get('best_lap_s'))
+    return dict(configured=True, phase=phase, mode=mode, id=revision,
+                actions=[name for name in SESSION_ACTIONS if name in actions],
+                best_lap_s=best, best_reserve_m=finite(status.get('best_reserve_m')) if best else None,
+                milestones_wall_s={k:nonnegative(times.get(k)) for k in
+                    ('first_valid','within_1pct','within_one_hold','match_4_800')},
+                source_only=True, stage=stage if stage in INPUT_STAGES else None,
+                can_create=status.get('can_create') is True)
+
+
+def read_limited_file(path, limit):
+    with path.open('rb') as stream:
+        data = stream.read(limit+1)
+    if not 0 < len(data) <= limit:
+        raise ValueError('Invalid bundled map')
+    return data
+
+
+def read_input_bundle(stream, length):
+    def exact(n):
+        part = stream.read(n)
+        if len(part) != n:
+            raise ValueError('Incomplete upload')
+        return part
+    magic, pgm, yaml_size, seed = INPUT_HEADER.unpack(exact(INPUT_HEADER.size))
+    if (magic != b'RCI1' or pgm > PGM_LIMIT or yaml_size > YAML_LIMIT or seed > SEED_LIMIT
+            or bool(pgm) != bool(yaml_size) or length != INPUT_HEADER.size+pgm+yaml_size+seed):
+        raise ValueError('Invalid bundle')
+    if pgm:
+        image, metadata = exact(pgm), exact(yaml_size)
+    else:
+        image = read_limited_file(PRACTICE_MAP, PGM_LIMIT)
+        metadata = read_limited_file(PRACTICE_MAP.with_suffix('.yaml'), YAML_LIMIT)
+    return image, metadata, (exact(seed) if seed else None)
+
 
 
 @lru_cache(maxsize=1)
@@ -533,7 +596,12 @@ def map_centerline(image):
 
 
 class Dashboard:
-    def __init__(self, root, session=None):
+    def __init__(self, root, session=None, *, inputs=None):
+        if session is not None and inputs is not None:
+            raise ValueError('Select either a pinned session or input setup')
+        self.inputs = inputs
+        # At most one bounded input/control body in memory per dashboard.
+        self.input_mutation = threading.Lock()
         self.workspace = Workspace(root)
         self.session = session
         if session is not None and self.workspace.root != session.workspace:
@@ -918,6 +986,8 @@ class Dashboard:
 
     def snapshot(self):
         with self.lock:
+            if self.inputs is not None:
+                return dict(mode='inputs', name='Practice')
             if self.session is not None:
                 return dict(mode='managed', name='Practice', workspace=str(self.workspace.root))
             if self.snapshot_cache is not None and time.monotonic()-self.last_poll < 1.:
@@ -1386,6 +1456,55 @@ def handler_for(dashboard):
                     return self.json_reply(dict(error='That action is not available in the current state.'),409)
                 self.json_reply(dict(error='Optimizer control is temporarily unavailable. Check the local dashboard log.'),503)
 
+        def input_mutation(self, prepare):
+            if not self.only_loopback():
+                return self.json_reply(dict(error='Loopback control only.'),403)
+            if dashboard.inputs is None:
+                return self.json_reply(dict(error='Input setup was not enabled.'),405)
+            if self.headers.get_all('Sec-Fetch-Site') not in (None, ['same-origin']):
+                return self.json_reply(dict(error='Same-origin control only.'),403)
+            token = self.headers.get('If-Match', '')
+            if self.headers.get_all('If-Match') != [token] or not re.fullmatch(r'"(empty|[a-f0-9]{32})"',token):
+                return self.json_reply(dict(error='Refresh the selected run before making changes.'),428)
+            revision = None if token == '"empty"' else token[1:-1]
+            if not dashboard.input_mutation.acquire(blocking=False):
+                return self.json_reply(dict(error='Another change is in progress.'),409)
+            try:
+                content_type = 'application/octet-stream' if prepare else 'application/json'
+                limit = INPUT_HEADER.size+PGM_LIMIT+YAML_LIMIT+SEED_LIMIT if prepare else 128
+                headers = self.headers.get_all('Content-Length') or []
+                if (self.headers.get_all('Content-Type') != [content_type]
+                        or self.headers.get('Transfer-Encoding') is not None or len(headers) != 1
+                        or not re.fullmatch('[0-9]{1,9}',headers[0])):
+                    return self.json_reply(dict(error='Malformed request.'),400)
+                length = int(headers[0])
+                if length > limit:
+                    return self.json_reply(dict(error='Input exceeds its size limit.'),413)
+                if length < (INPUT_HEADER.size if prepare else 1):
+                    return self.json_reply(dict(error='Incomplete request.'),400)
+                self.connection.settimeout(10.)
+                if prepare:
+                    data = read_input_bundle(self.rfile, length)
+                    result = dashboard.inputs.create(*data, expected_revision=revision)
+                else:
+                    # No arbitrary fields, path, command or solver arguments.
+                    raw = self.rfile.read(length)
+                    item = json.loads(raw, object_pairs_hook=list)
+                    if len(raw) != length or item not in ([('action', name)] for name in SESSION_ACTIONS):
+                        return self.json_reply(dict(error='Expected a single permitted action.'),400)
+                    result = dashboard.inputs.action(item[0][1], expected_revision=revision)
+                self.json_reply(public_inputs(result),201 if prepare else 200)
+            except RuntimeError:
+                self.json_reply(dict(error='The run changed or this action is no longer available. Refresh its status.'),409)
+            except (TypeError, ValueError, struct.error):
+                message = ('Inputs were not accepted. Use the approved Practice P5 PGM and matching ROS YAML; '
+                           'a seed must be a production command-witness NPZ.' if prepare else 'Invalid optimizer action.')
+                self.json_reply(dict(error=message),400)
+            except Exception:
+                self.json_reply(dict(error='Local optimizer service unavailable. No action was confirmed.'),503)
+            finally:
+                dashboard.input_mutation.release()
+
         def do_POST(self):
             # Same-origin JSON only: no cross-site form/DNS-rebinding control.
             host = self.headers.get('Host')
@@ -1394,13 +1513,15 @@ def handler_for(dashboard):
                     or self.headers.get_all('Origin') != ['http://'+host]):
                 self.send_error(403, 'Same-origin requests only')
                 return
+            if self.path in (INPUT_API+'/prepare',INPUT_API+'/action'):
+                return self.input_mutation(self.path.endswith('/prepare'))
             if self.path == SESSION_API+'/action':
                 self.session_action()
                 return
             if self.path != '/api/retry':
                 self.send_error(404)
                 return
-            if dashboard.session is not None or dashboard.is_autonomous():
+            if dashboard.inputs is not None or dashboard.session is not None or dashboard.is_autonomous():
                 self.send_error(405, 'Unity retry is not available for offline optimizer sessions')
                 return
             try:
@@ -1434,6 +1555,18 @@ def handler_for(dashboard):
                 self.send_error(403, 'Same-origin requests only')
                 return
             path = urlsplit(self.path).path
+            if path == INPUT_API:
+                if self.path != path:
+                    return self.send_error(404)
+                if not self.only_loopback():
+                    return self.json_reply(dict(error='Loopback control only.'),403)
+                try:
+                    state = public_inputs(dashboard.inputs.status()) if dashboard.inputs is not None else dict(configured=False)
+                    return self.json_reply(state,200)
+                except Exception:
+                    return self.json_reply(dict(error='Input campaign status is temporarily unavailable.'),503)
+            if dashboard.inputs is not None and self.path not in ('/', '/api/snapshot', '/api/health', SESSION_API):
+                return self.send_error(404)
             if path == SESSION_API:
                 if self.path != path:
                     self.send_error(404)
@@ -1453,7 +1586,8 @@ def handler_for(dashboard):
                 elif path == '/api/track':
                     body, mime = json_bytes(dashboard.track()), 'application/json'
                 elif path == '/api/health':
-                    body, mime = json_bytes(dict(workspace=str(dashboard.workspace.root))), 'application/json'
+                    body, mime = json_bytes(dict(mode='inputs') if dashboard.inputs is not None
+                                            else dict(workspace=str(dashboard.workspace.root))), 'application/json'
                 elif path == '/map.png':
                     with dashboard.lock:
                         body, _ = dashboard.map_payload()
@@ -1510,17 +1644,29 @@ def main():
     parser.add_argument('workspace', nargs='?', help='optimizer output; auto-select only if exactly one exists')
     parser.add_argument('--port', type=int, default=8765)
     parser.add_argument('--serve', action='store_true', help='serve the local dashboard in this terminal')
-    parser.add_argument('--optimizer-session-config', type=Path,
+    control = parser.add_mutually_exclusive_group()
+    control.add_argument('--inputs-dir', type=Path,
+                         help='open local Practice map/optional seed setup in a private run directory (requires --serve)')
+    control.add_argument('--optimizer-session-config', type=Path,
                         help='enable offline optimizer controls from a trusted local config (requires --serve)')
     parser.add_argument('--no-open', action='store_true', help='print URL without opening a browser')
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535:
         parser.error('port must be between 1024 and 65535')
-    session = None
+    session = inputs = None
+    if args.inputs_dir is not None and (not args.serve or args.workspace is not None):
+        parser.error('--inputs-dir requires --serve and cannot be combined with a workspace')
     if args.optimizer_session_config is not None and not args.serve:
         parser.error('--optimizer-session-config requires --serve')
     try:
-        if args.optimizer_session_config is not None:
+        if args.inputs_dir is not None:
+            import sys
+            if str(REPO) not in sys.path:
+                sys.path.insert(0,str(REPO))
+            from raceline_optimizer.optimizer_input_catalog import InputCampaignCatalog
+            root = args.inputs_dir.absolute()
+            inputs = InputCampaignCatalog(root)
+        elif args.optimizer_session_config is not None:
             session = session_backend().OptimizerSession(args.optimizer_session_config)
             root = session.workspace
             if args.workspace is not None and Path(args.workspace).resolve() != root:
@@ -1531,9 +1677,9 @@ def main():
         parser.error(str(error))
     url = f'http://127.0.0.1:{args.port}/'
     if args.serve:
-        server = ThreadingHTTPServer(('127.0.0.1', args.port), handler_for(Dashboard(root, session)))
+        server = ThreadingHTTPServer(('127.0.0.1', args.port), handler_for(Dashboard(root, session, inputs=inputs)))
         server.daemon_threads = True
-        kind = 'Optimizer control' if session else 'Read-only optimizer'
+        kind = 'Map and seed' if inputs is not None else 'Optimizer control' if session else 'Read-only optimizer'
         print(f'{kind} dashboard: {url}\nWorkspace: {root}', flush=True)
         try:
             server.serve_forever(poll_interval=.5)
