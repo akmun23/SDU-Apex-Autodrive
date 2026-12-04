@@ -1,0 +1,21 @@
+#!/bin/sh
+# Ubuntu entry point. Repo and interpreter paths are individual tokens, never shell commands.
+set -eu
+entry=$(readlink -f -- "$0")
+root=${entry%/*}
+venv="$root/raceline_optimizer/.venv"
+if [ -n "${RACELINE_PYTHON:-}" ]; then
+    case "$RACELINE_PYTHON" in
+        /*) python=$RACELINE_PYTHON ;;
+        *) printf '%s\n' 'RACELINE_PYTHON must be the absolute path to the Python executable.' >&2; exit 2 ;;
+    esac
+elif [ -e "$venv" ] || [ -L "$venv" ]; then
+    python="$venv/bin/python"
+else
+    python=$(command -v python3) || { printf '%s\n' 'Python 3 not found. See raceline_optimizer/README.md for the optimizer environment.' >&2; exit 1; }
+fi
+if [ ! -f "$python" ] || [ ! -x "$python" ]; then
+    printf 'Python is not executable: %s\nSee raceline_optimizer/README.md or set RACELINE_PYTHON to the correct absolute executable.\n' "$python" >&2
+    exit 1
+fi
+exec "$python" -B "$root/tools/raceline/optimizer_desktop.py" "$@"

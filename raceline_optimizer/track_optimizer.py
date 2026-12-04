@@ -26,6 +26,7 @@ import yaml
 from scipy.interpolate import CubicSpline
 
 from command_campaign import run_campaign, unused_directory, budget_increase_only
+from search_status_observation import summarize_legacy_track
 from command_ocp import (certify_witness, production_command_map, save_command_checkpoint,
                          save_json_checkpoint, solve_witness, witness_quality, quality_key,
                          reported_clearance_cuts, validate_margin, validate_rear_slip_limit)
@@ -120,7 +121,7 @@ def implementation_digest():
                  root/'map_track.py', root/'min_curvature_seed.py', root/'plant_library.py',
                  root/'path_frame.py', root/'command_realizability.py',
                  root.parent/'tools/raceline/build_mapped_raceline.py',
-                 root/'clearance_policy.json'):
+                 root/'clearance_policy.json', root/'search_status_observation.py'):
         digest.update(path.name.encode())
         digest.update(path.read_bytes())
     return digest.hexdigest()
@@ -554,7 +555,8 @@ def run_track(*, image, metadata, config, output, workers=8, iterations=1500,
             return certify_witness(repo, path, map_path, output, **kwargs)
         return certify_selected_map_route(certify_witness, map_route, repo, path, map_path, output, **kwargs)
     try:
-        save(status='running')
+        save(status='running', search_observation=None)
+        search_reports = []
         wait_for_runtime_pause(output, cancel)
         # Bundle metric metadata as well as pixels; another track's origin or
         # resolution must never be silently paired with a saved shooting state.
@@ -674,11 +676,13 @@ def run_track(*, image, metadata, config, output, workers=8, iterations=1500,
                 on_improvement=promote,
                 **({} if map_route is None else {'certify': source_check}), **constraint_kwargs)
             current['campaign_status'] = result['status']
+            search_reports.append(result.get('completion_observation'))
             save()
         terminal = ('no_validated_raceline' if state['best_lap_s'] is None else
                     'search_domain_reached' if any(v.get('campaign_status') ==
                         'search_domain_reached' for v in state['starts'].values()) else 'plateau')
-        event('finished', status=terminal)
+        event('finished', status=terminal,
+              search_observation=summarize_legacy_track(terminal, search_reports))
         return state
     except KeyboardInterrupt:
         event('interrupted', status='interrupted')
