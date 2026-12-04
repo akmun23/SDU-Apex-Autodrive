@@ -51,3 +51,14 @@ def test_start_reports_actual_port_without_browser(tmp_path, monkeypatch, capsys
     assert cli.main(["--workspace", str(tmp_path), "--no-browser", "--port", "0", "--runs-dir", str(tmp_path / "runs")]) == 0
     assert visited == [(0, tmp_path, tmp_path / "runs")]
     assert capsys.readouterr().out == "Apex Studio: http://127.0.0.1:41234/\n" * 2
+
+
+def test_restore_interrupt_undoes_an_inherited_ignore():
+    import signal
+
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        cli._restore_interrupt()
+        assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+    finally:
+        signal.signal(signal.SIGINT, previous)

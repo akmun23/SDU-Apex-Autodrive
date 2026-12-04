@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import errno
 import shutil
+import signal
 import subprocess
 import sys
 import webbrowser
@@ -38,6 +39,11 @@ def _listen(port: int, workspace: Path, runs_dir: Path | None) -> StudioServer:
     raise OSError("No available port at or above the requested port.")
 
 
+def _restore_interrupt() -> None:
+    """Jobs inherit an ignored SIGINT from a server started with `&` or nohup, and Stop could not interrupt them."""
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run Apex Studio on the local machine.")
     parser.add_argument("--port", type=int, default=8700, help="first port to try (0 selects a free port)")
@@ -65,6 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as exc:
         print(f"Apex Studio: {exc}", file=sys.stderr)
         return 1
+    _restore_interrupt()
     with server:
         url = f"http://127.0.0.1:{server.server_port}/"
         print(f"Apex Studio: {url}", flush=True)
