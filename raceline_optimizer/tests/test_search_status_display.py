@@ -143,9 +143,15 @@ def test_catalog_package_import_and_direct_worker_cli_need_no_pythonpath(tmp_pat
         'import sys; '
         'from pathlib import Path; '
         'assert all(not str(p).endswith("/raceline_optimizer") for p in sys.path); '
-        'from raceline_optimizer.optimizer_input_catalog import InputCampaignCatalog, _campaign_class; '
+        'from raceline_optimizer.optimizer_input_catalog import InputCampaignCatalog; '
         'from raceline_optimizer.optimizer_input_campaign import InputCampaignManager; '
-        'assert _campaign_class() is InputCampaignManager; '
+        'from unittest.mock import patch; '
+        'marker=object(); '
+        'probe=patch.object(InputCampaignManager, "preview", return_value=marker); '
+        'preview=probe.start(); '
+        'assert InputCampaignCatalog.preview(b"pgm-probe", b"yaml-probe") is marker; '
+        'preview.assert_called_once_with(b"pgm-probe", b"yaml-probe"); '
+        'probe.stop(); '
         'assert InputCampaignCatalog(Path(sys.argv[1])).status()["phase"] == "empty"'
     )
     env=dict(os.environ)
