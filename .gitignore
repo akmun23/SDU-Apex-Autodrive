@@ -29,3 +29,6 @@ __pycache__/
 
 # MCAP recordings of competition runs
 /bags/
+
+# Raceline Studio local inputs, runs, recordings and reports (never source).
+/studio-data/
