@@ -53,3 +53,20 @@ jobs:
         run: python -m compileall -q tools raceline_optimizer
       - name: Check documentation links
         run: python -m pytest -q tools/tests/test_docs_links.py
+
+  apex-studio:
+    name: Apex Studio tests
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: raceline_optimizer/requirements.txt
+      - name: Install dependencies
+        run: pip install -r raceline_optimizer/requirements.txt
+      - name: Run server tests
+        run: python -m pytest -q apex_studio/tests
+      - name: Run front-end tests
+        run: node --test apex_studio/web/tests
