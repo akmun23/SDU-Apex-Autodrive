@@ -418,7 +418,7 @@ def _component(app: StudioServer, req: Request) -> dict[str, Any]:
 
 
 def register(router: Router) -> None:
-    router.add("GET", "/api/repo/components", lambda app, req: {"components": app.repository.index()[0]})
+    router.add("GET", "/api/repo/components", lambda app, req: {"root": str(app.repository.root), "components": app.repository.index()[0]})
     router.add("GET", "/api/repo/component/<id>", _component)
     router.add("GET", "/api/repo/tree", lambda app, req: app.repository.tree(req.query.get("path", "")))
     router.add("GET", "/api/repo/file", lambda app, req: app.repository.file(req.query.get("path", "")))

@@ -191,3 +191,5 @@ def test_http_contract(mini, tmp_path):
         {"id": "mpc_practice", "name": "mpc practice", "path": "f1tenth_mpc/config/mpc_practice.yaml", "count": 3}]
     assert "profiles" not in json.loads(local_request(app, "GET", "/api/repo/component/msgs", None, b"")[2])["interfaces"]
     assert local_request(app, "GET", "/api/repo/component/missing", None, b"")[0] == 404
+    listing = json.loads(local_request(app, "GET", "/api/repo/components", None, b"")[2])
+    assert listing["root"] == str(mini.root) and {item["id"] for item in listing["components"]} >= {"mpc", "msgs"}

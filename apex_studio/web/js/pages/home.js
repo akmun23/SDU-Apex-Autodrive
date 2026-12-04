@@ -14,15 +14,8 @@ import { skeleton } from '../ui/skeleton.js';
 import { checklist } from '../ui/checklist.js';
 import { statusdot } from '../ui/statusdot.js';
 import { table } from '../ui/table.js';
+import { componentCard, componentGroups } from './repo-parts.js';
 import { latestRuns } from './runs/list.js';
-
-const componentGroups = { ros: 'ROS 2 packages', offline: 'Offline tools', data: 'Data & docs' };
-const componentIcons = {
-  mpc: 'activity', localization: 'route', planning: 'map', control: 'sliders', bridge: 'link',
-  msgs: 'layers', optimizer: 'route', studio: 'overview', tools: 'wrench', docs: 'book', docker: 'docker',
-  third_party: 'box',
-};
-const languageColors = { 'C++': 1, Python: 2, JavaScript: 3, 'C#': 4, YAML: 5, CUDA: 6, Markdown: 7 };
 
 function hostTiles(system) {
   const { host, docker, gpu } = system;
@@ -51,23 +44,6 @@ function quickActions() {
   return h('div', { class: 'quick-list' }, entries.map(({ path, icon: name, quick }) =>
     h('a', { class: 'quick-link', href: `#${path}` }, icon(name), h('span', null,
       h('strong', null, quick.title), h('small', null, quick.text)), icon('arrow'))));
-}
-
-function componentCard(component) {
-  const { id, name, summary, stack, stats } = component;
-  const types = Object.entries(stats.lines_by_language).sort((a, b) => b[1] - a[1]);
-  const total = types.reduce((sum, [, count]) => sum + count, 0);
-  const legend = types.map(([name, count]) => `${name} ${formatNumber(count)} lines`).join(' · ');
-  return h('a', { class: 'component surface', href: `#/repo/${encodeURIComponent(id)}` },
-    h('div', { class: 'component-head' }, h('span', { class: 'component-icon' }, icon(componentIcons[id] ?? 'box')),
-      h('h4', null, name), icon('diagonal', 15)),
-    h('p', { class: 'secondary' }, summary),
-    h('div', { class: 'component-stack' }, stack.map((text) => badge(text))),
-    h('div', { class: 'component-metrics' },
-      h('span', null, `${formatNumber(stats.files)} files`), h('span', null, `${formatNumber(total)} lines`)),
-    h('div', { class: 'language-bar', role: types.length ? 'img' : null,
-      'aria-label': legend || null, title: legend || null }, types.map(([name, count]) =>
-      h('span', { style: { flexGrow: count, background: `var(--s${languageColors[name] ?? 8})` } }))));
 }
 
 function componentMap(components) {

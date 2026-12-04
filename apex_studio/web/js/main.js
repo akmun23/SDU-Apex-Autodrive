@@ -10,6 +10,9 @@ route('/runs/:id/:tab?', () => import('./pages/runs/detail.js'));
 route('/maps', () => import('./pages/maps.js'));
 route('/maps/:id', () => import('./pages/maps-detail.js'));
 route('/params', () => import('./pages/params.js'));
+route('/repo', () => import('./pages/repo.js'));
+route('/repo/file', () => import('./pages/repo-file.js'));
+route('/repo/:id/:tab?', () => import('./pages/repo-component.js'));
 route('/jobs/:id?', () => import('./pages/jobs.js'));
 
 const app = shell();
