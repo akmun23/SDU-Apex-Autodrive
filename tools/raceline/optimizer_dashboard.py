@@ -1540,7 +1540,8 @@ def handler_for(dashboard):
                 if upload:
                     data = read_input_bundle(self.rfile, length, allow_seed=prepare)
                     if preview:
-                        result = dashboard.inputs.preview(*data[:2])
+                        preview_map = getattr(dashboard.inputs, 'preview_for_create', dashboard.inputs.preview)
+                        result = preview_map(*data[:2])
                         return self.json_reply(public_route_preview(result),200)
                     result = dashboard.inputs.create(*data, expected_revision=revision,
                                                      route_id=route,direction=direction)

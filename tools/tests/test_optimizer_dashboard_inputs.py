@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -187,6 +188,34 @@ class InputHttp(unittest.TestCase):
         self.assertEqual(InputCampaignCatalog(folder).status()['id'],seeded['id'])
         self.assertEqual(len(list(folder.glob('run-*'))),2)
         self.assertEqual(list(folder.rglob('optimizer.json')),[])
+
+    def test_real_large_preview_hands_off_geometry_once(self):
+        from raceline_optimizer import optimizer_map_routes
+        y, x = np.indices((1024, 1024), dtype=np.int32)
+        d = np.hypot((y-512)*.04, (x-512)*.04)
+        pgm = b'P5\n1024 1024\n255\n' + np.where(
+            (12.5 < d) & (d < 16.2), 254, 0).astype(np.uint8).tobytes()
+        yaml = json.dumps(dict(image='large-loop.pgm', mode='trinary', resolution=.04,
+                               origin=[-20.48,-20.48,0.], negate=0,
+                               free_thresh=.25, occupied_thresh=.65)).encode()
+        self.serve(InputCampaignCatalog(self.root/'handoff'))
+        data = bundle(pgm, yaml)
+        with patch.object(optimizer_map_routes, 'prepare_map',
+                          wraps=optimizer_map_routes.prepare_map) as prepare:
+            code, view = self.preview(data)
+            self.assertEqual(code, 200, view)
+            route = view['selected_route_id']
+            self.assertIsNotNone(route)
+            self.assertEqual(prepare.call_count, 1)
+            code, first = self.prepare(data, route=route, direction='counterclockwise')
+            self.assertEqual(code, 201, first)
+            self.assertEqual(first['selected_route_id'], route)
+            self.assertEqual(first['direction'], 'counterclockwise')
+            self.assertEqual(prepare.call_count, 1)
+            code, second = self.prepare(data, rev=first['id'], route=route)
+            self.assertEqual(code, 201, second)
+            self.assertEqual(prepare.call_count, 2)  # consumed on the first create
+        self.assertEqual(list(self.root.rglob('optimizer.json')), [])
 
     def test_novel_map_can_preview_and_prepare_without_bundled_identity(self):
         # Synthetic 8x8 m annular drive surface, distinct from both repository maps.
