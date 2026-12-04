@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / 'raceline_optimizer'))
 from optimizer_preview_catalog import PreviewCatalog, PreviewOnlyError
 from optimizer_replay_tab import ReplayTab
 from optimizer_trial_tab import TrialTab
+from studio_practice_landing import PracticeLanding, style_native
 from studio_workspace import discover, preview_map_pair
 from studio_workspace_tab import WorkspaceTab
 from studio_optimizer import ACTIONS, open_catalog, status_text
@@ -72,7 +73,7 @@ def route_projection(routes, width, height, padding=18):
 
 
 class Window:
-    def __init__(self, root, tk, ttk, filedialog, *, live=False, state_dir=None):
+    def __init__(self, root, tk, ttk, filedialog, *, live=False, state_dir=None, practice_fixture=False):
         self.root, self.picker = root, filedialog
         self.live = live
         if live:
@@ -85,14 +86,25 @@ class Window:
         self.poll_id = None
         title = 'Raceline Studio' if self.live else 'Raceline Studio Preview'
         root.title('SDU Apex · ' + title)
+        if live:
+            style_native(root,ttk)
         root.minsize(700,675); root.geometry('900x770')
         root.protocol('WM_DELETE_WINDOW',self.close)
-        body=ttk.Frame(root,padding=16); body.pack(fill='both',expand=True)
-        ttk.Label(body,text=title,font=('TkDefaultFont',21,'bold')).pack(anchor='w')
-        subtitle = ('Offline optimizer and recorded data · no live Unity control' if self.live else
-                    'Read-only · no optimizer job control or simulator')
-        ttk.Label(body,text=subtitle).pack(anchor='w',pady=(0,12))
-        self.tabs=ttk.Notebook(body); self.tabs.pack(fill='both',expand=True)
+        body=ttk.Frame(root,padding=20); body.pack(fill='both',expand=True)
+        header=ttk.Frame(body); header.pack(fill='x',pady=(0,13))
+        ttk.Label(header,text=title,font=('TkDefaultFont',17,'bold')).pack(side='left')
+        self.view_mode='tools' if not live else 'practice'
+        self.practice_landing=None
+        self.practice_tabs_hidden=False
+        if live:
+            self.open_tools_button=ttk.Button(header,text='Avanceret',command=self.toggle_practice_tools)
+            self.open_tools_button.pack(side='right')
+        else:
+            ttk.Label(body,text='Read-only · no optimizer job control or simulator').pack(anchor='w',pady=(0,12))
+        self.content=ttk.Frame(body); self.content.pack(fill='both',expand=True)
+        self.tabs=ttk.Notebook(self.content)
+        if not live:
+            self.tabs.pack(fill='both',expand=True)
         setup=ttk.Frame(self.tabs,padding=12); run=ttk.Frame(self.tabs,padding=12)
         replay=ttk.Frame(self.tabs,padding=10); unity=ttk.Frame(self.tabs,padding=10)
         self.pages=(setup,run,replay,unity)
@@ -106,6 +118,11 @@ class Window:
         self.tabs.enable_traversal()
         self.replay=ReplayTab(replay,tk,ttk,filedialog)
         self.trial=TrialTab(unity,tk,ttk,filedialog,ROOT)
+        if live:
+            self.landing_page=ttk.Frame(self.content,padding=(11,9))
+            self.practice_landing=PracticeLanding(self.landing_page,tk,ttk,self.open_practice_recording,
+                                                  self.clear_practice_recording,fixture=practice_fixture)
+            self.landing_page.pack(fill='both',expand=True)
         setup_hint = ('Preview a map, select its physical route and direction, then prepare immutable inputs. '
                       'Prepare does not start the solver.' if self.live else
                       'Choose a map image and YAML to view supported closed routes. Nothing is saved.')
@@ -158,12 +175,63 @@ class Window:
             self.actions[action]=ttk.Button(controls,text=action.title(),command=lambda a=action:self.action(a))
             self.actions[action].pack(side='left',padx=(0,3))
         self.message=tk.StringVar()
-        ttk.Label(body,textvariable=self.message,wraplength=620,foreground='#9c3d13').pack(anchor='w',pady=(6,2))
+        ttk.Label(run if self.live else body,textvariable=self.message,wraplength=620,
+                  foreground='#9c3d13').pack(anchor='w',pady=(6,2))
         self.render()
         self.drain()
         if self.live:
             if state_dir is not None: self.attach_path(state_dir)
             self.root.after(5000, self.poll_catalog)
+
+    def show_practice(self):
+        self.view_mode='practice'
+        self.tabs.pack_forget()
+        self.landing_page.pack(fill='both',expand=True)
+        self.open_tools_button.configure(text='Avanceret')
+
+    def toggle_practice_tools(self):
+        if self.view_mode!='practice':
+            self.show_practice()
+            return
+        self.view_mode='tools'
+        self.landing_page.pack_forget()
+        if self.practice_tabs_hidden:
+            for page in self.pages_except_replay(): self.tabs.add(page)
+            self.practice_tabs_hidden=False
+        self.replay.advanced_controls(True)
+        self.tabs.configure(style='TNotebook')
+        self.tabs.select(self.pages[1])
+        self.tabs.pack(fill='both',expand=True)
+        self.open_tools_button.configure(text='Tilbage til Practice')
+
+    def pages_except_replay(self):
+        return self.workspace_page,self.pages[0],self.pages[1],self.pages[3]
+
+    def open_practice_recording(self,recording,run_id):
+        panel=self.practice_landing
+        result=panel.result if panel is not None and panel.fixture else None
+        if (self.closed or result is None or result.recording is not recording or result.run_id!=run_id
+                or not self.replay.open_decoded(recording)):
+            return False
+        self.replay.info.set('TESTDATA · session '+run_id+' · '+self.replay.info.get())
+        self.replay.advanced_controls(False)
+        self.view_mode='practice-replay'
+        self.landing_page.pack_forget()
+        self.tabs.select(self.pages[2])
+        if not self.practice_tabs_hidden:
+            # Hide actual states: stylizing tab headers is not access control.
+            # Both focused-widget and toplevel Ctrl+Tab must stay on the bag.
+            for page in self.pages_except_replay(): self.tabs.hide(page)
+            self.practice_tabs_hidden=True
+        self.tabs.configure(style='PracticeOnly.TNotebook')
+        self.tabs.pack(fill='both',expand=True)
+        self.open_tools_button.configure(text='Tilbage til Practice')
+        return True
+
+    def clear_practice_recording(self,recording):
+        # Never clear unrelated manually imported recordings.
+        if self.replay.clear_decoded(recording) and self.view_mode=='practice-replay':
+            self.show_practice()
 
     def choose(self,k,ext):
         if self.pending or self.closed or k not in self.files: return
@@ -310,7 +378,7 @@ class Window:
         self.catalog,self.snapshot=result
         self.bound_workspace=bound_workspace
         self.message.set('Catalog opened. No new optimizer job was started.')
-        self.tabs.select(self.pages[1])
+        if self.view_mode=='tools': self.tabs.select(self.pages[1])
 
     def in_current_workspace(self):
         workspace=self.workspace.workspace
@@ -353,7 +421,7 @@ class Window:
     def prepared(self,result):
         self.discard_draft(); self.set_snapshot(result)
         self.message.set('Inputs prepared. Press Start to run the optimizer.')
-        self.tabs.select(self.pages[1])
+        if self.view_mode=='tools': self.tabs.select(self.pages[1])
 
     def can_action(self,name):
         return bool(self.live and not self.closed and not self.pending and self.catalog and self.snapshot

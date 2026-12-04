@@ -14,7 +14,7 @@ on the straight and slows to about 2.5 m/s at the hairpins.
 
 ## Raceline Studio (Ubuntu desktop)
 
-Launch from this checkout on an Ubuntu desktop: `./raceline-studio`. Choose an existing project folder outside the Git checkout in **Workspace** to keep maps, racelines and recordings together. **Run → Open this workspace for optimization** explicitly opens its private catalog in `optimizer-v3/`. **Prepare** freezes a map and route; only an explicit **Start** or **Resume** uses the existing offline optimizer. **Bag replay** and **Unity trials** read saved data and do not start a simulator. Use `./raceline-studio --preview` for a side-effect-free mode with no catalog or worker controls. See the [desktop guide](tools/raceline/DESKTOP.md).
+Launch from this checkout on an Ubuntu desktop: `./raceline-studio`. The default Practice screen does not ask for a folder. **Start Practice** is disabled until a locally verified Unity runner is connected, and the 4.800 s reference is a source-model result, not a Unity measurement. Open **Avanceret** for the existing offline optimizer, workspaces, playback of saved recordings and trial previews. See the [desktop guide](tools/raceline/DESKTOP.md).
 
 ## Results
 
