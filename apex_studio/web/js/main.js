@@ -13,6 +13,9 @@ route('/params', () => import('./pages/params.js'));
 route('/repo', () => import('./pages/repo.js'));
 route('/repo/file', () => import('./pages/repo-file.js'));
 route('/repo/:id/:tab?', () => import('./pages/repo-component.js'));
+route('/docs', () => import('./pages/docs.js'));
+route('/search', () => import('./pages/search.js'));
+route('/tests', () => import('./pages/tests.js'));
 route('/jobs/:id?', () => import('./pages/jobs.js'));
 
 const app = shell();

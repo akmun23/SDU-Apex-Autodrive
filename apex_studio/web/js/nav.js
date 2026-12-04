@@ -12,5 +12,11 @@ export const nav = [
     quick: { title: 'Tune controller parameters', text: 'Compare profiles and build MPC overlays.' } },
   { id: 'repo', group: 'Explore', label: 'Repository', icon: 'layers', path: '/repo',
     quick: { title: 'Explore the repository', text: 'See how the packages connect and read any file.' } },
+  { id: 'docs', group: 'Explore', label: 'Docs', icon: 'book', path: '/docs',
+    quick: { title: 'Read the documentation', text: 'Architecture, workflows and measured results.' } },
+  { id: 'search', group: 'Explore', label: 'Search', icon: 'search', path: '/search',
+    quick: { title: 'Search the repository', text: 'Find any text and open the file at that line.' } },
+  { id: 'tests', group: 'Explore', label: 'Tests', icon: 'check', path: '/tests',
+    quick: { title: 'Run the test suites', text: 'Start suites as jobs and read results and logs.' } },
   { id: 'jobs', group: 'Bottom', label: 'Jobs', icon: 'jobs', path: '/jobs' },
 ];

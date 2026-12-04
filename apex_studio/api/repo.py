@@ -144,12 +144,14 @@ class Repository:
         self._index_lock = threading.Lock()
         self._index: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None
         self._counts: dict[Path, tuple[int, int, int, str | None]] = {}
+        self._paths: list[str] | None = None
         self._git_lock = threading.Lock()
         self._git_cache: tuple[float, dict[str, Any]] | None = None
 
     def refresh(self) -> None:
         with self._index_lock:
             self._index = None
+            self._paths = None
         with self._git_lock:
             self._git_cache = None
 
@@ -300,6 +302,22 @@ class Repository:
         return {"path": rel, "title": next((item["text"] for item in outline if item["level"] == 1), Path(rel).stem),
                 "toc": outline, "text": record["text"], "modified": modified}
 
+    def find_files(self, query: str, limit: int) -> dict[str, Any]:
+        """Repository paths containing every word of the query, best name matches first."""
+        words = query.lower().split()
+        if not words or len(query) > 256 or "\0" in query:
+            raise ApiError(400, "invalid_query", "Enter a file name or path fragment of 1–256 characters.")
+        if not 1 <= limit <= 100:
+            raise ApiError(400, "invalid_limit", "Choose a limit from 1 to 100.")
+        with self._index_lock:
+            if self._paths is None:
+                self._paths = sorted(path.relative_to(self.root).as_posix() for path in _walk(self.root))
+            paths = self._paths
+        ranked = sorted((0 if name.startswith(words[0]) else 1 if words[0] in name else 2, len(path), path)
+                        for path in paths if all(word in path.lower() for word in words)
+                        for name in (path.rsplit("/", 1)[-1].lower(),))
+        return {"query": query, "files": [path for *_, path in ranked[:limit]], "truncated": len(ranked) > limit}
+
     def git(self) -> dict[str, Any]:
         with self._git_lock:
             if self._git_cache and self._git_cache[0] > time.monotonic():
@@ -410,6 +428,14 @@ def _search(app: StudioServer, req: Request) -> dict[str, Any]:
     return app.repository.search(req.query.get("q", ""), limit)
 
 
+def _files(app: StudioServer, req: Request) -> dict[str, Any]:
+    try:
+        limit = int(req.query.get("limit", "20"))
+    except ValueError as exc:
+        raise ApiError(400, "invalid_limit", "Choose a limit from 1 to 100.") from exc
+    return app.repository.find_files(req.query.get("q", ""), limit)
+
+
 def _component(app: StudioServer, req: Request) -> dict[str, Any]:
     detail = app.components.detail(req.params["id"])
     profiles = [{key: item[key] for key in ("id", "name", "path", "count")}
@@ -424,6 +450,7 @@ def register(router: Router) -> None:
     router.add("GET", "/api/repo/file", lambda app, req: app.repository.file(req.query.get("path", "")))
     router.add("GET", "/api/repo/raw", lambda app, req: app.repository.file(req.query.get("path", ""), raw=True))
     router.add("GET", "/api/repo/search", _search)
+    router.add("GET", "/api/repo/files", _files)
     router.add("GET", "/api/repo/architecture", lambda app, req: json.loads(ARCHITECTURE.read_text(encoding="utf-8")))
     router.add("GET", "/api/repo/doc", lambda app, req: app.repository.doc(req.query.get("path", "")))
     router.add("GET", "/api/repo/docs", lambda app, req: {"docs": app.repository.index()[1]})

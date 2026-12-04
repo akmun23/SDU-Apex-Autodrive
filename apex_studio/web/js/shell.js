@@ -26,9 +26,9 @@ function hostIndicator(label, status, detail) {
 export function shell() {
   const pageTitle = h('span', { class: 'top-title' }, 'Overview');
   const outlet = h('main', { class: 'content', id: 'content', tabindex: -1 });
-  const paletteControl = palette({ items: nav, navigate: (path) => { location.hash = `#${path}`; } });
-  const search = h('button', { type: 'button', class: 'shell-search', 'aria-label': 'Search pages (Ctrl+K)', 'aria-haspopup': 'dialog',
-    onclick: paletteControl.open }, icon('search', 16), h('span', { class: 'search-label' }, 'Search pages'),
+  const paletteControl = palette({ items: nav, navigate: (path) => { location.hash = path.startsWith('#') ? path : `#${path}`; } });
+  const search = h('button', { type: 'button', class: 'shell-search', 'aria-label': 'Search Studio (Ctrl+K)', 'aria-haspopup': 'dialog',
+    onclick: paletteControl.open }, icon('search', 16), h('span', { class: 'search-label' }, 'Search Studio'),
   h('kbd', null, 'Ctrl K'));
   const jobsCount = h('span', { class: 'live-count', hidden: true });
   const links = new Map();

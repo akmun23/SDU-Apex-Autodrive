@@ -45,6 +45,22 @@ def test_component_index_docs_and_refresh(repository):
     assert updated["tests"]["runner"] == "pytest"
 
 
+def test_find_files_ranks_names_and_stays_inside_the_walk(repository):
+    (repository.root / "tools" / "guide_notes.txt").write_text("x")
+    found = repository.find_files("guide", 10)
+    assert found["files"] == ["tools/Guide.md", "tools/guide_notes.txt"] and not found["truncated"]
+    assert repository.find_files("tools trial", 10)["files"] == ["tools/trial.py"]
+    assert repository.find_files("md", 1) == {"query": "md", "files": ["README.md"], "truncated": True}
+    assert repository.find_files("secret", 10)["files"] == ["third_party/secret.md"]
+    (repository.root / "fresh.py").write_text("x")
+    assert "fresh.py" not in repository.find_files("fresh", 5)["files"]
+    repository.refresh()
+    assert repository.find_files("fresh", 5)["files"] == ["fresh.py"]
+    for query, limit in (("", 5), ("a\0b", 5), ("a", 101)):
+        with pytest.raises(ApiError):
+            repository.find_files(query, limit)
+
+
 def test_real_component_paths_exist():
     components = repo.Repository(REPO).index()[0]
     assert len(components) == 12

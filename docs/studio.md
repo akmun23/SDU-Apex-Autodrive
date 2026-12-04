@@ -29,11 +29,12 @@ also carries the Studio packages). `--port` chooses the first port to try, `--wo
 | Maps & lines | Inspect every map and raceline: corners, straights, sectors, speed, curvature and acceleration profiles, and the difference between two lines. |
 | Controller | Read every parameter profile of the MPC, localization and bridge packages, compare two profiles, and save a named overlay that a trial can use. |
 | Repository | See the architecture as a diagram, open any package or directory, read its README, entry points, configuration, interfaces and tests, and read any file with highlighting. |
-| Docs | Read the repository documents with an outline and cross-links, and search the whole tree. |
-| Tests | Run the Studio, optimizer and tool test suites as jobs and read their results. |
+| Docs | Read the repository documents with an outline that follows the scroll position, cross-links and previous/next navigation. |
+| Search | Find any text in the repository, grouped by file, filtered by folder and type, and open the file at that line. |
+| Tests | Run the Studio, optimizer and tool test suites as jobs, one by one or all in sequence, and read their results and logs. |
 | Jobs | List every job with its state and log. |
 
-The command palette (`Ctrl K`) jumps to any page, run, document or file.
+The command palette (`Ctrl K`) jumps to any page, component, document, parameter profile, run or file. Start with `>` for pages, `/` for files or `#` for runs to search one source; recent choices are listed when the field is empty.
 
 ## Workspace
 
