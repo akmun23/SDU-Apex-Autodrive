@@ -411,8 +411,16 @@ def _search(app: StudioServer, req: Request) -> dict[str, Any]:
     return app.repository.search(req.query.get("q", ""), limit)
 
 
+def _component(app: StudioServer, req: Request) -> dict[str, Any]:
+    detail = app.components.detail(req.params["id"])
+    profiles = [{key: item[key] for key in ("id", "name", "path", "count")}
+                for item in app.params.profiles() if item["component"] == detail["id"]]
+    return {**detail, "interfaces": {**detail["interfaces"], **({"profiles": profiles} if profiles else {})}}
+
+
 def register(router: Router) -> None:
     router.add("GET", "/api/repo/components", lambda app, req: {"components": app.repository.index()[0]})
+    router.add("GET", "/api/repo/component/<id>", _component)
     router.add("GET", "/api/repo/tree", lambda app, req: app.repository.tree(req.query.get("path", "")))
     router.add("GET", "/api/repo/file", lambda app, req: app.repository.file(req.query.get("path", "")))
     router.add("GET", "/api/repo/raw", lambda app, req: app.repository.file(req.query.get("path", ""), raw=True))

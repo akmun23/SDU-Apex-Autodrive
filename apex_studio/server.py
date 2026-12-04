@@ -53,7 +53,7 @@ Handler = Callable[["StudioServer", Request], "dict[str, Any] | Response"]
 
 class Router:
     def __init__(self) -> None:
-        self.routes: list[tuple[str, re.Pattern[str], Handler]] = []
+        self.routes: list[tuple[str, str, re.Pattern[str], Handler]] = []
 
     def add(self, method: str, path: str, handler: Handler) -> None:
         parts = path.split("/")
@@ -61,10 +61,10 @@ class Router:
             f"(?P<{part[1:-1]}>[^/]+)" if part.startswith("<") and part.endswith(">") else re.escape(part)
             for part in parts
         )
-        self.routes.append((method, re.compile(pattern), handler))
+        self.routes.append((method, path, re.compile(pattern), handler))
 
     def resolve(self, method: str, path: str) -> tuple[Handler, dict[str, str]]:
-        for verb, pattern, handler in self.routes:
+        for verb, _, pattern, handler in self.routes:
             if verb == method and (match := pattern.fullmatch(path)):
                 return handler, match.groupdict()
         raise ApiError(404, "not_found", "Endpoint does not exist.")
@@ -99,6 +99,7 @@ class StudioServer(ThreadingHTTPServer):
         from .api.optimizer import Optimizer
         from .api.repo import Repository
         from .api.system import System
+        from .component_view import ComponentView
         from .maps import MapCatalog
         from .params import Params
         from .runs import Runs
@@ -113,6 +114,7 @@ class StudioServer(ThreadingHTTPServer):
             init_workspace(self.workspace)
             self.jobs = JobManager(self.workspace)
             self.repository = Repository(root.resolve())
+            self.components = ComponentView(self.repository, lambda: self.router.routes)
             self.maps = MapCatalog(self.repository.root, self.workspace)
             self.optimizer = Optimizer(self.workspace, self.maps)
             self.runs = Runs(runs_dir or self.repository.root / "live_runs", self.workspace, self.maps)
