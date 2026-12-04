@@ -26,9 +26,17 @@ STOP_MESSAGES = {
 
 
 class SolverCallback(ca.Callback):
-    def __init__(self, opti, observe):
+    """Expose the current primal through a getter with eager snapshots by default.
+
+    A lazy observer may only read the getter synchronously during its event
+    and must not mutate the callback input. Generic callers keep their eager
+    snapshot even if they retain the getter for later.
+    """
+
+    def __init__(self, opti, observe, *, lazy_primal=False):
         ca.Callback.__init__(self)
         self.opti, self.observe = opti, observe
+        self._lazy_primal = lazy_primal
         self.iteration, self.reason = -1, None
         self.initialization = None
         self.readers = {}
@@ -59,10 +67,17 @@ class SolverCallback(ca.Callback):
     def get_sparsity_out(self, _i):
         return ca.Sparsity.scalar()
 
+    def _physical_primal(self, raw):
+        return self.offset+self.scale*np.asarray(raw).reshape(-1)
+
     def eval(self, args):
         self.iteration += 1
-        raw = np.asarray(args[0]).reshape(-1)
-        physical = self.offset+self.scale*raw
+        # Both production observers check cancellation on every event but
+        # usually return without reading any expression. Keep only this
+        # event's CasADi primal, not the entire callback argument list.
+        raw = args[0]
+        physical = (self._physical_primal(raw)
+                    if self.initialization is None or not self._lazy_primal else None)
         if self.initialization is None:
             scaled_shift = np.abs((physical-self.initial)/self.scale)
             self.initialization = dict(
@@ -72,6 +87,9 @@ class SolverCallback(ca.Callback):
         # cache. A concatenation of several Opti variables cannot be used as
         # the LHS of value(..., assignments), so compile small cached readers.
         def getter(expression):
+            nonlocal physical
+            if physical is None:
+                physical = self._physical_primal(raw)
             key=hash(expression)
             if key not in self.readers:
                 self.readers[key]=(expression,ca.Function('primal_reader',[self.opti.x],[expression]))
@@ -127,8 +145,9 @@ class SolverOutcome:
     native_bounds: bool
 
 
-def solve_with_controlled_stop(opti, observe, options):
-    callback = SolverCallback(opti, observe)
+def solve_with_controlled_stop(opti, observe, options, *, lazy_primal=False):
+    """Solve with controlled stops; only synchronous observers may defer the primal."""
+    callback = SolverCallback(opti, observe, lazy_primal=lazy_primal)
     # Exact box-constraint extraction removes redundant inequality/slack rows
     # and keeps line-search trials inside the plant's throttle/timing domain.
     # Avoid moving a certified boundary seed materially into the interior.

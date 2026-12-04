@@ -504,7 +504,8 @@ def check_full_witness(function, state, controls, grid, margin, *, repo=None, tr
         rear_slip_valid = True
         violations, samples = [], []
         worst_sample = None
-        trace = [state[:, 0].copy()]
+        # A callback without an output archive still replays and checks every tick.
+        trace = [state[:, 0].copy()] if trace_path is not None else None
         batch_wall = _can_batch_replay_wall(grid, margin)
 
         def record_wall(tick, pose, slack):
@@ -538,7 +539,8 @@ def check_full_witness(function, state, controls, grid, margin, *, repo=None, tr
                                            np.all(np.abs(rear) <= rear_slip_limit))
                     if valid:
                         maximum_rear_slip = max(maximum_rear_slip, float(np.max(np.abs(rear))))
-                trace.append(np.r_[current.x, current.y, current.yaw, plant.input.state[:18]])
+                if trace is not None:
+                    trace.append(np.r_[current.x, current.y, current.yaw, plant.input.state[:18]])
                 pose = current.x, current.y, current.yaw
                 if batch_wall and all(type(value) is float
                                       and -_REPLAY_RASTER_BOUND < value < _REPLAY_RASTER_BOUND
@@ -710,6 +712,47 @@ def export_reference(trace_path,grid,output):
     return result
 
 
+def _source_reference_widths(grid, point, heading):
+    """Stop each stock reference-width ray after its first occupied sample.
+
+    This is only the lateral-width export. Source-tick footprint/slip replay
+    and certification are separate and do not use this function.
+    """
+    if (len(point) < 128 or type(point) is not np.ndarray or point.dtype != np.float64
+            or type(heading) is not np.ndarray or heading.dtype != np.float64
+            or point.shape != (len(heading), 2) or heading.ndim != 1
+            or np.geterr() != _REFERENCE_GETERR or np.geterrcall() is not None
+            or not _can_batch_replay_wall(grid, .05)
+            or getattr(grid.side_clearances, '__func__', None) is not _REFERENCE_SIDE_CLEARANCE
+            or not np.isfinite(heading).all()
+            or not (np.abs(point) < _REPLAY_RASTER_BOUND).all()):
+        return grid.side_clearances(point, heading)
+    # Identical samples, trig, threshold and arithmetic order to the stock
+    # MapGrid.side_clearances default. No binary search: occupancy need not
+    # be monotonic. A clear ray still scans all samples, including the last.
+    distances = np.arange(0., 3.0+.01, max(.0125, .5*grid.resolution))
+    if len(distances) <= 16:
+        return grid.side_clearances(point, heading)
+    normal = np.column_stack((-np.sin(heading), np.cos(heading)))
+    widths = np.full((len(point), 2), distances[-1], dtype=float)
+    for start in range(0, len(point), 2048):
+        stop = min(start+2048, len(point))
+        for column, sign in enumerate((1, -1)):
+            rows = np.arange(start, stop)
+            for i in range(0, len(distances), 16):
+                ds = distances[i:i+16]
+                probes = (point[rows, None, :]
+                          + sign*ds[None, :, None]*normal[rows, None, :])
+                occupied = grid.distance(probes) < .55*grid.resolution
+                hit = occupied.any(axis=1)
+                if hit.any():
+                    widths[rows[hit], column] = ds[np.argmax(occupied[hit], axis=1)]
+                    rows = rows[~hit]
+                    if not rows.size:
+                        break
+    return widths
+
+
 def _encode_source_reference(trace_path, grid, output, *, archive=None):
     """Sample the actual fixed-control source trajectory; no path smoothing.
 
@@ -739,7 +782,7 @@ def _encode_source_reference(trace_path, grid, output, *, archive=None):
     speed = np.interp(query, station, np.r_[x[3, :-1], x[3, 0]])
     acceleration = np.interp(query, station, np.r_[np.gradient(x[3, :-1], dt),
                                                    (x[3, 1]-x[3, 0])/dt])
-    widths = grid.side_clearances(point, heading)
+    widths = _source_reference_widths(grid, point, heading)
     # Use actual output chord distances in the runtime's arc coordinate too.
     actual_ds = np.linalg.norm(np.roll(point, -1, axis=0)-point, axis=1)
     actual_s = np.r_[0., np.cumsum(actual_ds)[:-1]]
@@ -1200,7 +1243,7 @@ def solve_witness(*, repo, checkpoint, mesh, audit, map_path, output,
         if stagnation_iterations and iteration-significant[1] >= stagnation_iterations:
             return 'objective_stagnation' if residual <= 1.e-5 else 'feasibility_stagnation'
     started = time.monotonic()
-    outcome = solve_with_controlled_stop(opti, callback, solver_options)
+    outcome = solve_with_controlled_stop(opti, callback, solver_options, lazy_primal=True)
     error = outcome.error
     # Handle interruption outside CasADi's C++ stack so it cannot be swallowed
     # as another failed solve or a normal search rotation.
@@ -1415,7 +1458,7 @@ def solve_time_predictor(*, repo, command_seed, map_path, output, workers=8,
         source_certified=False)), flush=True)
     observe(0, initial=True)
     started = time.monotonic()
-    outcome = solve_with_controlled_stop(opti, observe, solver_options)
+    outcome = solve_with_controlled_stop(opti, observe, solver_options, lazy_primal=True)
     error = outcome.error
     if cancel_requested is not None and cancel_requested():
         raise KeyboardInterrupt('time predictor interrupted; checkpoint retained')
