@@ -1,0 +1,17 @@
+WATCHER_READY: collision, lap, odometry, and MPC rejection subscriptions created
+lap_count_start=0
+lap_count=0
+collision_count=0
+lap_count=1
+LAP_TIME lap=1 time_s=5.751
+lap_count=2
+LAP_TIME lap=2 time_s=4.831
+lap_count=3
+lap_count=4
+LAP_TIME lap=3 time_s=4.813
+lap_count=5
+LAP_TIME lap=4 time_s=4.807
+lap_count=6
+target laps completed: 6; odometry_travel=158.54m; retaining collision watch
+LAP_TIME lap=5 time_s=4.810
+SCREEN_COMPLETE: lap limit
