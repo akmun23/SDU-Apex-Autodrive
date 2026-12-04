@@ -14,11 +14,12 @@ on the straight and slows to about 2.5 m/s at the hairpins.
 
 ## Apex Studio
 
-`./apex` starts a local web application on `127.0.0.1` that is the single surface for the repository:
+`./apex` opens a desktop application, served from `127.0.0.1`, that is the single surface for the repository:
 run Unity batch trials and open their bags, start the raceline optimizer, inspect racelines and maps,
 tune controller parameters as overlays, read every package and document, and run the test suites.
-It needs only Python with NumPy, PyYAML and Pillow (the optimizer environment has them). See
-[docs/studio.md](docs/studio.md) for every page, the workspace layout and the security model.
+It needs Python with NumPy, PyYAML and Pillow (the optimizer environment has them) and WebKitGTK for the
+window (`apt install gir1.2-webkit2-4.1`). See [docs/studio.md](docs/studio.md) for every page, the
+workspace layout and the security model.
 
 ## Results
 

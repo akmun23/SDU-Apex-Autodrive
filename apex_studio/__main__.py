@@ -4,17 +4,55 @@ from __future__ import annotations
 
 import argparse
 import errno
+import os
 import shutil
 import signal
 import subprocess
 import sys
+import threading
 import webbrowser
 from pathlib import Path
 
 from .api.system import REQUIRED_CHECKS, System
 from .paths import DEFAULT_WORKSPACE, REPO
-from .server import StudioServer
+from .server import WEB, StudioServer
 from .sim import select_docker_host
+
+
+WINDOW_PROBE = "import gi; gi.require_version('Gtk', '3.0'); gi.require_version('WebKit2', '4.1')"
+DESKTOP_ENTRY = """[Desktop Entry]
+Type=Application
+Name=Apex Studio
+Comment=Run, record and inspect the SDU Apex Autodrive stack
+Exec="{command}"
+Icon={icon}
+Terminal=false
+Categories=Development;Science;
+StartupWMClass=apex-studio
+"""
+
+
+def _window_python() -> str | None:
+    """The interpreter that can host the window: this one, else the system Python that carries PyGObject."""
+    for python in dict.fromkeys((sys.executable, "/usr/bin/python3")):
+        if subprocess.run([python, "-c", WINDOW_PROBE], capture_output=True).returncode == 0:
+            return python
+    return None
+
+
+def _open_window(url: str) -> subprocess.Popen | None:
+    python = _window_python()
+    if python is None:
+        return None
+    return subprocess.Popen([python, "-B", "-m", "apex_studio.window", url], cwd=REPO, stdin=subprocess.DEVNULL)
+
+
+def _install_launcher() -> Path:
+    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    entry = data / "applications" / "apex-studio.desktop"
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    entry.write_text(DESKTOP_ENTRY.format(command=REPO / "apex", icon=WEB / "assets" / "mark.svg"))
+    return entry
 
 
 def _open_browser(url: str) -> None:
@@ -49,11 +87,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=8700, help="first port to try (0 selects a free port)")
     parser.add_argument("--workspace", type=Path, default=DEFAULT_WORKSPACE, help="Studio data directory")
     parser.add_argument("--runs-dir", type=Path, help="trial recordings directory (default: repository live_runs)")
-    parser.add_argument("--no-browser", action="store_true", help="print the URL without opening a browser")
+    parser.add_argument("--no-window", action="store_true", help="print the URL without opening the application window")
     parser.add_argument("--check", action="store_true", help="print a prerequisite report")
+    parser.add_argument("--install-launcher", action="store_true", help="add Apex Studio to the desktop application menu")
     args = parser.parse_args(argv)
     if not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535")
+    if args.install_launcher:
+        print(f"Apex Studio launcher: {_install_launcher()}")
+        return 0
     workspace = args.workspace.expanduser().resolve()
     select_docker_host()
     if args.check:
@@ -75,12 +117,22 @@ def main(argv: list[str] | None = None) -> int:
     with server:
         url = f"http://127.0.0.1:{server.server_port}/"
         print(f"Apex Studio: {url}", flush=True)
-        if not args.no_browser:
-            _open_browser(url)
+        window = None
+        if not args.no_window:
+            window = _open_window(url)
+            if window is None:
+                print("Apex Studio: the application window needs WebKitGTK (apt install gir1.2-webkit2-4.1); "
+                      "opening a browser instead.", file=sys.stderr)
+                _open_browser(url)
+            else:
+                threading.Thread(target=lambda: (window.wait(), server.shutdown()), daemon=True).start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            if window is not None and window.poll() is None:
+                window.terminate()
     return 0
 
 

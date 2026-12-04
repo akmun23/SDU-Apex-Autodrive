@@ -4,14 +4,33 @@ Apex Studio is the local application for working with this repository: it starts
 runs the raceline optimizer, opens recorded runs, compares racelines and maps, edits controller
 parameter overlays, and shows every package, document and test suite with the connections between them.
 It runs on your machine, binds only to `127.0.0.1`, and has no dependencies beyond Python with NumPy,
-PyYAML and Pillow. The front end is plain ES modules and CSS served from the repository; nothing is
-downloaded or built.
+PyYAML and Pillow, plus WebKitGTK for the window. The front end is plain ES modules and CSS served from the
+repository; nothing is downloaded or built.
 
 ```bash
-./apex                 # start the server and open the application window
-./apex --check         # print the prerequisite report and exit
-./apex --no-browser    # print the URL only
+./apex                     # start the server and open the application window
+./apex --check             # print the prerequisite report and exit
+./apex --install-launcher  # add Apex Studio to the desktop application menu
+./apex --no-window         # print the URL only
 ```
+
+## The window
+
+The window is a native GTK 3 window around a WebKitGTK view (`apex_studio/window.py`), so Studio has its own
+title bar, icon and taskbar entry and no address bar or tabs. Closing the window stops the server; running
+trials and jobs keep going in their own sessions and reappear when Studio starts again. Links to other sites
+open in the default browser. The window needs `gir1.2-webkit2-4.1`; without it `./apex` says so and opens a
+browser window instead.
+
+| Key | Action |
+|---|---|
+| Ctrl+K | Search Studio |
+| Ctrl+R, F5 | Reload |
+| Ctrl+plus, Ctrl+minus, Ctrl+0 | Zoom in, out, reset |
+| Alt+Left, Alt+Right | Back, forward |
+| F11 | Full screen |
+| F12 | Web inspector |
+| Ctrl+W, Ctrl+Q | Close |
 
 `./apex` selects `raceline_optimizer/.venv` when it exists, otherwise `python3`;
 `RACELINE_PYTHON=/absolute/path/to/python ./apex` selects another interpreter (the optimizer environment
