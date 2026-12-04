@@ -266,10 +266,17 @@ class InputCampaignManager:
         return _routes.prepare_map(map_pgm,map_yaml).public()
 
     def create(self,map_pgm,map_yaml,seed_npz=None,*,route_id=None,direction=None):
+        return self._create(map_pgm,map_yaml,seed_npz,route_id,direction,None)
+
+    def _create(self,map_pgm,map_yaml,seed_npz,route_id,direction,consume_preview):
+        # Only the catalog has this process-local capability. The public API accepts
+        # raw uploads, never a prepared map, digest, path or client-issued receipt.
         with self._control():
             if self.job.exists() or self.job.is_symlink():
                 raise RuntimeError('existing campaign is immutable; create a new revision')
-            candidate=_routes.prepare_map(map_pgm,map_yaml)
+            candidate = consume_preview(map_pgm,map_yaml) if consume_preview is not None else None
+            if candidate is None:
+                candidate = _routes.prepare_map(map_pgm,map_yaml)
             if not candidate.routes:
                 raise ValueError(candidate.route_error or 'No available closed route.')
             if direction not in (*DIRECTIONS,None):

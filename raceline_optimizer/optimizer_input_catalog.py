@@ -11,6 +11,8 @@ import fcntl
 import os
 from pathlib import Path
 import shutil
+import threading
+import time
 import uuid
 
 if __package__:
@@ -29,16 +31,22 @@ _LIVE = {'running', 'pausing'}
 _ACTIONS = {'start', 'pause', 'resume'}
 
 
-def _campaign_class():
+# Small maps prepare in tens of milliseconds. Do not retain small uploads or
+# pay for a source/context fingerprint on the overwhelmingly cheap path.
+_MIN_PREVIEW_BYTES = 256 * 1024
+_PREVIEW_SECONDS = 60.0
+
+
+def _campaign_module():
     if __package__:
-        from .optimizer_input_campaign import InputCampaignManager
+        from . import optimizer_input_campaign
     else:
-        from optimizer_input_campaign import InputCampaignManager
-    return InputCampaignManager
+        import optimizer_input_campaign
+    return optimizer_input_campaign
 
 
 def _manager(path):
-    return _campaign_class()(path)
+    return _campaign_module().InputCampaignManager(path)
 
 
 class InputCampaignCatalog:
@@ -52,6 +60,10 @@ class InputCampaignCatalog:
         self._identity = self.root.stat()
         self._active = self.root/'active.json'
         self._control = self.root/'catalog.lock'
+        self._preview_lock = threading.Lock()
+        self._preview_generation = None
+        self._preview_entry = None
+        self._preview_timer = None
 
     @contextmanager
     def _locked(self):
@@ -118,10 +130,82 @@ class InputCampaignCatalog:
         with self._locked():
             return self._current()[2]
 
+    def _drop_preview(self):
+        # Caller holds _preview_lock. Cancelled timers and overlapping previews
+        # may still finish; neither can overwrite a subsequent generation.
+        self._preview_entry = None
+        self._preview_generation = None
+        if self._preview_timer is not None:
+            self._preview_timer.cancel()
+            self._preview_timer = None
+
+    def _expire_preview(self, generation):
+        with self._preview_lock:
+            if generation is self._preview_generation:
+                self._drop_preview()
+
+    def _preview_context(self, module):
+        # An atomic catalog revision replacement (including by another process)
+        # or change to the trusted code/source snapshot requires fresh geometry.
+        try:
+            try:
+                st = self._active.lstat()
+                revision = (st.st_dev, st.st_ino, st.st_ctime_ns, st.st_size)
+            except FileNotFoundError:
+                revision = None
+            return os.getpid(), revision, module._routes.prepare_map, module._files_digest()
+        except (OSError, ValueError):
+            return None  # optional optimization; ordinary create still does its own checks
+
+    @staticmethod
+    def _eligible(module, pgm, yaml):
+        return (type(pgm) is bytes and _MIN_PREVIEW_BYTES <= len(pgm) <= module.MAX_PGM
+                and type(yaml) is bytes and 0 < len(yaml) <= module.MAX_YAML)
+
     @staticmethod
     def preview(pgm, yaml):
         # Pure geometry: no state allocation, file path from HTTP, or worker.
-        return _campaign_class().preview(pgm, yaml)
+        return _campaign_module().InputCampaignManager.preview(pgm, yaml)
+
+    def preview_for_create(self, pgm, yaml):
+        # Local front ends sharing this catalog with a later create may opt in.
+        module = _campaign_module()
+        with self._preview_lock:
+            self._drop_preview()
+            token = self._preview_generation = object()
+        context = self._preview_context(module) if self._eligible(module, pgm, yaml) else None
+        prepared = module._routes.prepare_map(pgm, yaml)
+        view = prepared.public()  # mutable, detached view; never put it back into create
+        if context is not None and prepared.routes and not prepared.route_error:
+            with self._preview_lock:
+                if self._preview_generation is token:
+                    self._preview_entry = (pgm, yaml, context, time.monotonic() + _PREVIEW_SECONDS, prepared)
+                    timer = self._preview_timer = threading.Timer(_PREVIEW_SECONDS, self._expire_preview, (token,))
+                    timer.daemon = True
+                    try:
+                        timer.start()
+                    except RuntimeError:
+                        self._drop_preview()  # thread unavailable: return the normal uncached preview
+        return view
+
+    def _take_preview(self):
+        # Atomically detach the only entry and invalidate any in-flight producer.
+        # A miss (including stale context or expiry) takes the normal full path.
+        with self._preview_lock:
+            entry = self._preview_entry
+            self._drop_preview()
+        if entry is None:
+            return None
+
+        def match(pgm, yaml):
+            module = _campaign_module()
+            old_pgm, old_yaml, context, deadline, prepared = entry
+            if (self._eligible(module, pgm, yaml) and pgm == old_pgm and yaml == old_yaml
+                    and time.monotonic() < deadline and self._preview_context(module) == context
+                    and time.monotonic() < deadline):
+                return prepared
+            return None
+        return match
 
     def create(self, pgm, yaml, npz_or_none=None, *, expected_revision, route_id, direction):
         if not _hex(route_id) or direction not in ('clockwise', 'counterclockwise'):
@@ -139,7 +223,11 @@ class InputCampaignCatalog:
                 # The single-run manager must leave this in ready state.
                 # A partially written revision is never the active revision.
                 campaign = _manager(leaf)
-                result = campaign.create(pgm, yaml, npz_or_none, route_id=route_id, direction=direction)
+                previous = self._take_preview()
+                if previous is None:
+                    result = campaign.create(pgm, yaml, npz_or_none, route_id=route_id, direction=direction)
+                else:
+                    result = campaign._create(pgm, yaml, npz_or_none, route_id, direction, previous)
                 new_id = result.get('id') if isinstance(result, dict) else None
                 if not _uid(new_id) or new_id == old['id']:
                     raise ValueError('input campaign did not create an independent revision')
