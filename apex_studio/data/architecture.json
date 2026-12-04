@@ -1,0 +1,262 @@
+{
+  "lanes": [
+    {
+      "id": "simulator",
+      "label": "Simulator"
+    },
+    {
+      "id": "bridge",
+      "label": "Bridge"
+    },
+    {
+      "id": "estimation",
+      "label": "Estimation"
+    },
+    {
+      "id": "planning",
+      "label": "Planning"
+    },
+    {
+      "id": "control",
+      "label": "Control"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "unity",
+      "label": "Unity simulator",
+      "lane": "simulator",
+      "kind": "sim",
+      "component": null,
+      "ros_node": null,
+      "summary": "AutoDRIVE RoboRacer simulator running in batchmode; sends sensor packets and applies steering and throttle.",
+      "topics_in": [
+        "/autodrive/roboracer_1/steering_command",
+        "/autodrive/roboracer_1/throttle_command"
+      ],
+      "topics_out": [
+        "/autodrive/roboracer_1/imu",
+        "/autodrive/roboracer_1/left_encoder",
+        "/autodrive/roboracer_1/right_encoder",
+        "/autodrive/roboracer_1/lidar",
+        "/autodrive/roboracer_1/steering",
+        "/autodrive/roboracer_1/throttle"
+      ]
+    },
+    {
+      "id": "bridge",
+      "label": "40 Hz bridge",
+      "lane": "bridge",
+      "kind": "node",
+      "component": "bridge",
+      "ros_node": "autodrive_bridge_40hz",
+      "summary": "Paces Unity requests at 25 ms, stamps packets with the local request time and selects the command stage for each request.",
+      "topics_in": [
+        "/actuators/drive_command",
+        "/autodrive/roboracer_1/steering_command",
+        "/autodrive/roboracer_1/throttle_command"
+      ],
+      "topics_out": [
+        "/autodrive/roboracer_1/imu",
+        "/autodrive/roboracer_1/left_encoder",
+        "/autodrive/roboracer_1/right_encoder",
+        "/autodrive/roboracer_1/lidar",
+        "/odom/bridge_request_command",
+        "/odom/bridge_actuator_feedback"
+      ]
+    },
+    {
+      "id": "actuator",
+      "label": "Actuator interface",
+      "lane": "bridge",
+      "kind": "node",
+      "component": "bridge",
+      "ros_node": "actuator_interface",
+      "summary": "Validates the atomic drive command, including the future stages of an MPC plan, and forwards it to the bridge.",
+      "topics_in": [
+        "/mpc/drive_command"
+      ],
+      "topics_out": [
+        "/actuators/drive_command",
+        "/autodrive/roboracer_1/steering_command",
+        "/autodrive/roboracer_1/throttle_command"
+      ]
+    },
+    {
+      "id": "odometry",
+      "label": "Sensor odometry",
+      "lane": "estimation",
+      "kind": "node",
+      "component": "localization",
+      "ros_node": "sensor_odometry_node",
+      "summary": "Integrates encoders and IMU into odometry and the typed plant state.",
+      "topics_in": [
+        "/autodrive/roboracer_1/imu",
+        "/autodrive/roboracer_1/left_encoder",
+        "/autodrive/roboracer_1/right_encoder",
+        "/odom/bridge_request_command",
+        "/odom/bridge_actuator_feedback"
+      ],
+      "topics_out": [
+        "/odom",
+        "/odom/unity_plant_state"
+      ]
+    },
+    {
+      "id": "ekf",
+      "label": "EKF",
+      "lane": "estimation",
+      "kind": "node",
+      "component": "localization",
+      "ros_node": "ekf_localization_node",
+      "summary": "Adds covariance to the raw odometry stream for AMCL.",
+      "topics_in": [
+        "/odom"
+      ],
+      "topics_out": [
+        "/ekf_odom",
+        "/ekf_pose"
+      ]
+    },
+    {
+      "id": "amcl",
+      "label": "GPU AMCL",
+      "lane": "estimation",
+      "kind": "node",
+      "component": "localization",
+      "ros_node": "gpu_amcl_cpp_node",
+      "summary": "Localizes on the LiDAR map with CUDA particle filtering.",
+      "topics_in": [
+        "/autodrive/roboracer_1/lidar",
+        "/ekf_odom",
+        "/map"
+      ],
+      "topics_out": [
+        "/current_map_pose"
+      ]
+    },
+    {
+      "id": "map_server",
+      "label": "Map server",
+      "lane": "planning",
+      "kind": "node",
+      "component": "planning",
+      "ros_node": "map_server",
+      "summary": "Publishes the selected occupancy map.",
+      "topics_in": [],
+      "topics_out": [
+        "/map"
+      ]
+    },
+    {
+      "id": "reference",
+      "label": "Raceline CSV",
+      "lane": "planning",
+      "kind": "data",
+      "component": "planning",
+      "ros_node": null,
+      "summary": "Reference trajectory of the selected track.",
+      "topics_in": [],
+      "topics_out": []
+    },
+    {
+      "id": "mpc",
+      "label": "Nonlinear MPC",
+      "lane": "control",
+      "kind": "node",
+      "component": "mpc",
+      "ros_node": "MpcControllerNode",
+      "summary": "Sequential quadratic programming over a 30-stage horizon; publishes steering and throttle plans.",
+      "topics_in": [
+        "/odom",
+        "/odom/unity_plant_state",
+        "/current_map_pose",
+        "/odom/bridge_request_command"
+      ],
+      "topics_out": [
+        "/mpc/drive_command",
+        "/mpc/diagnostics"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "unity",
+      "to": "bridge",
+      "topic": "Sensor packets",
+      "label": "Permitted sensor packets"
+    },
+    {
+      "from": "bridge",
+      "to": "odometry",
+      "topic": "Encoders · IMU · commands",
+      "label": "Encoders, IMU, command epochs and feedback"
+    },
+    {
+      "from": "odometry",
+      "to": "ekf",
+      "topic": "/odom",
+      "label": "Raw odometry"
+    },
+    {
+      "from": "ekf",
+      "to": "amcl",
+      "topic": "/ekf_odom",
+      "label": "Filtered odometry"
+    },
+    {
+      "from": "bridge",
+      "to": "amcl",
+      "topic": "/autodrive/roboracer_1/lidar",
+      "label": "LiDAR"
+    },
+    {
+      "from": "map_server",
+      "to": "amcl",
+      "topic": "/map",
+      "label": "Occupancy map"
+    },
+    {
+      "from": "amcl",
+      "to": "mpc",
+      "topic": "/current_map_pose",
+      "label": "Map pose"
+    },
+    {
+      "from": "odometry",
+      "to": "mpc",
+      "topic": "/odom · /odom/unity_plant_state",
+      "label": "Odometry and plant state"
+    },
+    {
+      "from": "bridge",
+      "to": "mpc",
+      "topic": "/odom/bridge_request_command",
+      "label": "Request command"
+    },
+    {
+      "from": "reference",
+      "to": "mpc",
+      "topic": "Raceline CSV",
+      "label": "Reference trajectory"
+    },
+    {
+      "from": "mpc",
+      "to": "actuator",
+      "topic": "/mpc/drive_command",
+      "label": "Drive command plan"
+    },
+    {
+      "from": "actuator",
+      "to": "bridge",
+      "topic": "/actuators/drive_command",
+      "label": "Atomic drive command"
+    },
+    {
+      "from": "bridge",
+      "to": "unity",
+      "topic": "Steering · throttle",
+      "label": "Steering and throttle"
+    }
+  ]
+}

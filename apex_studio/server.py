@@ -96,11 +96,14 @@ class StudioServer(ThreadingHTTPServer):
     def __init__(self, port: int, workspace: Path, *, root: Path = REPO, web: Path = WEB,
                  runs_dir: Path | None = None):
         from .api import register_all
+        from .api.optimizer import Optimizer
         from .api.repo import Repository
         from .api.system import System
         from .maps import MapCatalog
+        from .params import Params
         from .runs import Runs
         from .sim import Sim
+        from .suites import Suites
 
         super().__init__(("127.0.0.1", port), StudioRequestHandler)
         try:
@@ -111,9 +114,12 @@ class StudioServer(ThreadingHTTPServer):
             self.jobs = JobManager(self.workspace)
             self.repository = Repository(root.resolve())
             self.maps = MapCatalog(self.repository.root, self.workspace)
+            self.optimizer = Optimizer(self.workspace, self.maps)
             self.runs = Runs(runs_dir or self.repository.root / "live_runs", self.workspace, self.maps)
             self.system = System(self.repository.root, self.workspace)
+            self.params = Params(self.repository.root, self.workspace)
             self.sim = Sim(self)
+            self.suites = Suites(self)
             self.router = Router()
             register_all(self.router)
             self.jobs.recover()
@@ -121,6 +127,11 @@ class StudioServer(ThreadingHTTPServer):
         except BaseException:
             self.server_close()
             raise
+
+    def server_close(self) -> None:
+        if hasattr(self, "optimizer"):
+            self.optimizer.close()
+        super().server_close()
 
 
 class StudioRequestHandler(BaseHTTPRequestHandler):

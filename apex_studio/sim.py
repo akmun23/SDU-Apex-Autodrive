@@ -15,16 +15,12 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from itertools import islice
 from pathlib import Path
 from typing import Any
 
-import yaml
-
-from tools.analysis.write_run_manifest import validate_mpc_overlay
-
 from .analysis import start_analysis
 from .maps import MAX_CSV
+from .params import list_overlays
 from .paths import ApiError, open_file, safe_join
 from .runs import REPORT, watcher_summary
 
@@ -37,11 +33,9 @@ WALL_TIMEOUT_S = {"min": 60, "default": 240, "max": 3600}
 HORIZON = {"min": 10, "default": 30, "max": 80}
 DELAY_MS_MAX = 75
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
-OVERLAY_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 FIELDS = {"track", "total_laps", "run_id", "raceline_id", "overlay_id", "wall_timeout_s", "advanced", "auto_analyze"}
 ADVANCED = {"native_tuning", "lto", "horizon", "cpu_isolation", "sensor_delay_ms", "sensor_min_age_ms", "actuator_delay_ms"}
 MIN_FREE_BYTES = 5 << 30
-OVERLAY_LIMIT = 256 << 10
 SCRIPT = "tools/sim/run_trial.sh"
 INPUTS = "live_runs/_inputs"
 
@@ -177,19 +171,6 @@ class Sim:
         self._analysis = threading.Lock()
 
     # ------------------------------------------------------------------ options and pre-flight
-    def _overlays(self):
-        for file in sorted(islice((self.app.workspace / "overlays").glob("*.yaml"), 256)):
-            if file.is_symlink() or not OVERLAY_ID.fullmatch(file.stem):
-                continue
-            try:
-                if file.stat().st_size > OVERLAY_LIMIT:
-                    continue
-                validate_mpc_overlay(file)
-                document = yaml.safe_load(file.read_text(encoding="utf-8"))
-            except (OSError, ValueError, RecursionError, yaml.YAMLError):
-                continue
-            yield file.stem, file, sorted({key for entry in document.values() for key in entry["ros__parameters"]})
-
     def options(self, track: str) -> dict[str, Any]:
         lines = self.app.maps.racelines()
         references = {item["id"]: item for item in lines}
@@ -200,8 +181,7 @@ class Sim:
             "laps": LAPS,
             "racelines": [{key: item.get(key) for key in ("id", "name", "source", "group", "lap_time_s", "map_id")}
                           for item in lines],
-            "overlays": [{"id": ident, "name": ident.replace("_", " "), "path": f"overlays/{file.name}", "keys": keys}
-                         for ident, file, keys in self._overlays()],
+            "overlays": [{key: item[key] for key in ("id", "name", "path", "keys")} for item in self.app.params.overlays()],
             "defaults": {"wall_timeout_s": WALL_TIMEOUT_S["default"], "horizon": HORIZON["default"],
                          "wall_timeout_range_s": [WALL_TIMEOUT_S["min"], WALL_TIMEOUT_S["max"]],
                          "horizon_range": [HORIZON["min"], HORIZON["max"]], "delay_max_ms": DELAY_MS_MAX},
@@ -300,8 +280,7 @@ class Sim:
                 env["SDU_APEX_TRIAL_TRAJECTORY_FILE"] = f"{INPUTS}/{run_id}/raceline.csv"
                 inputs.append((source, env["SDU_APEX_TRIAL_TRAJECTORY_FILE"]))
         if (overlay_id := body.get("overlay_id")) is not None:
-            found = next((file for ident, file, _ in self._overlays() if ident == overlay_id), None) \
-                if isinstance(overlay_id, str) else None
+            found = next((item.file for item in list_overlays(self.app.workspace) if item.id == overlay_id), None)
             if found is None:
                 raise ApiError(400, "unknown_overlay", "Choose a valid MPC overlay.")
             env["SDU_APEX_MPC_PARAMETER_OVERLAY"] = f"{INPUTS}/{run_id}/mpc_overlay.yaml"

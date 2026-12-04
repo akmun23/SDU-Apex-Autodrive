@@ -13,12 +13,15 @@ import stat
 import subprocess
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
 
+from ..docs import headings
 from ..paths import ApiError, IMAGE_LIMIT, TEXT_LIMIT, open_directory, open_file, safe_join
 from ..server import Request, Response, Router, StudioServer
 
+ARCHITECTURE = Path(__file__).resolve().parent.parent / "data/architecture.json"
 COMPONENTS = (
     ("mpc", "Model predictive control", "f1tenth_mpc", "ros",
      "Tracks a reference raceline with sequential quadratic programming.", ("C++", "ROS 2"), ("config/mpc_competition.yaml", "CMakeLists.txt"), ("docs/mpc.md",), ("planning", "localization", "bridge")),
@@ -286,6 +289,18 @@ class Repository:
             return {**result, "binary": True}
         return {**result, "lines": len(content.splitlines()), "text": content, "language": _language(Path(rel))}
 
+    def doc(self, rel: str) -> dict[str, Any]:
+        """A Markdown file with its heading outline and modification time."""
+        if Path(rel).suffix.lower() != ".md":
+            raise ApiError(400, "not_markdown", "Open a Markdown file.")
+        record = self.file(rel)
+        if "text" not in record:
+            raise ApiError(415, "unreadable_document", "This document is too large or not text.")
+        outline = headings(record["text"])
+        modified = datetime.fromtimestamp(safe_join(self.root, rel).stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+        return {"path": rel, "title": next((item["text"] for item in outline if item["level"] == 1), Path(rel).stem),
+                "toc": outline, "text": record["text"], "modified": modified}
+
     def git(self) -> dict[str, Any]:
         with self._git_lock:
             if self._git_cache and self._git_cache[0] > time.monotonic():
@@ -402,5 +417,7 @@ def register(router: Router) -> None:
     router.add("GET", "/api/repo/file", lambda app, req: app.repository.file(req.query.get("path", "")))
     router.add("GET", "/api/repo/raw", lambda app, req: app.repository.file(req.query.get("path", ""), raw=True))
     router.add("GET", "/api/repo/search", _search)
+    router.add("GET", "/api/repo/architecture", lambda app, req: json.loads(ARCHITECTURE.read_text(encoding="utf-8")))
+    router.add("GET", "/api/repo/doc", lambda app, req: app.repository.doc(req.query.get("path", "")))
     router.add("GET", "/api/repo/docs", lambda app, req: {"docs": app.repository.index()[1]})
     router.add("GET", "/api/repo/git", lambda app, req: app.repository.git())

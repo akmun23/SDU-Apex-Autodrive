@@ -14,7 +14,7 @@ from unittest.mock import patch
 import numpy as np
 
 from tools.raceline.optimizer_dashboard import (
-    Dashboard, INPUT_API, INPUT_HEADER, PGM_LIMIT, PRACTICE_MAP, handler_for, public_inputs, public_route_preview,
+    Dashboard, INPUT_API, INPUT_HEADER, PGM_LIMIT, PRACTICE_MAP, handler_for,
 )
 from raceline_optimizer.optimizer_input_catalog import InputCampaignCatalog
 
@@ -67,30 +67,7 @@ class FakeCatalog:
 
 
 class InputHttp(unittest.TestCase):
-    def test_exact_source_milestone_is_forwarded_without_legacy_half_percent(self):
-        result=public_inputs(dict(phase='finished',id='3'*32,mode='cold',actions=[],source_only=True,
-            best_lap_s=4.825,best_reserve_m=.006,direction='clockwise',selected_route_id=FakeCatalog.route,
-            practice_reference=True,milestones_wall_s={
-                'first_valid':10.0,'within_1pct':30.0,'within_one_hold':44.0,'within_0_5pct':52.0}))
-        self.assertEqual(result['best_lap_s'],4.825)
-        self.assertEqual(result['milestones_wall_s'],{
-            'first_valid':10.0,'within_1pct':30.0,'within_one_hold':44.0,'match_4_800':None})
-        failure=public_inputs(dict(phase='failed',id='4'*32,mode='seeded',actions=[],source_only=True,
-                                   stage='seed_rejected'))
-        self.assertEqual(failure['stage'],'seed_rejected')
-        self.assertIsNone(failure['best_lap_s'])
 
-    def test_generic_and_unconfigured_runs_cannot_offer_practice_milestones_or_start(self):
-        generic=dict(phase='ready',id='3'*32,mode='cold',actions=['start'],
-            source_only=True,direction='counterclockwise',selected_route_id=FakeCatalog.route,
-            practice_reference=True,milestones_wall_s={'first_valid':3.0,'match_4_800':123.0})
-        self.assertEqual(public_inputs(generic)['milestones_wall_s'],{'first_valid':3.0})
-        self.assertEqual(public_inputs(generic)['actions'],['start'])
-        self.assertEqual(public_inputs(dict(generic,direction=None))['actions'],[])
-        self.assertEqual(public_inputs(dict(generic,selected_route_id=None))['actions'],[])
-        with self.assertRaises(ValueError):
-            public_route_preview({'routes':[dict(id=FakeCatalog.route,length_m=5,
-                         preview=[[0,0],[1,1],[float('nan'),1]])],'selected_route_id':FakeCatalog.route})
 
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()

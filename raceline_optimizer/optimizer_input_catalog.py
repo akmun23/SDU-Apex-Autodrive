@@ -25,6 +25,10 @@ else:
     )
 
 _REPO = Path(__file__).resolve().parents[1]
+MAX_INPUT_SEED = 4 << 20
+INPUT_SOURCE_FILES = ('f1tenth_mpc/src/unity_source_plant.cpp','f1tenth_mpc/src/unity_source_plant_c.cpp',
+                'f1tenth_mpc/include/unity_source_plant.hpp','f1tenth_mpc/include/unity_source_plant_c.h',
+                'tools/raceline/build_mapped_raceline.py','raceline_optimizer/command_ocp_kernel.cpp')
 _SCHEMA = 'sdu-optimizer-input-catalog/v1'
 _PHASES = {'ready', 'running', 'pausing', 'paused', 'finished', 'failed'}
 _LIVE = {'running', 'pausing'}
@@ -35,6 +39,16 @@ _ACTIONS = {'start', 'pause', 'resume'}
 # pay for a source/context fingerprint on the overwhelmingly cheap path.
 _MIN_PREVIEW_BYTES = 256 * 1024
 _PREVIEW_SECONDS = 60.0
+
+
+def _input_storage(value: Path, repo: Path = _REPO) -> Path:
+    """Keep input workers outside source trees or in Studio's dedicated data directory."""
+    path = _canonical(value, exists=False)
+    studio = repo / 'studio-data'
+    if ('.git' in path.parts or repo.is_relative_to(path) or
+            (path.is_relative_to(repo) and (path == studio or not path.is_relative_to(studio)))):
+        raise ValueError('choose a private input directory outside source trees')
+    return path
 
 
 def _campaign_module():
@@ -53,9 +67,7 @@ class InputCampaignCatalog:
     """One current revision, many private archives; no automatic adoption."""
 
     def __init__(self, root: Path):
-        root = _canonical(Path(root).absolute(), exists=False)
-        if root.is_relative_to(_REPO) or _REPO.is_relative_to(root):
-            raise ValueError('choose a private input catalog outside this checkout')
+        root = _input_storage(Path(root).absolute(), _REPO)
         self.root = _private_dir(root)
         self._identity = self.root.stat()
         self._active = self.root/'active.json'
@@ -114,17 +126,21 @@ class InputCampaignCatalog:
         if expected_revision != state['id']:
             raise RuntimeError('The selected input revision changed. Refresh before continuing.')
 
-    @property
-    def workspace(self):
+    def observation(self) -> tuple[dict, Path | None]:
+        """Resolve the current status and its output workspace under one lock."""
         with self._locked():
-            campaign, leaf, _ = self._current()
+            campaign, leaf, status = self._current()
             raw = getattr(campaign, 'workspace', None) if campaign is not None else None
             if raw is None:
-                return None
+                return status, None
             path = _canonical(raw, exists=False)
             if not path.is_relative_to(leaf):
                 raise ValueError('active output workspace escaped its private campaign')
-            return path
+            return status, path
+
+    @property
+    def workspace(self):
+        return self.observation()[1]
 
     def status(self):
         with self._locked():

@@ -17,6 +17,14 @@ async function request(path, options) {
   return payload;
 }
 
+function mutate(method, path, body) {
+  return request(path, {
+    method,
+    headers: { 'Content-Type': 'application/json', 'X-Apex-Token': api.token },
+    body: JSON.stringify(body ?? {}),
+  });
+}
+
 export const api = {
   get token() {
     return document.querySelector('meta[name="apex-token"]')?.content ?? '';
@@ -26,13 +34,8 @@ export const api = {
     return request(path, { signal });
   },
 
-  post(path, body) {
-    return request(path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Apex-Token': api.token },
-      body: JSON.stringify(body ?? {}),
-    });
-  },
+  post: (path, body) => mutate('POST', path, body),
+  delete: (path) => mutate('DELETE', path),
 
   events(handler) {
     const source = new EventSource('/api/events');

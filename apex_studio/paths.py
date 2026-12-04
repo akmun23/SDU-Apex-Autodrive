@@ -123,3 +123,15 @@ def open_file(root: Path, rel: str) -> Iterator[tuple[BinaryIO, os.stat_result]]
             raise ApiError(403, "not_a_file", "Choose a regular file.")
         stream = stack.enter_context(os.fdopen(fd, "rb", closefd=False))
         yield stream, info
+
+
+def read_bounded(root: Path, rel: str, cap: int) -> bytes:
+    with open_file(root, rel) as (stream, info):
+        if not 0 < info.st_size <= cap:
+            raise ValueError("File exceeds its read limit or is empty.")
+        raw = stream.read(cap + 1)
+        end = os.fstat(stream.fileno())
+        if (len(raw) != info.st_size or
+                (info.st_mtime_ns, info.st_ctime_ns) != (end.st_mtime_ns, end.st_ctime_ns)):
+            raise ValueError("Input file changed during read. Select a finalized copy.")
+    return raw

@@ -31,6 +31,7 @@ const paths = {
   minus: 'M5 12h14',
   plus: 'M12 5v14 M5 12h14',
   play: 'M7 4.5v15l12-7.5Z',
+  sliders: 'M21 4h-7 M10 4H3 M21 12h-9 M8 12H3 M21 20h-5 M12 20H3 M14 2v4 M8 10v4 M16 18v4',
   check: 'm5 12.5 4.5 4.5L19 7',
   stop: 'M6 6h12v12H6z',
   warning: 'M12 3 2 20h20Z M12 9v4 M12 16v1',

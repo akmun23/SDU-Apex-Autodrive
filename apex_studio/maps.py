@@ -16,7 +16,8 @@ from PIL import Image
 
 from raceline_optimizer.ros_map_io import MAX_PGM, MAX_YAML, decode_pgm, read_ros_yaml
 
-from .paths import ApiError, IMAGE_LIMIT, display_path, open_file, safe_join
+from .paths import ApiError, IMAGE_LIMIT, display_path, open_file, read_bounded, safe_join
+from .raceline_analysis import analyze, compare
 from .telemetry import columns, number
 
 TRACKS = ("practice", "competition")
@@ -38,12 +39,8 @@ def _id(name: str) -> str:
     return clean
 
 
-def _read(root: Path, rel: str, cap: int) -> bytes:
-    with open_file(root, rel) as (stream, info):
-        raw = stream.read(cap + 1)
-    if not raw or len(raw) > cap or info.st_size > cap:
-        raise ValueError("File exceeds its read limit or is empty.")
-    return raw
+def raceline_id(source: str, rel: str) -> str:
+    return _id(f"{source}-{rel.removesuffix('.csv').replace('/', '-')}")
 
 
 def _signature(root: Path, rel: str) -> tuple[int, int]:
@@ -53,18 +50,22 @@ def _signature(root: Path, rel: str) -> tuple[int, int]:
 
 @lru_cache(maxsize=32)
 def _config(root: Path, rel: str, stamp: tuple[int, int]) -> dict:
-    return read_ros_yaml(_read(root, rel, MAX_YAML))
+    return read_ros_yaml(read_bounded(root, rel, MAX_YAML))
 
 
 @lru_cache(maxsize=16)
 def _pixels(root: Path, rel: str, stamp: tuple[int, int]) -> np.ndarray:
-    return decode_pgm(_read(root, rel, MAX_PGM))[0]
+    return decode_pgm(read_bounded(root, rel, MAX_PGM))[0]
 
 
 @lru_cache(maxsize=24)
 def _png(root: Path, rel: str, stamp: tuple[int, int], cfg: tuple, theme: str) -> bytes:
+    return map_image_png(_pixels(root, rel, stamp), cfg, theme)
+
+
+def map_image_png(pixels: np.ndarray, cfg: tuple, theme: str) -> bytes:
     negate, occupied, free = cfg
-    gray = _pixels(root, rel, stamp).astype(np.float32) / 255
+    gray = pixels.astype(np.float32) / 255
     probability = gray if negate else 1 - gray
     indices = np.where(probability > occupied, 2, np.where(probability < free, 0, 1))
     palette = np.array([list(bytes.fromhex(color[1:])) for color in PALETTES[theme]], dtype=np.uint8)
@@ -75,7 +76,7 @@ def _png(root: Path, rel: str, stamp: tuple[int, int], cfg: tuple, theme: str) -
 
 @lru_cache(maxsize=48)
 def _line(root: Path, rel: str, stamp: tuple[int, int]) -> tuple[dict, dict[str, np.ndarray]]:
-    raw = _read(root, rel, MAX_CSV)
+    raw = read_bounded(root, rel, MAX_CSV)
     text = StringIO(raw.decode("utf-8-sig"))
     header = None
     for line in text:
@@ -121,6 +122,12 @@ def _line(root: Path, rel: str, stamp: tuple[int, int]) -> tuple[dict, dict[str,
     return stats, arrays
 
 
+def raceline_geometry(root: Path, rel: str) -> tuple[dict, dict[str, list]]:
+    stats, data = _line(root, rel, _signature(root, rel))
+    picks = np.linspace(0, stats["points"] - 1, min(2000, stats["points"]), dtype=int)
+    return stats, {key: columns(value[picks]) for key, value in data.items()}
+
+
 class MapCatalog:
     def __init__(self, repo: Path, workspace: Path):
         self.repo, self.workspace = repo, workspace
@@ -145,17 +152,29 @@ class MapCatalog:
                               name=file.stem.replace("_", " ").capitalize(), source=source,
                               resolution=res, origin=cfg["origin"], width_px=width,
                               height_px=height, size_m=[res * width, res * height])
-                yield record, root, image, stamp, cfg
+                yield record, root, image, stamp, cfg, rel
 
     def maps(self) -> list[dict]:
         lines = self.racelines()
         return [dict(item, raceline_ids=[r["id"] for r in lines if r.get("map_id") == item["id"]])
                 for item, *_ in self._maps()]
 
+    def optimizer_input(self, ident: str) -> tuple[dict, bytes, bytes]:
+        for item, root, pgm, _, cfg, yaml in self._maps():
+            if item["id"] == ident:
+                metadata = read_bounded(root, yaml, MAX_YAML)
+                if read_ros_yaml(metadata) != cfg:
+                    raise ValueError("Map metadata changed during selection.")
+                image = read_bounded(root, pgm, MAX_PGM)
+                if decode_pgm(image)[0].shape != (item["height_px"], item["width_px"]):
+                    raise ValueError("Map dimensions changed during selection.")
+                return item, image, metadata
+        raise ApiError(400, "unknown_map", "Choose a listed map.")
+
     def image(self, ident: str, theme: str) -> bytes:
         if theme not in PALETTES:
             raise ApiError(400, "invalid_theme", "Choose dark or light.")
-        for item, root, rel, stamp, cfg in self._maps():
+        for item, root, rel, stamp, cfg, _ in self._maps():
             if item["id"] == ident:
                 data = _png(root, rel, stamp, tuple(cfg[k] for k in ("negate", "occupied_thresh", "free_thresh")), theme)
                 if len(data) <= IMAGE_LIMIT:
@@ -172,8 +191,8 @@ class MapCatalog:
             for file in sorted(islice(files, 512)):
                 rel = file.relative_to(root).as_posix()
                 group = file.relative_to(root / TRACK_ROOT).parts[0] if source == "repo" else file.parent.name
-                ident = _id(group if source == "repo" and file == root / TRACK_ROOT / group / "raceline.csv"
-                            else f"{source}-{rel.removesuffix('.csv').replace('/', '-')}")
+                ident = (group if source == "repo" and file == root / TRACK_ROOT / group / "raceline.csv"
+                         else raceline_id(source, rel))
                 map_id = next((track for track in TRACKS if group == track or group.startswith(track + "_")), None)
                 try:
                     stats, data = _line(root, rel, _signature(root, rel))
@@ -188,12 +207,31 @@ class MapCatalog:
     def racelines(self) -> list[dict]:
         return [record for record, _ in self._lines()]
 
-    def raceline(self, ident: str) -> dict[str, Any]:
+    def line(self, ident: str) -> tuple[dict, dict[str, np.ndarray]]:
+        """A raceline's catalog record and its full-resolution columns."""
         for record, data in self._lines():
             if record["id"] == ident:
-                picks = np.linspace(0, record["points"] - 1, min(2000, record["points"]), dtype=int)
-                return {**record, **{key: columns(value[picks]) for key, value in data.items()}}
+                return record, data
         raise ApiError(404, "raceline_not_found", "Raceline does not exist.")
+
+    def raceline(self, ident: str) -> dict[str, Any]:
+        record, data = self.line(ident)
+        picks = np.linspace(0, record["points"] - 1, min(2000, record["points"]), dtype=int)
+        return {**record, **{key: columns(value[picks]) for key, value in data.items()}}
+
+    def analysis(self, ident: str) -> dict[str, Any]:
+        return analyze(*self.line(ident))
+
+    def compare(self, first: str, second: str) -> dict[str, Any]:
+        return compare(self.line(first), self.line(second))
+
+    def workspace_zones(self) -> dict[str, Any]:
+        """Where users drop files; Studio only lists them."""
+        zones = [("Maps", "maps", "Map YAML with its image", "*.yaml"), ("Accepted racelines", "racelines/accepted", "Racelines used as references", "*.csv"),
+                 ("Candidate racelines", "racelines/candidates", "Racelines to try in the simulator", "*.csv")]
+        return {"root": display_path(self.repo, str(self.workspace)),
+                "zones": [{"name": name, "path": path, "hint": hint, "count": sum(1 for _ in (self.workspace / path).glob(pattern))}
+                          for name, path, hint, pattern in zones]}
 
     def reference(self, raw: str, track: str | None, sha: str | None,
                   known: list[dict] | None = None) -> tuple[dict, Path | None]:

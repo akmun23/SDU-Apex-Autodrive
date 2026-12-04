@@ -176,6 +176,7 @@ export default function sim({ query, signal, setTitle }) {
           return loadOptions();
         }
         if (wanted) form.raceline = wanted.id;
+        if (options.overlays.some(({ id }) => id === query.get('overlay'))) form.overlay = query.get('overlay');
       }
       if (!racelineOptions(options, form.track).some(({ value }) => value === form.raceline)) {
         form.raceline = options.racelines.find(({ id }) => id === form.track)?.id ?? '';
@@ -282,7 +283,7 @@ export default function sim({ query, signal, setTitle }) {
             h('div', { class: 'filter-pills' }, presets)), lapsNote),
         h('div', { class: 'sim-section sim-pair' },
           field({ label: 'Raceline', input: racelineSelect, hint: 'Defaults to the track reference.' }),
-          field({ label: 'MPC overlay', input: overlaySelect, hint: 'Parameter overrides for this run only.' })),
+          field({ label: 'MPC overlay', input: overlaySelect, hint: h('span', null, 'Overrides for this run only. ', h('a', { class: 'table-link', href: '#/params' }, 'Edit parameters')) })),
         field({ label: 'Run name', hint: 'Letters, digits, hyphens and underscores.', input: textInput({
           placeholder: `${form.track}-YYYYMMDD-HHMMSS`, maxlength: 64, 'aria-label': 'Run name',
           oninput: (event) => update({ runId: event.target.value }) }) }),

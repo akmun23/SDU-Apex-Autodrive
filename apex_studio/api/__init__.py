@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from ..server import Router
-from . import maps, repo, runs, sim, system
+from . import maps, optimizer, params, repo, runs, sim, suites, system
 
 
 def register_all(router: Router) -> None:
@@ -12,3 +12,6 @@ def register_all(router: Router) -> None:
     maps.register(router)
     runs.register(router)
     sim.register(router)
+    optimizer.register(router)
+    params.register(router)
+    suites.register(router)

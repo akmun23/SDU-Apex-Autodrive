@@ -5,7 +5,7 @@ import { seriesColor, speedRamp } from '../charts/colors.js';
 import { extent, finiteRange, tickText } from '../charts/scale.js';
 import { fitBounds, pixelToWorld, project, trackViewport, unproject, zoomAt } from './transform.js';
 
-export function mapView({ map, layers = [], markers = [], signal, title = 'Track map', cropToTrack = false }) {
+export function mapView({ map, layers = [], markers = [], signal, imageUrl, title = 'Track map', cropToTrack = false }) {
   let image, imageKey, camera, drag, width, height;
   const viewport = cropToTrack ? trackViewport(layers) : null;
   const rotation = viewport?.rotated ? Math.PI / 2 : 0;
@@ -82,7 +82,7 @@ export function mapView({ map, layers = [], markers = [], signal, title = 'Track
   function load() {
     if (!map) return;
     const theme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
-    const key = `/api/maps/${encodeURIComponent(map.id)}/image?theme=${theme}`;
+    const key = imageUrl?.(theme) ?? `/api/maps/${encodeURIComponent(map.id)}/image?theme=${theme}`;
     if (imageKey === key) return;
     imageKey = key;
     const next = new Image();

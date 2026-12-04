@@ -14,6 +14,7 @@ from apex_studio import sim
 from apex_studio.api import register_all
 from apex_studio.api.repo import Repository
 from apex_studio.maps import MapCatalog
+from apex_studio.params import Params
 from apex_studio.paths import REPO, ApiError, init_workspace
 from apex_studio.runs import Runs
 from apex_studio.server import WEB, Router
@@ -76,7 +77,7 @@ def app(tmp_path, monkeypatch):
     register_all(router)
     namespace = SimpleNamespace(
         workspace=tmp_path, maps=maps, runs=Runs(tmp_path / "live_runs", tmp_path, maps), jobs=FakeJobs(tmp_path / "jobs"),
-        repository=Repository(tmp_path), system=system, router=router, server_port=8700, token="fixture", web=WEB, state=state)
+        repository=Repository(tmp_path), params=Params(tmp_path, tmp_path), system=system, router=router, server_port=8700, token="fixture", web=WEB, state=state)
     namespace.sim = sim.Sim(namespace)
     monkeypatch.setattr(sim, "_trial_lock_free", lambda: True)
     monkeypatch.setattr(sim, "_topic_policy", lambda root: (True, "runtime topic policy: PASS"))
