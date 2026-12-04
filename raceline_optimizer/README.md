@@ -148,12 +148,6 @@ If the checked parent report is not beside the witness, use `--spatial-policy-re
 
 Pass `--resume` with the same arguments after interruption. The spatial receipt is checkpointed under `spatial/`; `search.json` shows its independent replay and whether its candidate became best. A completed receipt is reverified, not regenerated. A missing, changed or incompatible pin or receipt fails closed. Older spatial workspaces without the explicit starting count are immutable and cannot be resumed by this version. Use a fresh outside-repo workspace with a newly independently validated and sealed parent; preserve the old receipts unchanged. No result here certifies Unity behaviour or deploys a reference.
 
-### Start-line selection A/B (research)
-
-[START_SELECTION_AB.md](START_SELECTION_AB.md) compares the portfolio's start lines with a
-more distinct choice from the same generator, on the same projection and independent
-validation. It reads a certified Practice witness and writes outside the repository.
-
 ### Optional multi-basin spatial stage
 
 For Practice, use `--spatial-portfolio` **instead of** `--spatial` in the
