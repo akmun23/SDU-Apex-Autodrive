@@ -713,9 +713,11 @@ def main() -> int:
     parser.add_argument("--output-csv", type=Path, required=True)
     parser.add_argument('--source-plant-library', type=Path,
                         help='also score fixed-issued-command 750 ms replay against truth')
-    parser.add_argument(
+    diagnostics = parser.add_mutually_exclusive_group()
+    diagnostics.add_argument(
         "--output-diagnostics-jsonl", type=Path,
         help="full per-cycle diagnostic payload sidecar (default: sibling of output CSV)")
+    diagnostics.add_argument("--no-diagnostics-jsonl", action="store_true", help="omit the diagnostics sidecar")
     args = parser.parse_args()
     if args.progress_bin_m <= 0.0:
         parser.error("--progress-bin-m must be positive")
@@ -744,24 +746,24 @@ def main() -> int:
     diag_topic = (evaluator.CANDIDATE_DIAGNOSTICS
                   if data.get(evaluator.CANDIDATE_DIAGNOSTICS)
                   else evaluator.DIAGNOSTICS)
-    diagnostic_sidecar = args.output_diagnostics_jsonl or args.output_csv.with_name(
-        f"{args.output_csv.stem}_diagnostics.jsonl")
-    sidecar_count = write_diagnostic_sequence_sidecar(
-        diagnostic_sidecar, data.get(diag_topic, []))
-    report["diagnostic_sequence_sidecar"] = {
-        "path": str(diagnostic_sidecar.resolve()),
-        "format": "JSONL; one record per decoded MPC diagnostic with full payload",
-        "records": sidecar_count,
-    }
+    diagnostic_sidecar = None
+    if not args.no_diagnostics_jsonl:
+        diagnostic_sidecar = args.output_diagnostics_jsonl or args.output_csv.with_name(
+            f"{args.output_csv.stem}_diagnostics.jsonl")
+        sidecar_count = write_diagnostic_sequence_sidecar(
+            diagnostic_sidecar, data.get(diag_topic, []))
+        report["diagnostic_sequence_sidecar"] = {
+            "path": str(diagnostic_sidecar.resolve()),
+            "format": "JSONL; one record per decoded MPC diagnostic with full payload",
+            "records": sidecar_count,
+        }
     args.output_json.parent.mkdir(parents=True, exist_ok=True)
+    write_cycle_csv(args.output_csv, cycles)
     args.output_json.write_text(
         json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    write_cycle_csv(args.output_csv, cycles)
     print(json.dumps(report["summary"], indent=2, allow_nan=False))
-    print(
-        f"wrote schema={REPORT_SCHEMA} JSON={args.output_json} "
-        f"CSV={args.output_csv} diagnostics={diagnostic_sidecar} "
-        f"({sidecar_count} records)")
+    print(f"wrote schema={REPORT_SCHEMA} JSON={args.output_json} CSV={args.output_csv}"
+          + (f" diagnostics={diagnostic_sidecar} ({sidecar_count} records)" if diagnostic_sidecar else ""))
     return 0
 
 

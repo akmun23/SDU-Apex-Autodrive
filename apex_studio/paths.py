@@ -25,6 +25,20 @@ class ApiError(Exception):
         self.message = message
 
 
+def display_path(root: Path, raw: object) -> str | None:
+    """Return repository-relative provenance or an external file's basename."""
+    if not isinstance(raw, str) or not raw:
+        return None
+    path = Path(raw)
+    if path.is_absolute():
+        if not path.is_relative_to(root):
+            return path.name or None
+        path = path.relative_to(root)
+    if ".." in path.parts or ".git" in path.parts:
+        return path.name or None
+    return path.as_posix() if path.name else None
+
+
 def safe_join(root: Path, rel: str) -> Path:
     """Resolve a relative path inside root and reject Git internals."""
     relative = Path(rel)
@@ -33,6 +47,8 @@ def safe_join(root: Path, rel: str) -> Path:
     if ".git" in relative.parts:
         raise ApiError(403, "forbidden_path", "Git internals are private.")
     root = root.resolve()
+    if ".git" in root.parts:
+        raise ApiError(403, "forbidden_path", "Git internals are private.")
     try:
         path = (root / relative).resolve(strict=True)
     except FileNotFoundError as exc:

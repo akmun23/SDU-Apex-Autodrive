@@ -5,7 +5,7 @@ import math
 import os
 from pathlib import Path
 
-from optimizer_bags import BagError, local_file
+from apex_studio.bags import BagError, local_file
 
 MAX_BYTES = 4 << 20
 MAX_POINTS = 16_384

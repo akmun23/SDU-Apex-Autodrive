@@ -12,8 +12,8 @@ HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 import studio_workspace as lib
 from test_optimizer_desktop import files
-from test_optimizer_bags import make_bag
-import optimizer_bags as bags
+from apex_studio.tests.test_bags import make_bag
+from apex_studio import bags
 from test_desktop_entry import launch
 
 

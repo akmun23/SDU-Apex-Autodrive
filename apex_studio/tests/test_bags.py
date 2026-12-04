@@ -4,13 +4,11 @@ import os
 from pathlib import Path
 import sqlite3
 import struct
-import sys
 import zlib
 
 import pytest
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-import optimizer_bags as bags
+from apex_studio import bags
 
 
 def u32(s):
@@ -216,14 +214,6 @@ def test_frame_interning_and_capped_memory_are_per_import(tmp_path,monkeypatch):
     assert t.count==1==t.capped and t.decoded==0
 
 
-def test_exact_seek_covers_full_unsigned_timestamp_span():
-    from optimizer_replay_tab import exact_offset
-    duration=2**64-29
-    assert exact_offset(duration,0.0)==0
-    assert exact_offset(duration,1.0)==duration
-    assert exact_offset(duration,0.5)==(duration+1)//2
-
-
 def test_storage_identifier_must_be_scalar_text(tmp_path):
     make_bag(tmp_path/'run_0.mcap')
     metadata=tmp_path/'metadata.yaml'
@@ -240,3 +230,34 @@ def test_extreme_finite_cdr_and_nan_are_classified(tmp_path):
     t=next(iter(bags.read_bag(p).topics.values()))
     assert t.count==3 and t.decoded==2 and t.invalid==1
     assert t.entries[0].xy==(-1e308,0.) and t.entries[1].value==1e308
+
+
+def test_bounded_numeric_topic_series(tmp_path, monkeypatch):
+    import numpy as np
+
+    path = tmp_path / 'numbers.db3'
+    header = b'\0\1\0\0'
+    with sqlite3.connect(path) as db:
+        db.execute('create table topics(id integer primary key,name text,type text,serialization_format text)')
+        db.execute('create table messages(id integer primary key,topic_id integer,timestamp integer,data blob)')
+        for topic, kind in enumerate(('Float64', 'Bool', 'Float64MultiArray', 'Float32'), 1):
+            db.execute('insert into topics values (?,?,?,?)', (topic, '/' + kind, 'std_msgs/msg/' + kind, 'cdr'))
+        for topic, payload in enumerate((
+            struct.pack('<d', -2.25), b'\1', struct.pack('<III4x2d', 0, 0, 2, 1.0, -4.5), struct.pack('<f', -0.75),
+        ), 1):
+            for i in range(5):
+                db.execute('insert into messages (topic_id,timestamp,data) values (?,?,?)',
+                           (topic, 1_800_000_000_000_000_000 + i * 100_000_000, header + payload))
+    monkeypatch.setattr(bags, 'MAX_SAMPLES', 1)
+    monkeypatch.setattr(bags, 'MAX_SERIES_SAMPLES', 3)
+    bag = bags.Bag(path)
+    topics = {topic['name']: topic for topic in bag.topic_table()}
+    assert topics['/Float64']['count'] == 5
+    assert topics['/Float64']['rate_hz'] == 10
+    assert topics['/Float64MultiArray']['fields'] == ['data[0]', 'data[1]']
+    times, values = bag.scalar_series('/Float64MultiArray')
+    assert times.dtype == np.int64 and len(times) == 3
+    assert values['data[1]'].dtype == np.float64 and values['data[1]'].tolist() == [-4.5] * 3
+    assert bag.scalar_series('/Bool')[1]['data'].tolist() == [1.] * 3
+    assert bag.scalar_series('/Float64')[1]['data'].tolist() == [-2.25] * 3
+    assert bag.scalar_series('/Float32')[1]['data'].tolist() == [-0.75] * 3

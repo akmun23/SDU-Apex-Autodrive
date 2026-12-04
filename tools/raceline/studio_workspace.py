@@ -207,7 +207,7 @@ def discover(path):
 
 def replay_mcap(workspace, asset, cancel=None):
     '''Share the existing bounded MCAP decoder without asking it to reopen a path.'''
-    from optimizer_bags import MAX_FILE, read_mcap_source
+    from apex_studio.bags import MAX_FILE, read_mcap_source
     return read_mcap_source(asset.members[0].name, lambda: workspace.mcap_source(asset, MAX_FILE), cancel)
 
 

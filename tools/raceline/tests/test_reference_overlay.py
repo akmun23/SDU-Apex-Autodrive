@@ -8,7 +8,7 @@ import pytest
 
 HERE=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(HERE))
-from optimizer_bags import Sample, Topic
+from apex_studio.bags import Sample, Topic
 from optimizer_reference_overlay import MAX_BYTES, MAX_POINTS, MAX_SAMPLES, ReferenceError, compare_samples, read_raceline
 
 

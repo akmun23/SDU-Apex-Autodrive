@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import struct
 
-from optimizer_bags import BagError, local_file
+from apex_studio.bags import BagError, local_file
 
 PRACTICE_CSV = Path('f1tenth_planning/trajectories/practice/raceline.csv')
 PRACTICE_SHA = '03433092578e36f2dc143b3272c6bce507bef10675c1a2b96989c7757653e03b'

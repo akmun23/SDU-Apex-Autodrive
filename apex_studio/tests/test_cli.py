@@ -34,8 +34,8 @@ def test_start_reports_actual_port_without_browser(tmp_path, monkeypatch, capsys
 
     visited = []
 
-    def listen(port, workspace):
-        visited.append((port, workspace))
+    def listen(port, workspace, *, runs_dir):
+        visited.append((port, workspace, runs_dir))
         if port == 8700:
             raise OSError(errno.EADDRINUSE, "Port in use")
         return Server()
@@ -46,8 +46,8 @@ def test_start_reports_actual_port_without_browser(tmp_path, monkeypatch, capsys
     monkeypatch.setattr(cli, "StudioServer", listen)
     monkeypatch.setattr(cli, "_open_browser", browser)
     assert cli.main(["--workspace", str(tmp_path), "--no-browser", "--port", "8700"]) == 0
-    assert visited == [(8700, tmp_path), (8701, tmp_path)]
+    assert visited == [(8700, tmp_path, None), (8701, tmp_path, None)]
     visited.clear()
-    assert cli.main(["--workspace", str(tmp_path), "--no-browser", "--port", "0"]) == 0
-    assert visited == [(0, tmp_path)]
+    assert cli.main(["--workspace", str(tmp_path), "--no-browser", "--port", "0", "--runs-dir", str(tmp_path / "runs")]) == 0
+    assert visited == [(0, tmp_path, tmp_path / "runs")]
     assert capsys.readouterr().out == "Apex Studio: http://127.0.0.1:41234/\n" * 2

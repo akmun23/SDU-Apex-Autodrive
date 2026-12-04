@@ -15,6 +15,7 @@ import queue
 import stat
 import threading
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'raceline_optimizer'))
 from optimizer_preview_catalog import PreviewCatalog, PreviewOnlyError
 from optimizer_replay_tab import ReplayTab

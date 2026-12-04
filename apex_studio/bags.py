@@ -7,6 +7,7 @@ import ctypes
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 import io
+import json
 import math
 import os
 from pathlib import Path
@@ -16,8 +17,12 @@ import struct
 import sys
 import time
 import zlib
+from typing import TYPE_CHECKING
 
 import yaml
+
+if TYPE_CHECKING:
+    import numpy as np
 
 MAGIC=b'\x89MCAP0\r\n'
 MAX_FILE=1 << 30
@@ -28,6 +33,8 @@ MAX_MESSAGES=2_000_000
 MAX_RECORDS=3_000_000
 MAX_TOPICS=512
 MAX_SAMPLES=20_000
+MAX_SERIES_SAMPLES=200_000
+MAX_ARRAY_FIELDS=64
 MAX_BAG_SAMPLES=160_000
 MAX_STRING=4096
 MAX_FRAMES=2048
@@ -37,6 +44,11 @@ MAX_SECONDS=35.0
 ODE='nav_msgs/msg/Odometry'
 POSE='geometry_msgs/msg/PoseStamped'
 COV='geometry_msgs/msg/PoseWithCovarianceStamped'
+POSE_FIELDS = ('x', 'y', 'yaw')
+TWIST_FIELDS = ('vx', 'vy', 'wz', 'speed')
+SCALARS = {'Float32': 'f', 'Float64': 'd', 'Int32': 'i', 'Bool': 'B'}
+DIAGNOSTIC_FIELDS = ('progress_m', 'e_y_m', 'e_psi_rad', 'u_mps', 'target_u_mps',
+                     'solve_us', 'publication_gate_elapsed_ms', 'end_to_end_control_ms')
 SCORES={'/autodrive/roboracer_1/last_lap_time':('std_msgs/msg/Float32','Lap time','s'),
         '/autodrive/roboracer_1/best_lap_time':('std_msgs/msg/Float32','Best lap time','s'),
         '/autodrive/roboracer_1/lap_count':('std_msgs/msg/Int32','Lap count',''),
@@ -54,6 +66,7 @@ class Sample:
     frame: str = ''
     value: float | int | None = None
     value_frame: str = ''
+    fields: tuple[float, ...] = ()
 
 
 @dataclass
@@ -70,6 +83,9 @@ class Topic:
     invalid: int = 0
     unsupported: int = 0
     capped: int = 0
+    first_ns: int | None = None
+    last_ns: int | None = None
+    array_fields: int = 0
 
     def before(self, ns):
         """Actual recorded sample at or before cursor, not interpolated truth."""
@@ -158,38 +174,116 @@ def capabilities(topic, kind, encoding):
     return '', ''
 
 
-def supported(topic):
-    scoring=SCORES.get(topic.name)
-    return topic.encoding=='cdr' and (topic.type in (ODE,POSE,COV) or scoring is not None and scoring[0]==topic.type)
+def decoder_name(topic: Topic) -> str | None:
+    if topic.encoding != 'cdr':
+        return None
+    if topic.type in (ODE, POSE, COV):
+        return topic.type.rsplit('/', 1)[-1]
+    if topic.type.startswith('std_msgs/msg/'):
+        kind = topic.type.removeprefix('std_msgs/msg/')
+        if kind in SCALARS or kind == 'Float64MultiArray':
+            return kind
+        if kind == 'String' and topic.name == '/mpc/diagnostics':
+            return 'JSON'
 
 
-def decode(topic, payload, ns):
-    kind=topic.type
-    if len(payload)<4 or len(payload)>4096: raise BagError('Unsupported CDR payload size.')
-    mode=int.from_bytes(payload[:2],'big')
-    if mode not in (0,1): raise BagError('Only CDR1 big/little endian encodings are supported.')
-    reader=Bytes(payload[4:],'<' if mode else '>')
-    if kind in (ODE,POSE,COV):
-        _,nano=reader.number('iI')
-        if not 0<=nano<1_000_000_000: raise BagError('Invalid ROS timestamp fields.')
-        frame=reader.string(cdr=True)
-        child=''
-        if kind==ODE:
-            reader.align(4); child=reader.string(cdr=True)
-        reader.align(8); x,y,*_=reader.number('7d')
-        if kind in (ODE,COV): reader.get(36*8)
-        value=None
-        if kind==ODE:
-            vx,vy,*_=reader.number('6d'); reader.get(36*8)
-            value=math.hypot(vx,vy)
-            if not child or not math.isfinite(value): value=None
-        sample=Sample(ns,(x,y) if frame and math.isfinite(x) and math.isfinite(y) else None,frame,value,child)
+def fields_for(topic: Topic) -> tuple[str, ...]:
+    kind = decoder_name(topic)
+    if topic.type in (ODE, POSE, COV) and kind:
+        return POSE_FIELDS + (TWIST_FIELDS if topic.type == ODE else ())
+    if kind == 'Float64MultiArray':
+        return tuple(f'data[{i}]' for i in range(topic.array_fields))
+    if kind == 'JSON':
+        return DIAGNOSTIC_FIELDS
+    return ('data',) if kind else ()
+
+
+def supported(topic: Topic) -> bool:
+    return decoder_name(topic) is not None
+
+
+def decode(topic: Topic, payload: memoryview, ns: int) -> Sample:
+    kind = decoder_name(topic)
+    if len(payload) < 4 or len(payload) > (MAX_STRING + 8 if kind != 'JSON' else 64 * 1024):
+        raise BagError('Unsupported CDR payload size.')
+    mode = int.from_bytes(payload[:2], 'big')
+    if mode not in (0, 1):
+        raise BagError('Only CDR1 big/little endian encodings are supported.')
+    reader = Bytes(payload[4:], '<' if mode else '>')
+    if topic.type in (ODE, POSE, COV):
+        _, nano = reader.number('iI')
+        if not 0 <= nano < 1_000_000_000:
+            raise BagError('Invalid ROS timestamp fields.')
+        frame = reader.string(cdr=True)
+        child = ''
+        if topic.type == ODE:
+            reader.align(4)
+            child = reader.string(cdr=True)
+        reader.align(8)
+        x, y, _, qx, qy, qz, qw = reader.number('7d')
+        norm = math.hypot(qx, qy, qz, qw)
+        yaw = math.nan
+        if 0 < norm < math.inf:
+            qx, qy, qz, qw = (v / norm for v in (qx, qy, qz, qw))
+            yaw = math.atan2(2 * (qw*qz + qx*qy), 1 - 2 * (qy*qy + qz*qz))
+        if topic.type in (ODE, COV):
+            reader.get(36*8)
+        value = None
+        values = (x, y, yaw) if frame else (math.nan,) * 3
+        if topic.type == ODE:
+            vx, vy, _, _, _, wz = reader.number('6d')
+            reader.get(36*8)
+            speed = math.hypot(vx, vy)
+            if child and math.isfinite(speed):
+                value = speed
+            values += (vx, vy, wz, speed) if child else (math.nan,) * 4
+        xy = (x, y) if frame and math.isfinite(x) and math.isfinite(y) else None
+        if xy is None and value is None:
+            raise BagError('No valid framed pose or speed in standard payload.')
+        sample = Sample(ns, xy, frame, value, child, values)
+    elif kind == 'Float64MultiArray':
+        dimensions, = reader.number('I')
+        if dimensions > 16:
+            raise BagError('Too many array dimensions.')
+        for _ in range(dimensions):
+            reader.align(4)
+            reader.string(cdr=True)
+            reader.align(4)
+            reader.number('II')
+        reader.align(4)
+        _, length = reader.number('II')  # data_offset, sequence length
+        if length > MAX_ARRAY_FIELDS:
+            raise BagError('Too many numeric array fields.')
+        if length:
+            reader.align(8)
+        values = reader.number(f'{length}d')
+        sample = Sample(ns, fields=values)
+    elif kind == 'JSON':
+        length, = reader.number('I')
+        raw = reader.get(length).tobytes()
+        try:
+            if not raw or raw[-1] != 0:
+                raise ValueError('Missing CDR string terminator.')
+            obj = json.loads(raw[:-1])
+            state = obj.get('state')
+            state = state if isinstance(state, list) else []
+            reference = obj.get('reference')
+            target = reference.get('speed_reference_mps') if isinstance(reference, dict) else None
+            values = (obj.get('progress_m'), *(state + [None] * 3)[:3], target,
+                      *(obj.get(key) for key in DIAGNOSTIC_FIELDS[-3:]))
+            values = tuple(float(v) if type(v) in (float, int) else math.nan for v in values)
+        except (ValueError, AttributeError, RecursionError, OverflowError) as exc:
+            raise BagError('Invalid diagnostic JSON payload.') from exc
+        sample = Sample(ns, fields=values)
     else:
-        value,=reader.number('f' if kind.endswith('Float32') else 'i')
-        if not math.isfinite(value) or value<0: raise BagError('Nonfinite or negative scoring value.')
-        sample=Sample(ns,value=value)
-    if len(reader.data)-reader.i>3: raise BagError('Payload does not match the declared standard ROS message.')
-    if sample.xy is None and sample.value is None: raise BagError('No valid framed pose or speed in standard payload.')
+        value, = reader.number(SCALARS[kind])
+        scoring = SCORES.get(topic.name)
+        if (not math.isfinite(value) or scoring and scoring[0] == topic.type and value < 0
+                or kind == 'Bool' and value not in (0, 1)):
+            raise BagError('Invalid scalar value.')
+        sample = Sample(ns, value=value, fields=(value,))
+    if len(reader.data) - reader.i > 3:
+        raise BagError('Payload does not match the declared standard ROS message.')
     return sample
 
 
@@ -207,13 +301,13 @@ def local_file(path,limit=MAX_FILE):
             raise BagError('Bag changed while reading. Import a finalized copy.')
 
 
-def declared_paths(path):
+def bag_layout(path: Path) -> tuple[tuple[Path, ...], dict]:
     """A ROS2 directory may contain only one supported storage format."""
     path=Path(os.path.abspath(path))
     if path.resolve(strict=True)!=path or path.is_symlink(): raise BagError('Choose a non-symlinked local bag.')
     if path.is_file():
         if path.suffix not in ('.mcap','.db3'): raise BagError('Choose an .mcap, .db3 or a ROS2 bag directory.')
-        return (path,)
+        return (path,), {}
     if not path.is_dir(): raise BagError('Choose a regular file or a ROS2 bag directory.')
     files=[]
     for i,leaf in enumerate(path.iterdir()):
@@ -227,33 +321,47 @@ def declared_paths(path):
         raise BagError('Combined parts exceed the import size limit.')
     meta=path/'metadata.yaml'
     if meta.exists() or meta.is_symlink():
-        with local_file(meta,MAX_METADATA) as (f,_): raw=f.read(MAX_METADATA+1)
-        try:
-            # rosbag2 emits plain YAML. Reject aliases, anchors and excessive
-            # nesting/event count before SafeLoader builds any object graph.
-            level=0
-            for i,event in enumerate(yaml.parse(raw)):
-                if i>=100_000 or getattr(event,'anchor',None) is not None:
-                    raise BagError('Unsupported ROS 2 bag metadata structure.')
-                if isinstance(event,(yaml.events.SequenceStartEvent,yaml.events.MappingStartEvent)): level+=1
-                if isinstance(event,(yaml.events.SequenceEndEvent,yaml.events.MappingEndEvent)): level-=1
-                if level>20: raise BagError('ROS 2 metadata nesting exceeds import limit.')
-            info=yaml.safe_load(raw)
-            info=info.get('rosbag2_bagfile_information') if isinstance(info,dict) else None
-            if not isinstance(info,dict): raise BagError('Unrecognized ROS 2 bag metadata.')
-            parts=info.get('relative_file_paths')
-            storage=info.get('storage_identifier')
-            if type(storage)!=str: raise BagError('ROS 2 metadata storage_identifier must be a string.')
-            suffix={'mcap':'.mcap','sqlite3':'.db3'}.get(storage)
-            if (not suffix or not isinstance(parts,list) or not 1<=len(parts)<=MAX_PARTS
-                    or any(type(v)!=str or Path(v).name!=v or not v.endswith(suffix) for v in parts)
-                    or len(set(parts))!=len(parts)):
-                raise BagError('Unsupported storage or paths in ROS 2 bag metadata.')
-            actual={f.name:f for f in files}
-            if any(part not in actual for part in parts): raise BagError('A bag part declared by metadata is missing.')
-            return tuple(actual[part] for part in parts)
-        except yaml.YAMLError as exc: raise BagError('Invalid ROS 2 bag metadata.') from exc
-    return tuple(sorted(files))
+        info = bag_metadata(meta)
+        parts=info.get('relative_file_paths')
+        storage=info.get('storage_identifier')
+        if type(storage)!=str: raise BagError('ROS 2 metadata storage_identifier must be a string.')
+        suffix={'mcap':'.mcap','sqlite3':'.db3'}.get(storage)
+        if (not suffix or not isinstance(parts,list) or not 1<=len(parts)<=MAX_PARTS
+                or any(type(v)!=str or Path(v).name!=v or not v.endswith(suffix) for v in parts)
+                or len(set(parts))!=len(parts)):
+            raise BagError('Unsupported storage or paths in ROS 2 bag metadata.')
+        actual={f.name:f for f in files}
+        if any(part not in actual for part in parts): raise BagError('A bag part declared by metadata is missing.')
+        return tuple(actual[part] for part in parts), info
+    return tuple(sorted(files)), {}
+
+
+def declared_paths(path: Path) -> tuple[Path, ...]:
+    return bag_layout(path)[0]
+
+
+def bag_metadata(meta: Path) -> dict:
+    """Read bounded, plain rosbag2 metadata without following bag paths."""
+    with local_file(meta, MAX_METADATA) as (stream, _):
+        raw = stream.read(MAX_METADATA + 1)
+    try:
+        level = 0
+        for i, event in enumerate(yaml.parse(raw)):
+            if i >= 100_000 or getattr(event, 'anchor', None) is not None:
+                raise BagError('Unsupported ROS 2 bag metadata structure.')
+            if isinstance(event, (yaml.events.SequenceStartEvent, yaml.events.MappingStartEvent)):
+                level += 1
+            if isinstance(event, (yaml.events.SequenceEndEvent, yaml.events.MappingEndEvent)):
+                level -= 1
+            if level > 20:
+                raise BagError('ROS 2 metadata nesting exceeds import limit.')
+        obj = yaml.safe_load(raw)
+        info = obj.get('rosbag2_bagfile_information') if isinstance(obj, dict) else None
+        if not isinstance(info, dict):
+            raise BagError('Unrecognized ROS 2 bag metadata.')
+        return info
+    except yaml.YAMLError as exc:
+        raise BagError('Invalid ROS 2 bag metadata.') from exc
 
 
 @lru_cache(maxsize=1)
@@ -398,7 +506,8 @@ def read_sqlite(path,budget,register,message):
         try:
             if hasattr(db,'enable_load_extension'):
                 db.enable_load_extension(False)
-            db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH,MAX_RECORD)
+            if hasattr(db, 'setlimit'):
+                db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_RECORD)
             db.execute('pragma trusted_schema=OFF')
             db.execute('pragma query_only=ON')
             def stop():
@@ -422,7 +531,9 @@ def read_sqlite(path,budget,register,message):
             for i,name,kind,enc in db.execute('select id,name,type,serialization_format from main.topics limit 513'):
                 if len(channels)>=MAX_TOPICS or type(i)!=int or i in channels: raise BagError('Invalid or too many SQLite topics.')
                 channels[i]=register(name,kind,enc)
-            for cid,ts,data in db.execute('select topic_id,timestamp,data from main.messages'):
+            for cid,ts,data in db.execute(
+                    'select topic_id,timestamp,case when length(data)<=? then data end from main.messages',
+                    (MAX_RECORD,)):
                 budget.record()
                 if cid not in channels or not isinstance(data,bytes): raise BagError('Invalid SQLite message row.')
                 message(channels[cid],ts,memoryview(data))
@@ -447,7 +558,7 @@ def read_mcap_source(name, source, cancel=None):
     return _read_bag((part,), cancel, source=source)
 
 
-def _read_bag(files, cancel, *, source=None):
+def _read_bag(files, cancel, *, source=None, selected=None, table_only=False):
     budget=Budget(cancel); topics={}
     low=high=None
     def register(name,kind,encoding):
@@ -465,10 +576,17 @@ def _read_bag(files, cancel, *, source=None):
         low=ns if low is None else min(low,ns); high=ns if high is None else max(high,ns)
         topic=topics[key]; topic.count+=1; budget.count+=1
         if budget.count>MAX_MESSAGES: raise BagError('Message limit exceeded; choose a smaller bag.')
+        topic.first_ns = ns if topic.first_ns is None else min(ns, topic.first_ns)
+        topic.last_ns = ns if topic.last_ns is None else max(ns, topic.last_ns)
         if not supported(topic):
             topic.unsupported+=1
             return
-        if len(topic.entries)>=MAX_SAMPLES or budget.samples>=MAX_BAG_SAMPLES:
+        if selected is not None and topic.name != selected:
+            return
+        limit = MAX_SERIES_SAMPLES if selected is not None else 1 if table_only else MAX_SAMPLES
+        total = MAX_SERIES_SAMPLES if selected is not None else MAX_BAG_SAMPLES
+        scan_array_width = table_only and topic.type == 'std_msgs/msg/Float64MultiArray' and topic.array_fields < MAX_ARRAY_FIELDS
+        if not scan_array_width and (len(topic.entries) >= limit or budget.samples >= total):
             topic.capped+=1
             return
         try: sample=decode(topic,data,ns)
@@ -479,8 +597,11 @@ def _read_bag(files, cancel, *, source=None):
         if sample is None:
             topic.capped+=1
             return
+        if topic.type == "std_msgs/msg/Float64MultiArray":
+            topic.array_fields = max(topic.array_fields, len(sample.fields))
         topic.decoded+=1
-        topic.entries.append(sample); budget.samples+=1
+        if len(topic.entries) < limit and budget.samples < total:
+            topic.entries.append(sample); budget.samples+=1
 
     kind='MCAP' if files[0].suffix.lower()=='.mcap' else 'ROS 2 SQLite3'
     try:
@@ -501,3 +622,52 @@ def _read_bag(files, cancel, *, source=None):
         notes.append('Some declared standard payloads could not be decoded; see per-topic invalid counts.')
     if not any(t.entries for t in topics.values()): notes.append('No supported CDR telemetry; topic information and recording timeline only.')
     return Recording(tuple(p.name for p in files),kind,topics,low or 0,high or 0,budget.count,tuple(notes))
+
+
+class Bag:
+    """Expose bag metadata and on-demand series. Each series retains up to 200,000 samples.
+
+    File, time, record, message and decompression limits apply to every scan.
+    """
+
+    def __init__(self, path: Path):
+        self.files = declared_paths(path)
+        self.recording = _read_bag(self.files, None, table_only=True)
+
+    def topic_table(self) -> list[dict]:
+        result = []
+        for topic in sorted(self.recording.topics.values(), key=lambda item: (item.name, item.type)):
+            first, last = topic.first_ns, topic.last_ns
+            rate = (topic.count - 1) * 1e9 / (last - first) if first is not None and last > first else None
+            result.append(dict(name=topic.name, type=topic.type, count=topic.count,
+                               first_ns=first, last_ns=last, rate_hz=rate, decodable=supported(topic),
+                               decoder=decoder_name(topic), fields=list(fields_for(topic))))
+        return result
+
+    def _series(self, name: str, *, pose: bool) -> tuple[np.ndarray, dict[str, np.ndarray], str]:
+        import numpy as np
+
+        declared = [t for t in self.recording.topics.values()
+                    if t.name == name and supported(t) and (t.type in (ODE, POSE, COV)) == pose]
+        if len(declared) != 1:
+            raise BagError('Topic is unavailable or has ambiguous message types.')
+        if not declared[0].count:
+            return np.empty(0, dtype=np.int64), {key: np.empty(0) for key in fields_for(declared[0])}, ''
+        topics = _read_bag(self.files, None, selected=name).topics
+        topic = topics[(name, declared[0].type, declared[0].encoding)]
+        samples = [v for v in topic.entries if v.ns <= np.iinfo(np.int64).max
+                   and (not pose or v.xy is not None)]
+        frame = samples[0].frame if pose and samples else ''
+        samples = [v for v in samples if v.frame == frame]
+        times = np.fromiter((v.ns for v in samples), dtype=np.int64, count=len(samples))
+        values = {key: np.fromiter((v.fields[i] if i < len(v.fields) else math.nan for v in samples),
+                                   dtype=np.float64, count=len(samples))
+                  for i, key in enumerate(fields_for(topic))}
+        return times, values, frame
+
+    def scalar_series(self, topic: str) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+        times, fields, _ = self._series(topic, pose=False)
+        return times, fields
+
+    def pose_series(self, topic: str) -> tuple[np.ndarray, dict[str, np.ndarray], str]:
+        return self._series(topic, pose=True)

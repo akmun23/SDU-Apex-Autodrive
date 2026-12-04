@@ -131,7 +131,7 @@ def test_real_desktop_entry_controls(tmp_path,monkeypatch,headless):
             monkeypatch.setattr(ttk,key,DummyWidget)
     elif not os.environ.get('DISPLAY'):
         pytest.skip('native Tk display required')
-    from test_optimizer_bags import make_bag
+    from apex_studio.tests.test_bags import make_bag
     path=tmp_path/'tiny.mcap'; make_bag(path)
     reference=tmp_path/'accepted practice.csv'
     reference.write_text('# s_m,x_m,y_m\n0,0,0\n1,2,0\n3,2,2\n5,0,2\n')
@@ -334,7 +334,7 @@ def test_extreme_chart_coordinates_and_redraw_failure_do_not_stop_polling():
     from types import SimpleNamespace
     import math
     import tkinter as tk
-    from optimizer_bags import Recording,Sample,Topic
+    from apex_studio.bags import Recording,Sample,Topic
     from optimizer_replay_tab import ReplayTab
     clock_start=1_800_000_000_000_000_000
     items=[Sample(clock_start,(-1e308,0.),'map',-1e308,'body'),
@@ -372,3 +372,11 @@ def test_extreme_chart_coordinates_and_redraw_failure_do_not_stop_polling():
     v._poll_once=lambda:(_ for _ in ()).throw(IndexError('unexpected paint bug'))
     with pytest.raises(IndexError): v.poll()
     assert v.poll_id in v.parent.alarms
+
+
+def test_exact_seek_covers_full_unsigned_timestamp_span():
+    from optimizer_replay_tab import exact_offset
+    duration=2**64-29
+    assert exact_offset(duration,0.0)==0
+    assert exact_offset(duration,1.0)==duration
+    assert exact_offset(duration,0.5)==(duration+1)//2

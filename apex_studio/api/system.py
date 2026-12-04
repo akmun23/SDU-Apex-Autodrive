@@ -185,6 +185,8 @@ def _log(app: StudioServer, req: Request) -> dict[str, Any]:
 def _refresh(app: StudioServer, req: Request) -> dict[str, bool]:
     app.repository.refresh()
     app.system.refresh()
+    app.maps.refresh()
+    app.runs.refresh()
     return {"ok": True}
 
 

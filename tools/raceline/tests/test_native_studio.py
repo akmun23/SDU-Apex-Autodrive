@@ -7,7 +7,7 @@ import time
 import pytest
 
 from test_optimizer_desktop import DummyCanvas, DummyRoot, DummyValue, DummyWidget, app, files
-from test_optimizer_bags import make_bag
+from apex_studio.tests.test_bags import make_bag
 
 
 def widget_boundary(monkeypatch):

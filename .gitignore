@@ -25,6 +25,8 @@ __pycache__/
 /artifacts/
 *.bag
 *.db3
+!/apex_studio/tests/fixtures/runs/finished/run/run_0.db3
+!/apex_studio/tests/fixtures/runs/aborted/run/run_0.db3
 *.csv.tmp
 
 # MCAP recordings of competition runs

@@ -93,10 +93,14 @@ def job_events(jobs: JobManager) -> Response:
 class StudioServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, port: int, workspace: Path, *, root: Path = REPO, web: Path = WEB):
+    def __init__(self, port: int, workspace: Path, *, root: Path = REPO, web: Path = WEB,
+                 runs_dir: Path | None = None):
         from .api import register_all
         from .api.repo import Repository
         from .api.system import System
+        from .maps import MapCatalog
+        from .runs import Runs
+        from .sim import Sim
 
         super().__init__(("127.0.0.1", port), StudioRequestHandler)
         try:
@@ -106,10 +110,14 @@ class StudioServer(ThreadingHTTPServer):
             init_workspace(self.workspace)
             self.jobs = JobManager(self.workspace)
             self.repository = Repository(root.resolve())
+            self.maps = MapCatalog(self.repository.root, self.workspace)
+            self.runs = Runs(runs_dir or self.repository.root / "live_runs", self.workspace, self.maps)
             self.system = System(self.repository.root, self.workspace)
+            self.sim = Sim(self)
             self.router = Router()
             register_all(self.router)
             self.jobs.recover()
+            self.sim.watch()
         except BaseException:
             self.server_close()
             raise

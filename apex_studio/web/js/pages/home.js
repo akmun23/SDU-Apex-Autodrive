@@ -13,6 +13,7 @@ import { kpi } from '../ui/kpi.js';
 import { skeleton } from '../ui/skeleton.js';
 import { statusdot } from '../ui/statusdot.js';
 import { table } from '../ui/table.js';
+import { latestRuns } from './runs/list.js';
 
 const componentGroups = { ros: 'ROS 2 packages', offline: 'Offline tools', data: 'Data & docs' };
 const componentIcons = {
@@ -85,6 +86,7 @@ function componentMap(components) {
 }
 
 function recentJobs(jobs) {
+  if (!jobs.length) return h('p', { class: 'secondary' }, 'No jobs yet.');
   return table({
     columns: [
       { key: 'state', label: 'State', render: (state) => h('span', { class: 'state-label' }, statusdot(state), state) },
@@ -97,8 +99,6 @@ function recentJobs(jobs) {
       { key: 'started', label: 'Started', numeric: true, render: (started) => ago(started) },
     ],
     rows: jobs.slice(0, 8),
-    empty: empty({ icon: 'jobs', title: 'No jobs yet', text: 'Studio jobs and their output appear here.',
-      action: h('a', { class: 'button button-secondary', href: '#/jobs' }, 'Open Jobs', icon('arrow', 15)) }),
   });
 }
 
@@ -110,6 +110,7 @@ export default function home({ setTitle, signal }) {
     Array.from({ length: 5 }, () => h('div', { class: 'surface kpi' }, skeleton({ lines: 2 }))));
   const checks = h('div', { class: 'readiness-body' }, skeleton({ lines: 5, label: 'Loading readiness' }));
   const mapped = h('div', { class: 'component-map' }, skeleton({ lines: 4, label: 'Loading repository components' }));
+  const latest = h('div', { class: 'full-width' }, skeleton({ label: 'Loading latest runs' }));
   const recent = h('div', { class: 'recent-body' }, skeleton({ label: 'Loading jobs' }));
   const recheck = button({ label: 'Re-check', icon: 'refresh', size: 'small', onclick: async () => {
     recheck.disabled = true;
@@ -117,7 +118,7 @@ export default function home({ setTitle, signal }) {
     try {
       await api.post('/api/refresh', {});
       if (signal.aborted) return;
-      await Promise.all([systemState.refresh({ force: true }), loadMap()]);
+      await Promise.all([systemState.refresh({ force: true }), loadMap(), loadRuns()]);
       if (!signal.aborted) {
         const error = systemState.value.error;
         toast(error ? error.message : 'Readiness refreshed.', error ? 'bad' : 'ok');
@@ -129,6 +130,15 @@ export default function home({ setTitle, signal }) {
       recheck.removeAttribute('aria-busy');
     }
   } });
+
+  async function loadRuns() {
+    try {
+      const data = await api.get('/api/runs', { signal });
+      if (!signal.aborted) latest.replaceChildren(latestRuns(data));
+    } catch (error) {
+      if (!signal.aborted) latest.replaceChildren(empty({ icon: 'warning', title: 'Runs unavailable', text: error.message }));
+    }
+  }
 
   async function loadMap() {
     try {
@@ -163,7 +173,7 @@ export default function home({ setTitle, signal }) {
       if (href) Array.from(recent.querySelectorAll('a')).find((link) => link.getAttribute('href') === href)?.focus();
     }
   }, signal);
-  trackReady(signal, Promise.all([systemState.load(), jobsState.load(), loadMap()]));
+  trackReady(signal, Promise.all([systemState.load(), jobsState.load(), loadMap(), loadRuns()]));
 
   return h('div', { class: 'page-grid home-page' },
     h('header', { class: 'home-intro full-width' }, h('img', { src: '/assets/mark.svg', alt: '', width: 52, height: 52 }),
@@ -172,6 +182,7 @@ export default function home({ setTitle, signal }) {
     h('div', { class: 'full-width' }, tiles),
     h('div', { class: 'readiness-column' }, card({ title: 'Readiness', actions: recheck, body: checks })),
     h('div', { class: 'quick-column' }, card({ title: 'Quick actions', body: quickActions() })),
+    latest,
     h('section', { class: 'full-width repository-section', 'aria-labelledby': 'repository-heading' },
       h('h2', { id: 'repository-heading', class: 'section-title' }, 'Repository map'), mapped),
     h('div', { class: 'full-width' }, card({ title: 'Jobs', actions: h('a', {

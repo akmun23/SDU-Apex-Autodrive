@@ -5,7 +5,7 @@ import queue
 import threading
 import time
 
-from optimizer_bags import BagError,read_bag
+from apex_studio.bags import BagError,read_bag
 from studio_workspace import WorkspaceError, replay_mcap
 from optimizer_reference_overlay import ReferenceError, bounded_xy, compare_samples, read_raceline
 

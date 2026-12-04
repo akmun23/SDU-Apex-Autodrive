@@ -14,7 +14,9 @@ from apex_studio.api import register_all
 from apex_studio.api.repo import Repository
 from apex_studio.api.system import System
 from apex_studio.jobs import JobManager
+from apex_studio.maps import MapCatalog
 from apex_studio.paths import init_workspace
+from apex_studio.runs import Runs
 from apex_studio.server import CSP, WEB, Router, StudioRequestHandler, StudioServer, job_events
 
 
@@ -23,7 +25,9 @@ def app(tmp_path):
     init_workspace(tmp_path)
     router = Router()
     register_all(router)
+    maps = MapCatalog(tmp_path, tmp_path)
     return SimpleNamespace(
+        maps=maps, runs=Runs(tmp_path / "live_runs", tmp_path, maps),
         server_port=8700, token="fixture-token", web=WEB, jobs=JobManager(tmp_path),
         repository=Repository(tmp_path), system=System(tmp_path, tmp_path), router=router,
     )
