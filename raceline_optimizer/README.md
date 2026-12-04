@@ -168,3 +168,25 @@ witness takes priority over a same-time clearance gain. Outputs are
 source-only evidence, not Unity or runtime qualification. Inspect
 `search.json` and the portfolio receipt directly; the dashboard's legacy
 single-arm receipt panel does not display portfolio trials.
+
+### Optional linear algebra for direct command-witness generation
+
+To opt in on a direct `command_ocp.py` run, add
+`--limited-memory-aug-solver extended` to the usual command-witness arguments.
+Omitting the flag (or explicitly selecting `sherman-morrison`) uses the stock
+IPOPT configuration. This option is not a Studio, catalog, campaign, or
+predictor setting and cannot be used with `--validate-only` or
+`--time-predictor`. Extended uses MUMPS and does not read `ipopt.opt` or
+inherit CasADi's linear-solver override. The stock option-file and environment
+behavior is unchanged.
+
+This changes only the augmented-system representation. IPOPT's existing CPU
+and iteration options, objective, physical model, source clearance checks,
+and independent replay requirements do not change. Checkpoints and reports
+from an extended run record the requested representation. If you reuse a
+checkpoint as a seed, the seed does not select a solver; pass the flag again
+if desired. The exact prepared-scout identity includes the solver options, so
+a scout prepared under one representation cannot stand in for the other.
+Old prepared-scout cache entries may be missed after updating the code because
+the identity also includes the implementation hash. A qualified result is not
+automatically a different or faster lap; keep the usual independent checks.

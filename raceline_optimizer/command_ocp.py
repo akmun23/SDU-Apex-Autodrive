@@ -162,12 +162,28 @@ def quality_proposal_merit(residual, objective, baseline_objective):
     return objective+10.*residual
 
 
-def save_command_checkpoint(path, state, controls, digest, residual, iteration):
+_COMMAND_AUGMENTATION_CHOICES = ('sherman-morrison', 'extended')
+
+
+def _command_augmentation_option(mode):
+    # Omit the stock option rather than changing the effective policy/options
+    # or the saved format when trusted callers do not request the experiment.
+    if type(mode) is not str or mode not in _COMMAND_AUGMENTATION_CHOICES:
+        raise ValueError('unsupported command limited-memory augmentation')
+    # Pin CasADi's linear solver and stop IPOPT from reading a local options
+    # file, including one created after Python prepared the problem.
+    return dict(limited_memory_aug_solver=mode, linear_solver='mumps',
+                option_file_name='') if mode == 'extended' else {}
+
+
+def save_command_checkpoint(path, state, controls, digest, residual, iteration, *,
+                            limited_memory_aug_solver='sherman-morrison'):
     """Power-loss-safe primal checkpoint; feasibility must still be checked."""
     save_npz_checkpoint(path, schema='production-command-ocp/v1',
         state=state, controls=controls, dt_s=.025,
         lap_time_s=controls.shape[1]*.025, source_sha256=digest,
-        max_constraint_violation=residual, iteration=iteration)
+        max_constraint_violation=residual, iteration=iteration,
+        **_command_augmentation_option(limited_memory_aug_solver))
 
 
 def save_npz_checkpoint(path, **values):
@@ -1050,7 +1066,9 @@ def solve_witness(*, repo, checkpoint, mesh, audit, map_path, output,
                   shorten_packet=False, stagnation_iterations=0, cancel_requested=None,
                   recondition_seed=False, objective_mode='repair',
                   early_clearance_target_m=None, rear_slip_limit=None,
-                  prepared_scout_gate=None):
+                  prepared_scout_gate=None, limited_memory_aug_solver='sherman-morrison'):
+    augmentation = _command_augmentation_option(limited_memory_aug_solver)
+    checkpoint_mode = {'limited_memory_aug_solver': limited_memory_aug_solver} if augmentation else {}
     margin = validate_margin(margin)
     rear_slip_limit = validate_rear_slip_limit(rear_slip_limit)
     if early_clearance_target_m is not None and (
@@ -1092,7 +1110,7 @@ def solve_witness(*, repo, checkpoint, mesh, audit, map_path, output,
         'max_iter': iterations, 'max_cpu_time': cpu_seconds,
         'hessian_approximation': 'limited-memory', 'mu_strategy': 'adaptive',
         'bound_relax_factor': 0.,
-        'tol': 1.e-6, 'acceptable_tol': 1.e-5, 'print_level': 5}
+        'tol': 1.e-6, 'acceptable_tol': 1.e-5, 'print_level': 5, **augmentation}
     prepared_identity = None
     native_backend = native_backend_identity(ca) if prepared_scout_gate is not None else None
     if native_backend is not None:
@@ -1109,7 +1127,8 @@ def solve_witness(*, repo, checkpoint, mesh, audit, map_path, output,
         duplicate_of = prepared_scout_gate(prepared_identity)
         if duplicate_of is not None:
             report = dict(status='duplicate_prepared_scout', duplicate_of=duplicate_of,
-                          prepared_scout_identity=prepared_identity, trial_lap_s=count*.025)
+                          prepared_scout_identity=prepared_identity, trial_lap_s=count*.025,
+                          **augmentation)
             save_json_checkpoint(output/'report.json', report)
             return report
     opti, x, u, _ = command_problem(repo, function, digest, initial_x, initial_u,
@@ -1133,7 +1152,7 @@ def solve_witness(*, repo, checkpoint, mesh, audit, map_path, output,
         inherited_source_clearance_cuts=len(inherited_cuts),
         native_variable_bounds=True,
         objective_mode=objective_mode,
-        source_sha256=digest)), flush=True)
+        source_sha256=digest, **augmentation)), flush=True)
     best = [None]
     best_quality_proposal = [None]
     significant = [float('inf'), 0]
@@ -1157,7 +1176,7 @@ def solve_witness(*, repo, checkpoint, mesh, audit, map_path, output,
             best[0] = (np.asarray(getter(x)), np.asarray(getter(u)),
                        residual, objective)
             save_command_checkpoint(output/'best_iterate.npz', *best[0][:2],
-                                    digest, residual, int(iteration))
+                                    digest, residual, int(iteration), **checkpoint_mode)
         # The restoration OCP can have a source-certified, materially better
         # checkpoint hundreds of iterations before IPOPT satisfies dual
         # optimality. A newly violated 1ms point must also interrupt this stale
@@ -1195,14 +1214,15 @@ def solve_witness(*, repo, checkpoint, mesh, audit, map_path, output,
                     # different, lower-objective saved point would lose causality.
                     best[0]=(candidate_x,candidate_u,residual,objective)
                     save_command_checkpoint(output/'best_iterate.npz',
-                        candidate_x,candidate_u,digest,residual,int(iteration))
+                        candidate_x,candidate_u,digest,residual,int(iteration), **checkpoint_mode)
                     early_refinement[0]=dict(iteration=int(iteration),
                         source_plant_sha256=digest,intervals=count,
                         map_sha256=hashlib.sha256(map_path.read_bytes()).hexdigest(),
                         required_margin_m=margin,
                         new_cuts=[list(c) for c in new_cuts],
                         clearance_slack_m=slack,
-                        worst_source_sample=candidate_rollout.get('worst_source_sample'))
+                        worst_source_sample=candidate_rollout.get('worst_source_sample'),
+                        **augmentation)
                     save_json_checkpoint(output/'clearance_refinement.json',early_refinement[0])
                     print(json.dumps(dict(event='source_clearance_refinement_requested',
                         **early_refinement[0])),flush=True)
@@ -1214,7 +1234,7 @@ def solve_witness(*, repo, checkpoint, mesh, audit, map_path, output,
                     best[0]=(candidate_x,candidate_u,residual,objective)
                     save_command_checkpoint(output/'best_iterate.npz',
                                             candidate_x,candidate_u,
-                                            digest,residual,int(iteration))
+                                            digest,residual,int(iteration), **checkpoint_mode)
                     early_verified[0]=dict(iteration=int(iteration),
                         clearance_slack_m=slack,source_xy_error_m=
                         candidate_rollout['full_lap_xy_max_m'])
@@ -1233,7 +1253,7 @@ def solve_witness(*, repo, checkpoint, mesh, audit, map_path, output,
                     lap_time_s=count*.025, source_sha256=digest,
                     max_constraint_violation=residual, iteration=proposal[5],
                     objective_mode=objective_mode, objective_value=objective,
-                    baseline_objective=initial_objective, proposal_merit=merit)
+                    baseline_objective=initial_objective, proposal_merit=merit, **augmentation)
         if residual < significant[0]*.98:
             significant[:] = [residual, int(iteration)]
         if residual <= 1.e-5 and objective < significant_objective[0]-1.e-5*max(
@@ -1250,6 +1270,11 @@ def solve_witness(*, repo, checkpoint, mesh, audit, map_path, output,
     if cancel_requested is not None and cancel_requested():
         raise KeyboardInterrupt('campaign interrupted; durable primal retained')
     stats = opti.stats()
+    if augmentation and (outcome.error is not None or
+            any(outcome.options.get(key) != value for key, value in augmentation.items()) or
+            stats.get('return_status') in ('Invalid_Option', 'Invalid_Problem_Definition',
+                                           'Internal_Error')):
+        raise RuntimeError('extended MUMPS command solver did not return usable output')
     flat = np.asarray(opti.debug.value(opti.x)).reshape(-1)
     residual = violation(flat)
     objective = float(evaluate_f(flat))
@@ -1263,7 +1288,7 @@ def solve_witness(*, repo, checkpoint, mesh, audit, map_path, output,
               and clearance_passes(rollout['minimum_1ms_footprint_slack_m'])
               and rear_slip_passes(rollout, rear_slip_limit))
     save_command_checkpoint(output/'witness.npz', states, controls, digest, residual,
-                            int(stats.get('iter_count', -1)))
+                            int(stats.get('iter_count', -1)), **checkpoint_mode)
     report = dict(schema=1, status='source_witness_passed' if passed else 'no_validated_witness',
         source_plant_sha256=digest, trial_lap_s=count*.025, elapsed_s=time.monotonic()-started,
         required_margin_m=margin,
@@ -1279,7 +1304,7 @@ def solve_witness(*, repo, checkpoint, mesh, audit, map_path, output,
         ipopt_iterations=stats.get('iter_count'), error=error, rollout=rollout,
         controlled_stop_reason=outcome.reason, stop_iteration=outcome.stop_iteration,
         solver_initialization=outcome.initialization,
-        ipopt_options=outcome.options,
+        ipopt_options=outcome.options, **augmentation,
         native_variable_bounds=outcome.native_bounds,
         jacobian_workers=workers, initializer=str(command_seed or checkpoint),
         objective_scaling_factor=count/.001,
@@ -1537,6 +1562,8 @@ def main():
     parser.add_argument('--time-predictor', action='store_true',
                         help='Minimum-time source-map relaxation; creates an uncertified exact-grid seed')
     parser.add_argument('--resume-predictor', type=Path)
+    parser.add_argument('--limited-memory-aug-solver', choices=_COMMAND_AUGMENTATION_CHOICES,
+                        help='Opt in to extended IPOPT command-witness linear algebra; default uses stock')
     parser.add_argument('--recondition-seed', action='store_true',
                         help='Initialize internal histories by source propagation before the exact NLP')
     parser.add_argument('--workers', type=int, default=min(8, os.cpu_count() or 1))
@@ -1550,6 +1577,11 @@ def main():
     parser.add_argument('--rear-slip-limit', type=float, default=None,
                         help='Absolute rear WheelHit lateral slip at every 1 ms tick (default off)')
     args = parser.parse_args()
+    if args.limited_memory_aug_solver is not None and (args.time_predictor or args.validate_only):
+        parser.error('--limited-memory-aug-solver only applies to the command-witness solve')
+    augmentation = _command_augmentation_option(
+        args.limited_memory_aug_solver or 'sherman-morrison')
+    selection = {'limited_memory_aug_solver': args.limited_memory_aug_solver} if augmentation else {}
     if args.intervals < 30 or args.iterations < 1 or args.cpu_seconds <= 0:
         parser.error('positive budgets and at least 30 intervals required')
     if args.command_seed is None and not all((args.checkpoint, args.mesh, args.audit)):
@@ -1586,12 +1618,12 @@ def main():
             command_seed=seed, workers=args.workers, clearance_cuts=sorted(cuts),
             recondition_seed=args.recondition_seed and index == 0,
             shorten_packet=args.shorten_packet and index == 0, margin=args.margin,
-            rear_slip_limit=args.rear_slip_limit)
+            rear_slip_limit=args.rear_slip_limit, **selection)
         if args.refine_clearance_passes:
             (args.output/'summary.json').write_text(json.dumps(dict(
                 latest_pass=index, latest_report=str(destination/'report.json'),
                 status=report['status'], trial_lap_s=report['trial_lap_s'],
-                runtime_promoted=False, unity_validated=False), indent=2)+'\n')
+                runtime_promoted=False, unity_validated=False, **augmentation), indent=2)+'\n')
         if (report['status'] == 'source_witness_passed' or
                 report['max_constraint_violation'] > 1.e-3 or
                 report['rollout']['full_lap_xy_max_m'] > .05):
