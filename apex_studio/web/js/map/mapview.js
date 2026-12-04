@@ -5,11 +5,15 @@ import { seriesColor, speedRamp } from '../charts/colors.js';
 import { extent, finiteRange, tickText } from '../charts/scale.js';
 import { fitBounds, pixelToWorld, project, trackViewport, unproject, zoomAt } from './transform.js';
 
-export function mapView({ map, layers = [], markers = [], signal, imageUrl, title = 'Track map', cropToTrack = false }) {
+export function mapView({ map, layers = [], markers = [], signal, imageUrl, title = 'Track map', cropToTrack = false, onHover }) {
   let image, imageKey, camera, drag, width, height;
   const viewport = cropToTrack ? trackViewport(layers) : null;
   const rotation = viewport?.rotated ? Math.PI / 2 : 0;
   const tooltip = h('div', { class: 'chart-tooltip', hidden: true, role: 'status' });
+  function clearHover() {
+    tooltip.hidden = true;
+    onHover?.();
+  }
   const canvas = h('canvas', { class: viewport ? 'map-canvas map-crop' : 'map-canvas',
     style: viewport ? { aspectRatio: viewport.aspectRatio } : null,
     tabindex: 0, 'aria-label': `${title}. Arrow keys pan. Plus and minus zoom.`,
@@ -17,13 +21,13 @@ export function mapView({ map, layers = [], markers = [], signal, imageUrl, titl
       if (!camera || event.button !== 0) return;
       canvas.setPointerCapture(event.pointerId);
       drag = [event.offsetX, event.offsetY];
+      clearHover();
     },
     onpointermove: (event) => {
       if (!camera) return;
       if (drag) {
         pan(event.offsetX - drag[0], event.offsetY - drag[1]);
         drag = [event.offsetX, event.offsetY];
-        tooltip.hidden = true;
       } else {
         const [u, v] = unproject(event.offsetX, event.offsetY, camera, width, height);
         const [x, y] = rotation ? [v, -u] : [u, v];
@@ -39,12 +43,13 @@ export function mapView({ map, layers = [], markers = [], signal, imageUrl, titl
         if (closest) {
           const { layer, i } = closest;
           tip(tooltip, event.offsetX, event.offsetY, layer.name ?? 'Track',
-            [`x ${tickText(layer.x[i])} m · y ${tickText(layer.y[i])} m`,
+            layer.readout?.(i) ?? [`x ${tickText(layer.x[i])} m · y ${tickText(layer.y[i])} m`,
               ...(Number.isFinite(layer.values?.[i]) ? [`${tickText(layer.values[i])} ${layer.unit ?? ''}`] : [])]);
-        } else tooltip.hidden = true;
+          onHover?.(layer, i);
+        } else clearHover();
       }
     },
-    onpointerleave: () => { tooltip.hidden = true; },
+    onpointerleave: clearHover,
     onpointerup: () => { drag = null; },
     onpointercancel: () => { drag = null; },
     onkeydown: (event) => {
@@ -63,12 +68,19 @@ export function mapView({ map, layers = [], markers = [], signal, imageUrl, titl
   }, { passive: false });
   const control = (label, text, onclick) => h('button', { type: 'button', class: 'button button-small', 'aria-label': label, onclick }, text);
   const legends = h('div', { class: 'map-legend' });
+  const imageStatus = map && h('p', { class: 'chart-note', role: 'status', hidden: true }, 'Map image unavailable.');
   const el = h('section', { class: 'surface map-card' },
     h('header', { class: 'chart-heading' }, h('h3', null, title),
       h('div', { class: 'map-controls' }, control('Zoom in', '+', () => zoom(1.25)),
         control('Zoom out', '−', () => zoom(0.8)), control('Fit to track', 'Fit to track', fit))),
-    h('div', { class: 'chart-plot' }, canvas, tooltip), legends);
+    h('div', { class: 'chart-plot' }, canvas, tooltip), imageStatus, legends);
   function fit() { camera = undefined; graphics.redraw(); }
+  function focusBounds(bounds) {
+    if (!width || !height) return;
+    const [minX, minY, maxX, maxY] = bounds;
+    camera = fitBounds(rotation ? [-maxY, minX, -minY, maxX] : bounds, width, height);
+    graphics.redraw();
+  }
   function pan(dx, dy) {
     if (!camera) return;
     camera = { ...camera, x: camera.x - dx / camera.scale, y: camera.y + dy / camera.scale };
@@ -86,20 +98,29 @@ export function mapView({ map, layers = [], markers = [], signal, imageUrl, titl
     if (imageKey === key) return;
     imageKey = key;
     const next = new Image();
-    next.onload = () => { if (!signal?.aborted && imageKey === key) { image = next; graphics.redraw(); } };
-    next.onerror = () => { if (imageKey === key) { image = null; graphics.redraw(); } };
+    function show(result) {
+      if (signal?.aborted || imageKey !== key) return;
+      image = result;
+      imageStatus.hidden = Boolean(image);
+      graphics.redraw();
+    }
+    next.onload = () => show(next);
+    next.onerror = () => show(null);
     next.src = key;
   }
   function legend(theme) {
     legends.replaceChildren(...layers.map((layer) => {
       const domain = layer.values && finiteRange(layer.values);
       if (!domain) {
+        const color = `var(--s${(layer.color ?? 0) + 1})`;
         return h('span', { class: 'map-series' }, h('i', { style: {
-          background: `var(--s${(layer.color ?? 0) + 1})`, opacity: layer.opacity ?? 1,
-        } }), layer.name);
+          background: layer.dash ? `repeating-linear-gradient(90deg, ${color} 0 5px, transparent 5px 8px)` : color,
+          width: layer.dash ? '23px' : null, height: layer.dash ? '2px' : null, opacity: layer.opacity ?? 1,
+        }, 'aria-hidden': 'true' }), layer.name);
       }
       const [lo, hi] = layer.domain ?? domain;
-      const stops = Array.from({ length: 11 }, (_, i) => speedRamp(i / 10, theme)).join(', ');
+      const ramp = layer.ramp ?? speedRamp;
+      const stops = Array.from({ length: 11 }, (_, i) => ramp(lo === hi ? 0.5 : i / 10, theme)).join(', ');
       const reading = (value) => `${formatNumber(value, 2)}${layer.unit ? '\u2009' + layer.unit : ''}`;
       return h('span', { class: 'map-series map-ramp-series', title: layer.domainNote },
         h('span', null, layer.name),
@@ -121,7 +142,8 @@ export function mapView({ map, layers = [], markers = [], signal, imageUrl, titl
         const range = layer.domain ?? finiteRange(layer.values);
         if (!range) return null;
         const [lo, hi] = range;
-        return layer.values.map((value) => Number.isFinite(value) ? speedRamp(lo === hi ? 0.5 : (value - lo) / (hi - lo), theme) : null);
+        const ramp = layer.ramp ?? speedRamp;
+        return layer.values.map((value) => Number.isFinite(value) ? ramp(lo === hi ? 0.5 : (value - lo) / (hi - lo), theme) : null);
       });
     }
     if (!camera && viewport) camera = fitBounds(viewport.bounds, width, height, 0);
@@ -145,10 +167,13 @@ export function mapView({ map, layers = [], markers = [], signal, imageUrl, titl
     for (const [position, layer] of layers.entries()) {
       ctx.globalAlpha = layer.opacity ?? 1;
       ctx.lineWidth = layer.width ?? 2;
+      if (layer.dash) ctx.setLineDash(layer.dash);
       const fallback = seriesColor(layer.color ?? 0, style), colors = segmentColors[position];
       let color, continuing = false;
-      for (let i = 1; i < layer.x.length; i++) {
-        if (![layer.x[i - 1], layer.y[i - 1], layer.x[i], layer.y[i]].every(Number.isFinite) || layer.breakAt?.[i]) {
+      const size = layer.x.length;
+      for (let step = 1; step < size + Number(Boolean(layer.closed)); step++) {
+        const i = step % size, j = step - 1;
+        if (![layer.x[j], layer.y[j], layer.x[i], layer.y[i]].every(Number.isFinite) || layer.breakAt?.[i]) {
           continuing = false;
           continue;
         }
@@ -159,23 +184,37 @@ export function mapView({ map, layers = [], markers = [], signal, imageUrl, titl
           ctx.beginPath();
           continuing = false;
         }
-        if (!continuing) ctx.moveTo(...at(layer.x[i - 1], layer.y[i - 1]));
+        if (!continuing) ctx.moveTo(...at(layer.x[j], layer.y[j]));
         ctx.lineTo(...at(layer.x[i], layer.y[i]));
         continuing = true;
       }
       if (color) ctx.stroke();
+      if (layer.dash) ctx.setLineDash([]);
     }
     ctx.globalAlpha = 1;
     for (const marker of markers) {
       if (!Number.isFinite(marker.x) || !Number.isFinite(marker.y)) continue;
       const [x, y] = at(marker.x, marker.y);
       ctx.save(); ctx.translate(x, y);
+      if (marker.kind === 'corner') {
+        ctx.fillStyle = style.getPropertyValue('--surface');
+        ctx.strokeStyle = style.getPropertyValue(marker.active || marker.hairpin ? '--accent' : '--text-2');
+        ctx.lineWidth = marker.active ? 3 : 1.5;
+        ctx.beginPath(); ctx.arc(0, 0, marker.hairpin ? 12 : 10, 0, 2 * Math.PI);
+        ctx.fill(); ctx.stroke();
+        ctx.fillStyle = style.getPropertyValue('--text');
+        ctx.font = '600 10px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(marker.label, 0, 0);
+        ctx.restore();
+        continue;
+      }
       ctx.fillStyle = style.getPropertyValue(marker.kind === 'failure' ? '--bad' : marker.kind === 'car' ? '--accent' : '--text');
       ctx.strokeStyle = style.getPropertyValue('--surface'); ctx.lineWidth = 2;
       ctx.beginPath();
       if (marker.kind === 'car') {
         ctx.rotate(-(marker.yaw ?? 0) - rotation); ctx.moveTo(9, 0); ctx.lineTo(-6, -5); ctx.lineTo(-6, 5); ctx.closePath();
-      } else ctx.arc(0, 0, marker.kind === 'failure' ? 7 : 5, 0, 2 * Math.PI);
+      } else if (marker.kind === 'start') ctx.rect(-5, -5, 10, 10);
+      else ctx.arc(0, 0, marker.kind === 'failure' ? 7 : 5, 0, 2 * Math.PI);
       ctx.fill(); ctx.stroke(); ctx.restore();
       if (marker.label) {
         ctx.font = '12px system-ui'; ctx.fillStyle = style.getPropertyValue('--text'); ctx.fillText(marker.label, x + 9, y - 9);
@@ -183,7 +222,7 @@ export function mapView({ map, layers = [], markers = [], signal, imageUrl, titl
     }
   }, signal, load);
   load();
-  return { el, destroy: graphics.destroy, fit,
+  return { el, destroy: graphics.destroy, fit, focusBounds,
     setLayers(next) { layers = next; graphics.redraw(); },
     setMarkers(next) { markers = next; graphics.redraw(); } };
 }

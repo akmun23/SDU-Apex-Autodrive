@@ -70,6 +70,8 @@ def test_tree_text_raw_and_size_limits(repository):
     with (root / "wide.txt").open("wb") as stream:
         stream.truncate(TEXT_LIMIT + 1)
     assert repository.file("wide.txt") == {"path": "wide.txt", "truncated": True, "size": TEXT_LIMIT + 1}
+    download = repository.file("wide.txt", raw=True)
+    assert isinstance(download, Response) and download.headers["Content-Disposition"] == "attachment"
     image = root / "img.png"
     image.write_bytes(b"\x89PNG\r\n\x1a\n")
     raw = repository.file("img.png", raw=True)

@@ -140,7 +140,7 @@ function trace(ctx, series, plot, ceiling = Infinity) {
   segment();
 }
 
-export function lineChart({ title, unit, series, xLabel, xTime, bands = [], references = [], markers = [], signal, status, yCeiling, yLogFloor }) {
+export function lineChart({ title, unit, series, xLabel, xTime, bands = [], regions = [], references = [], markers = [], signal, status, yCeiling, yLogFloor }) {
   const hidden = new Set(), listeners = new Set();
   const names = [...new Map(series.map((row) => [row.name, row])).values()];
   const label = (item) => item.label ?? item.name;
@@ -174,7 +174,7 @@ export function lineChart({ title, unit, series, xLabel, xTime, bands = [], refe
     note.hidden = yCeiling == null;
     note.textContent = yCeiling == null ? '' : `Axis capped at ${tickText(yCeiling)} ${unit} · ▲ Above scale`;
   }
-  let plot, drag, cursor, local, domain, clipped = [];
+  let plot, drag, cursor, local, domain, highlight, clipped = [];
   const full = extent(...series.map((item) => item.x));
   const spans = new Map(series.map((item) => [item, finiteRange(item.x)]));
   function sampleIndex(item, value) {
@@ -198,6 +198,14 @@ export function lineChart({ title, unit, series, xLabel, xTime, bands = [], refe
     const { box, x, y } = plot;
     clipped = [];
     ctx.save(); ctx.beginPath(); ctx.rect(box.l, box.t, box.r - box.l, box.b - box.t); ctx.clip();
+    ctx.fillStyle = style.getPropertyValue('--surface-3');
+    for (const [from, to] of regions) ctx.fillRect(x(from), box.t, x(to) - x(from), box.b - box.t);
+    if (highlight) {
+      ctx.fillStyle = style.getPropertyValue('--accent-soft');
+      for (const [from, to] of highlight.regions) ctx.fillRect(x(from), box.t, x(to) - x(from), box.b - box.t);
+      ctx.strokeStyle = style.getPropertyValue('--accent'); ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x(highlight.x), box.t); ctx.lineTo(x(highlight.x), box.b); ctx.stroke();
+    }
     for (const band of bands) {
       ctx.fillStyle = style.getPropertyValue('--accent-soft');
       ctx.fillRect(box.l, y(band.to), box.r - box.l, y(band.from) - y(band.to));
@@ -320,6 +328,7 @@ export function lineChart({ title, unit, series, xLabel, xTime, bands = [], refe
   updateLegend();
   updateCeilingNote();
   return { ...chart, setCursor(x) { cursor = x; chart.redraw(); },
+    setHighlight(value) { highlight = value; chart.redraw(); },
     setYCeiling(value) { yCeiling = value; updateCeilingNote(); chart.redraw(); },
     onCursor(listener) { listeners.add(listener); return () => listeners.delete(listener); } };
 }

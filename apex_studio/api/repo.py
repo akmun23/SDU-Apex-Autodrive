@@ -265,8 +265,7 @@ class Repository:
 
     def file(self, rel: str, *, raw: bool = False) -> dict[str, Any] | Response:
         guessed = mimetypes.guess_type(rel)[0] or "application/octet-stream"
-        image = guessed.startswith("image/")
-        limit = IMAGE_LIMIT if raw and image else TEXT_LIMIT
+        limit = IMAGE_LIMIT if raw else TEXT_LIMIT
         with open_file(self.root, rel) as (stream, info):
             result: dict[str, Any] = {"path": rel, "size": info.st_size}
             if info.st_size > limit:

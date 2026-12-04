@@ -163,11 +163,12 @@ test('track crop fits both paths with six percent margin and turns portrait trac
 test('canvas charts render capped bars, distance ranges and separate legend readings', (t) => {
   const frames = [];
   const drawFrames = () => frames.splice(0).forEach((draw) => draw());
-  const labels = [], fills = [], dashes = [];
+  const labels = [], fills = [], dashes = [], bands = [];
   const context = new Proxy({
     measureText: (value) => ({ width: value.length * 6 }),
     fillText: (...args) => labels.push(args),
     roundRect: (...args) => fills.push(args),
+    fillRect: (...args) => bands.push(args),
     setLineDash: (dash) => dashes.push(dash),
   }, { get: (target, key) => target[key] ?? (() => {}) });
   class Element {
@@ -203,10 +204,11 @@ test('canvas charts render capped bars, distance ranges and separate legend read
     t.after(() => descriptor ? Object.defineProperty(globalThis, key, descriptor) : delete globalThis[key]);
   }
 
-  const map = mapView({ layers: [
+  let hovered;
+  const map = mapView({ onHover: (layer, i) => { hovered = layer ? [layer.name, i] : null; }, layers: [
     { name: 'Driven speed', x: [0, 1], y: [0, 1], values: [0.0008, 13.79], domain: [2.4727, 9.24588],
-      unit: 'm/s', domainNote: '2nd–98th percentile' },
-    { name: 'Reference', x: [0, 1], y: [1, 0] },
+      unit: 'm/s', domainNote: '2nd–98th percentile', readout: () => ['s  0.00 m'] },
+    { name: 'Reference', x: [0, 1], y: [1, 0], closed: true, dash: [8, 4] },
   ] });
   drawFrames();
   const legend = map.el.children.at(-1);
@@ -215,6 +217,18 @@ test('canvas charts render capped bars, distance ranges and separate legend read
   assert.equal(name.children[0], 'Driven speed');
   assert.deepEqual([scale.children[0].children[0], scale.children[2].children[0]], ['2.47\u2009m/s', '9.25\u2009m/s']);
   assert.equal(legend.children[0].attributes.title, '2nd–98th percentile');
+  assert.ok(dashes.some(([first, second]) => first === 8 && second === 4));
+  const [canvas, hover] = map.el.children[1].children;
+  hover.parentElement = map.el.children[1];
+  map.focusBounds([0, 0, 4, 2]);
+  map.setMarkers([{ kind: 'corner', x: 1, y: 1, label: 'H1', hairpin: true }]);
+  drawFrames();
+  assert.ok(labels.some(([label]) => label === 'H1'));
+  canvas.pointermove({ offsetX: 48, offsetY: 226 });
+  assert.deepEqual(hovered, ['Driven speed', 0]);
+  assert.equal(hover.children[1].children[0], 's  0.00 m');
+  canvas.pointerleave();
+  assert.equal(hovered, null);
 
   const tooltip = new Element('div');
   tooltip.parentElement = new Element('div');
@@ -224,10 +238,14 @@ test('canvas charts render capped bars, distance ranges and separate legend read
   assert.deepEqual(tooltip.children.map((entry) => entry.tag), ['strong', 'div', 'div']);
   assert.equal(tooltip.children.at(-1).children[0], 'Lap 3');
 
-  const chart = lineChart({ title: 'Solve time', unit: 'ms', yCeiling: 25,
+  const chart = lineChart({ title: 'Solve time', unit: 'ms', yCeiling: 25, regions: [[0, 0.5]],
     series: [{ name: 'Solve', x: [0, 1, 2], y: [18, 329, 20] }] });
   chart.tooltip.parentElement = tooltip.parentElement;
   drawFrames();
+  assert.deepEqual(bands.at(-1), [56, 15, 90.5, 208]);
+  chart.setHighlight({ x: 1, regions: [[0.5, 1.5]] });
+  drawFrames();
+  assert.deepEqual(bands.at(-1), [146.5, 15, 181, 208]);
   chart.canvas.pointermove({ offsetX: 237, offsetY: 19 });
   assert.equal(chart.tooltip.children.at(-1).children[0], 'Solve  329 ms · Above scale');
   chart.setYCeiling(undefined);
