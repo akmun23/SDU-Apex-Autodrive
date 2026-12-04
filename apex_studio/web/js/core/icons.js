@@ -28,6 +28,10 @@ const paths = {
   spark: 'M12 3l2 6 6 3-6 2-2 6-2-6-6-2 6-3Z M19 3v4 M17 5h4',
   close: 'm6 6 12 12 M18 6 6 18',
   copy: 'M8 8h12v12H8z M16 4H4v12',
+  minus: 'M5 12h14',
+  plus: 'M12 5v14 M5 12h14',
+  play: 'M7 4.5v15l12-7.5Z',
+  check: 'm5 12.5 4.5 4.5L19 7',
   stop: 'M6 6h12v12H6z',
   warning: 'M12 3 2 20h20Z M12 9v4 M12 16v1',
 };

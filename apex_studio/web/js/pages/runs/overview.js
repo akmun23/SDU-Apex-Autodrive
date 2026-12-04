@@ -9,10 +9,15 @@ import { kpi } from '../../ui/kpi.js';
 import { table } from '../../ui/table.js';
 import { delta, deltaTone, facts, fixed, loadInto, referenceData, referenceDelta, referenceLayer,
   runApi, short, unavailable, withUnit } from './common.js';
-import { bestLap } from './series.js';
+import { bestLap, statusBreakdown } from './series.js';
 
 function statuses(counts) {
-  return Object.entries(counts ?? {}).map(([name, count]) => `${name} ${count}`).join(', ') || '—';
+  const { entries, share } = statusBreakdown(counts);
+  if (!entries.length) return '—';
+  const rows = entries.map(([name, count]) => `${name} · ${count}`);
+  return h('details', { class: 'lap-status', title: rows.join('\n') },
+    h('summary', null, `${entries[0][0]} · ${fixed(share, 1)}%`),
+    h('ul', { 'aria-label': 'Status breakdown' }, rows.map((row) => h('li', null, row))));
 }
 
 function statusMix(counts) {
@@ -60,7 +65,7 @@ export function overview(run, signal) {
     { label: 'Gate p95', value: fixed(gate, 2), unit: 'ms', hint: '22 ms budget',
       tone: Number.isFinite(gate) ? gate >= 22 ? 'bad' : 'ok' : 'neutral' },
   ];
-  const stats = h('div');
+  const stats = h('div', { class: 'run-lap-table' });
   const pendingLaps = loadInto(stats, api.get(runApi(run.id, '/laps'), { signal }), (data) => lapTable(data.laps), signal, 'Laps unavailable');
   const mapHost = h('div');
   const progress = run.fault?.progress_m;

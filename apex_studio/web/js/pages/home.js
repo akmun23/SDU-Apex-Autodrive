@@ -11,6 +11,7 @@ import { card } from '../ui/card.js';
 import { empty } from '../ui/empty.js';
 import { kpi } from '../ui/kpi.js';
 import { skeleton } from '../ui/skeleton.js';
+import { checklist } from '../ui/checklist.js';
 import { statusdot } from '../ui/statusdot.js';
 import { table } from '../ui/table.js';
 import { latestRuns } from './runs/list.js';
@@ -41,14 +42,6 @@ function hostTiles(system) {
     tile('docker', 'Docker', { value: docker.available ? 'Online' : 'Unavailable', tone: docker.available ? 'ok' : 'warn',
       hint: docker.available ? `${imageCount} of ${Object.keys(docker.images).length} images available` : 'Daemon access required' }),
   ];
-}
-
-function readiness(checks) {
-  return h('ul', { class: 'readiness-list' }, checks.map(({ label, status, detail, hint }) =>
-    h('li', null, h('div', { class: 'check-heading' }, statusdot(status), h('span', null, label),
-      h('span', { class: 'sr-only' }, { ok: 'Ready', warn: 'Check required', fail: 'Failed' }[status])),
-    h('div', { class: 'check-notes' }, h('span', { class: 'check-detail', title: detail }, detail),
-      hint ? h('span', { class: 'check-hint', title: hint }, hint) : null))));
 }
 
 function quickActions() {
@@ -161,7 +154,7 @@ export default function home({ setTitle, signal }) {
         git.dirty ? h('span', { class: 'repo-dirty', title: 'Uncommitted changes' },
           statusdot('warn'), h('span', { class: 'sr-only' }, 'Uncommitted changes')) : null);
       tiles.replaceChildren(...hostTiles(data));
-      checks.replaceChildren(readiness(data.checks));
+      checks.replaceChildren(checklist(data.checks));
     }
   }, signal);
   jobsState.subscribe(({ data, error }) => {

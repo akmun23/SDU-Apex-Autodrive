@@ -20,7 +20,7 @@ import numpy as np
 from . import bags
 from .maps import MapCatalog, TRACKS
 from .paths import ApiError, TEXT_LIMIT, display_path, open_file, safe_join
-from .telemetry import columns, minmax, nearest, number
+from .telemetry import columns, minmax, nearest, number, sampled_speed, smoothed_pose_speed
 
 ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 LAP = re.compile(r"LAP_TIME lap=(\d{1,5}) time_s=(\d+(?:\.\d+)?)")
@@ -29,7 +29,8 @@ LOGS["cpu_isolation"] = "cpu_isolation.txt"
 MANIFEST, REPORT = "run_manifest.json", "mpc_run_report.json"
 CYCLES, DIAGNOSTICS = "mpc_cycle_detail.csv", "mpc_cycle_detail_diagnostics.jsonl"
 MAX_LINE = 64 << 10
-POSE_TOPICS = {"map_pose": ("/current_map_pose",), "ground_truth": ("/autodrive/roboracer_1/odom",),
+GROUND_TRUTH_TOPIC = "/autodrive/roboracer_1/odom"
+POSE_TOPICS = {"map_pose": ("/current_map_pose",), "ground_truth": (GROUND_TRUTH_TOPIC,),
                "odom": ("/odom",), "ekf": ("/ekf_odom", "/ekf_pose")}
 LAP_TOPIC = "/autodrive/roboracer_1/lap_count"
 PATH_METRICS = ("u_mps", "target_u_mps", "e_y_m", "e_psi_rad", "node_solve_ms", "physical_clearance_m", "progress_m")
@@ -216,6 +217,41 @@ class CycleData:
         return dict(x_key=axis, cols=names, units={name: UNITS.get(name.rsplit("_", 1)[-1], "") for name in names},
                     laps=groups, warmup_lap=1)
 
+    def progress_bins(self, length: float | None) -> list[dict]:
+        """Aggregate score-eligible cycles by position on one reference circuit."""
+        progress = self.values.get("progress_m")
+        if length is None or length <= 0 or progress is None:
+            return []
+        valid = np.isfinite(progress)
+        if "score_eligible" in self.values:
+            valid &= self.values["score_eligible"] == 1
+        indices = np.flatnonzero(valid)
+        if not len(indices):
+            return []
+        distance = progress[indices] % length
+        order = np.argsort(distance)
+        edges = np.linspace(0, length, 25)
+        groups = np.split(indices[order], np.searchsorted(distance[order], edges[1:-1]))
+
+        def finite(key: str, group: np.ndarray) -> np.ndarray:
+            if key not in self.values:
+                return np.empty(0)
+            values = self.values[key][group]
+            return values[np.isfinite(values)]
+
+        result = []
+        for start, end, group in zip(edges, edges[1:], groups):
+            gate = finite("callback_to_gate_ms", group)
+            cross = finite("e_y_m", group)
+            speed = finite("speed_error_mps", group)
+            result.append(dict(
+                start_m=float(start), end_m=float(end), cycles=len(group),
+                gate_ms_p95=number(np.percentile(gate, 95)) if len(gate) else None,
+                max_abs_cross_track_m=number(np.max(np.abs(cross))) if len(cross) else None,
+                speed_error_rmse_mps=number(np.sqrt(np.mean(np.square(speed)))) if len(speed) else None,
+            ))
+        return result
+
 
 @lru_cache(maxsize=4)
 def _cycles(path: Path, stamp: tuple) -> CycleData:
@@ -385,7 +421,7 @@ class Runs:
                     pass
             record["files"] = files
             record["latency_profile"] = json_object(run.directory, "latency_profile.json") if run.source == "trial" else {}
-            record["report"] = self.report(run, report) if report else None
+            record["report"] = self.report(run, report, ref.get("length_m")) if report else None
         return record
 
     def cycles(self, run: Run) -> CycleData:
@@ -394,11 +430,11 @@ class Runs:
         with self._data_lock:
             return _cycles(run.directory, (_signature(run.directory / CYCLES), _signature(run.directory / REPORT)))
 
-    def report(self, run: Run, raw: dict) -> dict:
+    def report(self, run: Run, raw: dict, reference_length: float | None) -> dict:
         summary = _mapping(raw.get("summary"))
         result = {key: _mapping(summary.get(key)) for key in ("controller_tracking", "gate_ms", "status_counts")}
         result.update(per_lap=_dict_list(raw.get("per_official_lap_tracking")),
-                      per_progress_bin=_dict_list(raw.get("per_progress_bin")),
+                      per_progress_bin=[],
                       solver=dict(termination_counts=_mapping(summary.get("solver_termination_counts")),
                                   by_outcome=_mapping(summary.get("solver_by_mpc_outcome"))))
         rollout = _mapping(summary.get("fixed_command_rollout"))
@@ -407,7 +443,9 @@ class Runs:
         result["rollout"]["endpoint_rmse_m"] = rollout.get("endpoint_xy_rmse_m")
         clearance, iterations = {}, {}
         try:
-            values = self.cycles(run).values
+            cycle = self.cycles(run)
+            result["per_progress_bin"] = cycle.progress_bins(reference_length)
+            values = cycle.values
             gate = values.get("callback_to_gate_ms", np.empty(0))
             gate = gate[np.isfinite(gate) & (gate >= 0)]
             if len(gate):
@@ -496,27 +534,38 @@ class Runs:
                         lap = np.where(indices >= 0, vals["data"][np.maximum(indices, 0)] - vals["data"][0] + 1, 0).astype(int)
             except bags.BagError as exc:
                 raise ApiError(422, "invalid_topic", str(exc)) from exc
-        speed = points.get("speed")
-        if speed is None or not np.isfinite(speed).all():
-            delta_t = np.diff(times) / 1e9
-            delta_pos = np.hypot(np.diff(points["x"]), np.diff(points["y"]))
-            derived = np.divide(delta_pos, delta_t, out=np.full_like(delta_pos, np.nan), where=delta_t > 0)
-            derived = np.r_[derived[:1] if len(derived) else [np.nan], derived]
-            speed = np.where(np.isfinite(speed), speed, derived) if speed is not None else derived
+            speed = np.full(len(times), np.nan)
+            if GROUND_TRUTH_TOPIC in names:
+                try:
+                    stamps, odometry, _ = ((times, points, frame) if name == GROUND_TRUTH_TOPIC
+                                           else _pose(run.bag, stamp, GROUND_TRUTH_TOPIC))
+                    if "speed" in odometry:
+                        speed = sampled_speed(times, stamps, odometry["speed"], 250_000_000)
+                except bags.BagError:
+                    pass
         metrics = {}
         try:
             cycle = self.cycles(run)
             valid = np.flatnonzero(np.isfinite(cycle.epoch))
             if len(valid):
                 order = valid[np.argsort(cycle.epoch[valid], kind="stable")]
-                indices = order[nearest(cycle.epoch[order], times / 1e9)]
+                target = times / 1e9
+                indices = order[nearest(cycle.epoch[order], target)]
                 metrics = {col: cycle.values[col][indices] for col in PATH_METRICS if col in cycle.values}
+                if "u_mps" in cycle.values and not np.isfinite(speed).all():
+                    forward = sampled_speed(target, cycle.epoch[order], cycle.values["u_mps"][order], 0.25)
+                    speed = np.where(np.isfinite(speed), speed, forward)
         except ApiError:
             pass
+        if not np.isfinite(speed).all():
+            derived = smoothed_pose_speed(times, points["x"], points["y"])
+            speed = np.where(np.isfinite(speed), speed, derived)
+        finite_speed = speed[np.isfinite(speed)]
         picks = minmax(len(times), limit, points["x"], points["y"], speed, *metrics.values())
         return dict(source=source, frame=frame, t_s=columns((times[picks] - bag.recording.start_ns) / 1e9),
                     **{key: columns(points[key][picks]) for key in ("x", "y", "yaw")},
                     speed=columns(speed[picks]), lap=lap[picks].tolist(),
+                    speed_domain=columns(np.percentile(finite_speed, [2, 98])) if len(finite_speed) else None,
                     **({"metrics": {key: columns(val[picks]) for key, val in metrics.items()}} if metrics else {}))
 
     def checked_bag_parts(self, run: Run) -> tuple[Path, ...]:

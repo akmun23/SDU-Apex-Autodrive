@@ -50,3 +50,22 @@ def nearest(times: np.ndarray, target: np.ndarray) -> np.ndarray:
     right = np.minimum(np.searchsorted(times, target), len(times) - 1)
     left = np.maximum(0, right - 1)
     return np.where(target - times[left] <= times[right] - target, left, right)
+
+
+def sampled_speed(target: np.ndarray, times: np.ndarray, speed: np.ndarray, tolerance: float) -> np.ndarray:
+    """Align the magnitude of nearby valid speed samples on the recorder clock."""
+    valid = np.isfinite(speed)
+    if not valid.any():
+        return np.full(len(target), np.nan)
+    times, speed = times[valid], speed[valid]
+    chosen = nearest(times, target)
+    return np.where(np.abs(target - times[chosen]) <= tolerance, np.abs(speed[chosen]), np.nan)
+
+
+def smoothed_pose_speed(times: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Estimate speed with a centered 250 ms secant over the recorded positions."""
+    elapsed = (times - times[0]) / 1e9
+    lo, hi = np.maximum(0, elapsed - 0.125), np.minimum(elapsed[-1], elapsed + 0.125)
+    dx = np.interp(hi, elapsed, x) - np.interp(lo, elapsed, x)
+    dy = np.interp(hi, elapsed, y) - np.interp(lo, elapsed, y)
+    return np.divide(np.hypot(dx, dy), hi - lo, out=np.full(len(times), np.nan), where=hi > lo)

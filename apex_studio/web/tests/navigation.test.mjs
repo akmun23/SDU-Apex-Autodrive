@@ -15,7 +15,7 @@ test('matches required and optional hash route segments', () => {
 });
 
 test('palette ranks prefix and fuzzy matches and keeps the registry order on ties', () => {
-  assert.deepEqual(matchPalette(nav, '').map(({ id }) => id), ['home', 'runs', 'jobs']);
+  assert.deepEqual(matchPalette(nav, '').map(({ id }) => id), ['home', 'sim', 'runs', 'jobs']);
   assert.deepEqual(matchPalette(nav, '  jbs ').map(({ id }) => id), ['jobs']);
   assert.deepEqual(matchPalette(nav, 'over').map(({ id }) => id), ['home']);
   assert.deepEqual(matchPalette(nav, 'unavailable'), []);

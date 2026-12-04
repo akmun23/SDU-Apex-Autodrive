@@ -1,7 +1,9 @@
 const numberFormat = new Intl.NumberFormat('en', { maximumFractionDigits: 1 });
 
-export function formatNumber(value) {
-  return Number.isFinite(value) ? numberFormat.format(value) : '—';
+export function formatNumber(value, maximumFractionDigits = 1) {
+  if (!Number.isFinite(value)) return '—';
+  const formatter = maximumFractionDigits === 1 ? numberFormat : new Intl.NumberFormat('en', { maximumFractionDigits });
+  return formatter.format(value);
 }
 
 export function dateTime(value) {

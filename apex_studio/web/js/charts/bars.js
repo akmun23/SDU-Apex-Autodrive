@@ -1,6 +1,7 @@
 import { h } from '../core/dom.js';
-import { markChart } from './marks.js';
-import { extent, finiteRange } from './scale.js';
+import { formatNumber } from '../core/format.js';
+import { markChart, valueDomain } from './marks.js';
+import { extent, finiteRange, tickText } from './scale.js';
 
 export function lapBarData(laps, reference, best) {
   const visible = laps.filter(({ time_s }) => Number.isFinite(time_s));
@@ -11,7 +12,9 @@ export function lapBarData(laps, reference, best) {
       label: [`Lap ${lap}`, state(row)].filter(Boolean).join(' · '), valueLabel: value.toFixed(3) };
   });
   if (!marks.length) return { marks, domain: [0, 1], caption: '' };
-  const [low, high] = finiteRange(marks.map(({ value }) => value), [reference]);
+  const scored = visible.filter(({ warmup }) => !warmup);
+  const [low, high] = finiteRange(scored.map(({ time_s }) => time_s), [reference])
+    ?? finiteRange(visible.map(({ time_s }) => time_s));
   const pad = Math.max(0.02, (high - low) * 0.12);
   const bottom = Math.max(0, Math.floor((low - pad) * 1000) / 1000);
   const caption = [`Axis starts at ${bottom.toFixed(3)} s`, ...visible.filter(state).map((row) => `Lap ${row.lap} · ${state(row)}`)].join('  ·  ');
@@ -38,5 +41,18 @@ export function lapDots(runs, signal) {
     xDomain: extent(marks.map(({ x }) => x)), yDomain: [0, runs.length + 1],
     rows: marks, columns: [{ key: 'label', label: 'Lap' }, { key: 'detail', label: 'Time' }],
     legend: runs.map((run, color) => ({ name: run.id, color })),
+  });
+}
+
+export function progressBars({ title, unit, samples, domain, signal }) {
+  const [lo, hi] = domain ?? [0, 0];
+  const rows = samples.map(({ start_m: from, end_m: to, value }) => ({
+    from, to, value, magnitude: lo === hi ? 0.5 : (value - lo) / (hi - lo),
+    label: `${formatNumber(from, 2)}–${formatNumber(to, 2)}\u2009m`,
+  }));
+  const marks = rows.filter(({ value }) => Number.isFinite(value));
+  return markChart({ title, unit, xLabel: 'Distance along reference (m)', marks, rows, signal,
+    xDomain: [samples[0].start_m, samples.at(-1).end_m], yDomain: valueDomain(marks),
+    columns: [{ key: 'label', label: 'Distance range' }, { key: 'value', label: unit, numeric: true, render: tickText }],
   });
 }

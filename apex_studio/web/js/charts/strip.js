@@ -1,4 +1,4 @@
-import { intervalTicks, markChart } from './marks.js';
+import { markChart } from './marks.js';
 import { extent, tickText } from './scale.js';
 
 export function categories(values) {
@@ -22,18 +22,5 @@ export function statusStrip({ samples, signal }) {
   return markChart({ title: 'Controller status', xLabel: 'Time (s)', xDomain: domain, yDomain: [0, 1],
     marks, signal, strip: true, xTime: true, legend: statuses.map((name, color) => ({ name, color })),
     rows: marks, columns: [{ key: 'label', label: 'Status' }, { key: 'detail', label: 'Recorder interval' }],
-  });
-}
-
-export function heatStrip({ title, unit, samples, signal }) {
-  const [lo, hi] = extent(samples.map(({ value }) => value));
-  const marks = samples.filter(({ value }) => Number.isFinite(value)).map(({ start_m: from, end_m: to, value }) => ({
-    from, to, x: from, value, magnitude: (value - lo) / (hi - lo), shape: 'cell',
-    label: `${tickText(from)}–${tickText(to)} m`,
-  }));
-  const domain = extent(marks.flatMap(({ from, to }) => [from, to]));
-  return markChart({ title, unit, xLabel: 'Progress (m)', xDomain: domain, yDomain: [0, 1],
-    xTicks: intervalTicks(domain, false), marks, signal, strip: true,
-    legend: [{ name: tickText(lo), value: 0 }, { name: tickText(hi), value: 1 }],
   });
 }

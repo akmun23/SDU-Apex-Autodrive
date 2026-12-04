@@ -1,13 +1,13 @@
 import { h } from '../core/dom.js';
 import { axes, chartCard, tip } from './chart.js';
 import { seriesColor, speedRamp } from './colors.js';
-import { durationText, extent, tickText } from './scale.js';
+import { extent, tickText } from './scale.js';
 
 export function markChart({ title, unit, xLabel, xDomain, yDomain, xTicks, xTime, marks, references = [], signal, legend = [], rows, columns, strip = false, barBaseline = 0, note }) {
   const hidden = new Set();
   const legendNode = legend.length ? h('div', { class: 'chart-legend', 'aria-label': 'Chart legend' },
-    legend.map(({ name, color, value }) => h('button', { type: 'button', 'aria-pressed': true,
-      style: { '--series': value == null ? `var(--s${color + 1})` : speedRamp(value) },
+    legend.map(({ name, color }) => h('button', { type: 'button', 'aria-pressed': true,
+      style: { '--series': `var(--s${color + 1})` },
       onclick: (event) => {
         hidden.has(name) ? hidden.delete(name) : hidden.add(name);
         event.currentTarget.setAttribute('aria-pressed', String(!hidden.has(name)));
@@ -17,6 +17,8 @@ export function markChart({ title, unit, xLabel, xDomain, yDomain, xTicks, xTime
   let hits = [], focused = -1;
   const chart = chartCard({
     title, unit, signal, note, legend: legendNode, status: marks.length ? null : 'No samples in this selection.',
+    headerDetail: references.length ? h('div', { class: 'chart-references secondary' },
+      references.map(({ label }) => h('span', null, label))) : null,
     rows: rows ?? marks.map((mark) => ({ label: mark.label, x: mark.x, value: mark.value })),
     columns: columns ?? [{ key: 'label', label: 'Sample' }, { key: 'x', label: xLabel || 'X', render: tickText },
       { key: 'value', label: unit || 'Value', render: tickText }],
@@ -25,11 +27,6 @@ export function markChart({ title, unit, xLabel, xDomain, yDomain, xTicks, xTime
       const { x, y, box } = axes(ctx, width, height, style, xDomain, yDomain, { xLabel, xTicks, xTime });
       if (strip) ctx.clearRect(0, 0, box.l - 1, box.b + 1);
       const baseline = y(barBaseline);
-      if (legendNode) {
-        [...legendNode.children].forEach((el, i) => {
-          if (legend[i].value != null) el.style.setProperty('--series', speedRamp(legend[i].value, theme));
-        });
-      }
       for (const mark of marks) {
         if (hidden.has(mark.group)) continue;
         ctx.fillStyle = mark.magnitude != null ? speedRamp(mark.magnitude, theme)
@@ -41,24 +38,37 @@ export function markChart({ title, unit, xLabel, xDomain, yDomain, xTicks, xTime
           continue;
         }
         const left = x(mark.from) + 1, width = Math.max(1, x(mark.to) - x(mark.from) - 2);
-        const top = mark.shape === 'cell' ? box.t + 5 : y(mark.value);
+        const top = mark.shape === 'cell' ? box.t + 5 : Math.min(baseline - 1, Math.max(box.t, y(mark.value)));
         const height = Math.max(1, baseline - top);
-        const radius = Math.min(4, width / 2, height);
+        const clipped = mark.value > yDomain[1];
+        const radius = clipped ? 0 : Math.min(4, width / 2, height);
         ctx.beginPath(); ctx.roundRect(left, top, width, height, mark.shape === 'cell' ? 0 : [radius, radius, 0, 0]); ctx.fill();
-        if (mark.valueLabel) {
-          ctx.fillStyle = style.getPropertyValue('--text');
-          ctx.textAlign = 'center';
-          if (ctx.measureText(mark.valueLabel).width <= width) ctx.fillText(mark.valueLabel, left + width / 2, top - 8);
+        if (clipped) {
+          const center = left + width / 2, half = Math.min(6, width / 2);
+          ctx.strokeStyle = style.getPropertyValue('--surface');
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(center - half, top + 8); ctx.lineTo(center, top + 5); ctx.lineTo(center + half, top + 8);
+          ctx.stroke();
         }
         hits.push({ mark, x: left, y: top, w: width, h: height });
       }
       for (const reference of references) {
         if (!Number.isFinite(reference.value)) continue;
         const py = y(reference.value);
-        ctx.strokeStyle = style.getPropertyValue('--text-3');
-        ctx.fillStyle = style.getPropertyValue('--text-2');
-        ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.moveTo(box.l, py); ctx.lineTo(box.r, py); ctx.stroke(); ctx.setLineDash([]);
-        ctx.textAlign = 'right'; ctx.fillText(reference.label, box.r - 5, py - 8);
+        ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.moveTo(box.l, py); ctx.lineTo(box.r, py);
+        ctx.strokeStyle = style.getPropertyValue('--surface'); ctx.lineWidth = 3; ctx.stroke();
+        ctx.strokeStyle = style.getPropertyValue('--text-2'); ctx.lineWidth = 1; ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.fillStyle = style.getPropertyValue('--text');
+      ctx.textAlign = 'center';
+      for (const { mark, x: left, y: top, w } of hits) {
+        if (!mark.valueLabel) continue;
+        const half = ctx.measureText(mark.valueLabel).width / 2;
+        if (half * 2 > w && mark.value <= yDomain[1]) continue;
+        const center = Math.max(half, Math.min(width - half, left + w / 2));
+        ctx.fillText(mark.valueLabel, center, top - 8);
       }
     },
     onPointer(kind, event, tooltip) {
@@ -81,10 +91,6 @@ export function markChart({ title, unit, xLabel, xDomain, yDomain, xTicks, xTime
     tip(tooltip, x, y, mark.label, [mark.detail || `${tickText(mark.value)} ${unit ?? ''}`]);
   }
   return chart;
-}
-
-export function intervalTicks(domain, time) {
-  return domain.map((value) => [value, (time ? durationText : tickText)(value)]);
 }
 
 export function valueDomain(marks, references = []) {

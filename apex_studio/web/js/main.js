@@ -2,6 +2,7 @@ import { route, startRouter } from './core/router.js';
 import { shell } from './shell.js';
 
 route('/', () => import('./pages/home.js'));
+route('/sim', () => import('./pages/sim.js'));
 route('/runs', () => import('./pages/runs/list.js'));
 route('/runs/compare', () => import('./pages/runs/compare.js'));
 route('/runs/:id/:tab?', () => import('./pages/runs/detail.js'));

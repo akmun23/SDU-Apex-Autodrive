@@ -6,15 +6,16 @@ import shutil
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 from apex_studio.api import register_all
-from apex_studio import analysis
+from apex_studio import analysis, bags, runs
 from apex_studio.api import runs as api
 from apex_studio.api.repo import Repository
 from apex_studio.maps import MapCatalog
 from apex_studio.paths import REPO, init_workspace
-from apex_studio.runs import CYCLES, MANIFEST, MAX_LINE, REPORT, Runs
+from apex_studio.runs import CYCLES, MANIFEST, MAX_LINE, REPORT, CycleData, Runs
 from apex_studio.server import Router, WEB
 from apex_studio.tests.test_server import local_request
 
@@ -63,6 +64,10 @@ def test_runs_list_detail_and_report_contract(app):
     assert finished["report"]["solver"]["iterations"]["p95"] == 7
     assert finished["report"]["rollout"]["endpoint_rmse_m"] == pytest.approx(0.0331381)
     assert finished["report"]["clearance_mm"]["min"] == pytest.approx(17.8473)
+    bins = finished["report"]["per_progress_bin"]
+    assert len(bins) == 24 and all(row["gate_ms_p95"] > 0 for row in bins)
+    assert bins[0]["start_m"] == 0
+    assert bins[-1]["end_m"] == pytest.approx(finished["reference"]["length_m"])
     assert finished["cpu"]["power_profile"] == "performance"
     assert finished["reference"]["id"] == "practice"
     assert any(file["name"] == CYCLES for file in finished["files"])
@@ -73,6 +78,28 @@ def test_runs_list_detail_and_report_contract(app):
     status, headers, report = local_request(app, "GET", "/api/runs/finished/report")
     assert status == 200 and REPORT in headers["Content-Disposition"]
     assert json.loads(report)["schema"] == "sdu_apex_mpc_run_report/v4"
+
+
+def test_progress_bins_fold_circuits_recompute_metrics_and_keep_empty_bins(tmp_path):
+    (tmp_path / CYCLES).write_text(
+        "progress_m,callback_to_gate_ms,e_y_m,speed_error_mps,score_eligible\n"
+        "0.5,10,-0.05,3,True\n"
+        "24.5,30,0.01,4,True\n"
+        "-0.5,25,0.02,,True\n"
+        "48.5,200,9,10,False\n"
+        ",200,9,10,True\n"
+    )
+    cycles = CycleData(tmp_path, {})
+    assert cycles.progress_bins(None) == []
+    bins = cycles.progress_bins(24)
+    assert [row["start_m"] for row in bins] == list(range(24))
+    assert [row["end_m"] for row in bins] == list(range(1, 25))
+    assert sum(row["cycles"] for row in bins) == 3
+    assert bins[0]["cycles"] == 2 and bins[0]["gate_ms_p95"] == pytest.approx(29)
+    assert bins[0]["max_abs_cross_track_m"] == pytest.approx(0.05)
+    assert bins[0]["speed_error_rmse_mps"] == pytest.approx(np.sqrt(12.5))
+    assert bins[1]["gate_ms_p95"] is None
+    assert bins[-1]["gate_ms_p95"] == 25 and bins[-1]["speed_error_rmse_mps"] is None
 
 
 def test_series_decimation_lap_split_and_blank_fields(app):
@@ -140,6 +167,36 @@ def test_bag_topic_table_path_sources_and_recorder_join(app):
     scalar = get(app, "runs/finished/bag/topic?name=%2Famcl_timing&field=data")
     assert len(scalar["values"]["data"]) == len(scalar["t_s"]) > 0
     assert get(app, "runs/finished/bag/topic?name=%2Fmap", 404)["error"]["code"] == "topic_unavailable"
+
+
+def test_path_speed_uses_ground_truth_twist_and_full_resolution_domain(app):
+    run = app.runs.find("finished")
+    stamp = app.runs.bag_stamp(run)
+    pose_stamps, _, _ = runs._pose(run.bag, stamp, "/current_map_pose")
+    truth_stamps, truth, _ = runs._pose(run.bag, stamp, runs.GROUND_TRUTH_TOPIC)
+    pose = get(app, "runs/finished/path?source=map_pose")
+    gaps = np.abs(pose_stamps[:, None] - truth_stamps)
+    nearest = gaps.argmin(axis=1)
+    covered = gaps.min(axis=1) <= 250_000_000
+    assert covered.sum() > len(pose_stamps) // 2
+    assert np.asarray(pose["speed"])[covered] == pytest.approx(truth["speed"][nearest[covered]], rel=1e-5)
+    assert max(pose["speed"]) == pytest.approx(9.28255)
+    assert pose["speed_domain"] == pytest.approx(np.percentile(pose["speed"], [2, 98]), rel=1e-5)
+    assert get(app, "runs/finished/path?source=map_pose&max_points=12")["speed_domain"] == pose["speed_domain"]
+
+
+def test_path_speed_uses_controller_when_ground_truth_is_unavailable(app, monkeypatch):
+    pose_series = runs._pose
+
+    def pose_without_truth(path, stamp, name):
+        if name == runs.GROUND_TRUTH_TOPIC:
+            raise bags.BagError("Ground-truth samples are unavailable.")
+        return pose_series(path, stamp, name)
+
+    monkeypatch.setattr(runs, "_pose", pose_without_truth)
+    pose = get(app, "runs/finished/path?source=map_pose")
+    assert sum(speed == abs(forward) for speed, forward in zip(pose["speed"], pose["metrics"]["u_mps"])
+               if forward is not None) > len(pose["speed"]) // 2
 
 
 def test_imports_size_and_path_whitelist(app, tmp_path):

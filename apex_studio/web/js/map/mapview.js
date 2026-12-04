@@ -1,4 +1,5 @@
 import { h } from '../core/dom.js';
+import { formatNumber } from '../core/format.js';
 import { observeCanvas, tip } from '../charts/chart.js';
 import { seriesColor, speedRamp } from '../charts/colors.js';
 import { extent, finiteRange, tickText } from '../charts/scale.js';
@@ -99,9 +100,12 @@ export function mapView({ map, layers = [], markers = [], signal, title = 'Track
       }
       const [lo, hi] = layer.domain ?? domain;
       const stops = Array.from({ length: 11 }, (_, i) => speedRamp(i / 10, theme)).join(', ');
-      return h('span', { class: 'map-series' }, layer.name, `${tickText(lo)} ${layer.unit ?? ''}`,
-        h('i', { class: 'map-ramp', style: { background: `linear-gradient(90deg, ${stops})` } }),
-        `${tickText(hi)} ${layer.unit ?? ''}`);
+      const reading = (value) => `${formatNumber(value, 2)}${layer.unit ? '\u2009' + layer.unit : ''}`;
+      return h('span', { class: 'map-series map-ramp-series', title: layer.domainNote },
+        h('span', null, layer.name),
+        h('span', { class: 'map-ramp-scale' }, h('span', null, reading(lo)),
+          h('i', { class: 'map-ramp', style: { background: `linear-gradient(90deg, ${stops})` } }),
+          h('span', null, reading(hi))));
     }));
   }
   let legendLayers, legendTheme, segmentColors;

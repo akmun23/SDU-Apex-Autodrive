@@ -35,7 +35,7 @@ export function observeCanvas(canvas, draw, signal, onTheme) {
   return { redraw, destroy };
 }
 
-export function chartCard({ title, unit, rows = [], columns = [], legend, note, status, signal, draw, onPointer, onKey, onTheme }) {
+export function chartCard({ title, unit, headerDetail, rows = [], columns = [], legend, note, status, signal, draw, onPointer, onKey, onTheme }) {
   const tooltip = h('div', { class: 'chart-tooltip', hidden: true, role: 'status' });
   const canvas = h('canvas', { class: 'chart-canvas', tabindex: 0, 'aria-label': title,
     onpointermove: (event) => onPointer?.('move', event, tooltip),
@@ -66,7 +66,8 @@ export function chartCard({ title, unit, rows = [], columns = [], legend, note, 
     },
   }, 'Table');
   const el = h('section', { class: 'surface chart-card' },
-    h('header', { class: 'chart-heading' }, h('h3', null, title), unit && h('span', { class: 'secondary' }, unit), toggle),
+    h('header', { class: 'chart-heading' }, h('h3', null, title),
+      headerDetail ?? (unit ? h('span', { class: 'secondary' }, unit) : null), toggle),
     legend, note, status ? h('p', { class: 'chart-empty secondary', role: 'status' }, status)
       : h('div', { class: 'chart-plot' }, canvas, tooltip), panel);
   const graphics = status ? { redraw() {}, destroy() {} } : observeCanvas(canvas, draw, signal, onTheme);

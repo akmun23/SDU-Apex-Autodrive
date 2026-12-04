@@ -209,7 +209,7 @@ class MapCatalog:
         if match:
             path = safe_join(roots[match["source"]], match["path"])
             return dict(path=display_path(self.repo, raw or str(path)), sha256=sha or match["sha256"],
-                        lap_time_s=match["lap_time_s"], name=match["name"], id=match["id"],
+                        lap_time_s=match["lap_time_s"], length_m=match["length_m"], name=match["name"], id=match["id"],
                         map_id=match.get("map_id")), path
         record = dict(path=display_path(self.repo, raw), sha256=sha, lap_time_s=None, name=relative.stem if raw else None)
         if raw and relative.suffix == ".csv":
@@ -222,5 +222,5 @@ class MapCatalog:
                     continue
                 if sha is None or sha == stats["sha256"]:
                     return dict(record, path=display_path(self.repo, str(path)), sha256=stats["sha256"],
-                                lap_time_s=stats["lap_time_s"]), path
+                                lap_time_s=stats["lap_time_s"], length_m=stats["length_m"]), path
         return record, None

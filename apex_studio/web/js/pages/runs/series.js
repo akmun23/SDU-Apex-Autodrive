@@ -1,3 +1,24 @@
+import { pills } from './common.js';
+
+export function statusBreakdown(counts) {
+  const entries = Object.entries(counts ?? {}).filter(([, count]) => Number.isFinite(count) && count > 0)
+    .sort(([a, first], [b, second]) => second - first || a.localeCompare(b));
+  const total = entries.reduce((sum, [, count]) => sum + count, 0);
+  return { entries, share: total ? 100 * entries[0][1] / total : null };
+}
+
+export function lapDisplay(change) {
+  let mode = 'overlay';
+  const el = pills('Lap display', [['overlay', 'Lap overlay'], ['continuous', 'Continuous']], mode,
+    (value) => { mode = value; change(); });
+  return {
+    el,
+    overlays(data, laps, lap = 'all') {
+      return lap !== 'all' || mode === 'overlay' ? lapOverlay(data, laps, lap) : [];
+    },
+  };
+}
+
 export function bestLap(laps) {
   return laps.reduce((best, row) => !row.warmup && Number.isFinite(row.time_s) &&
     (!best || row.time_s < best.time_s) ? row : best, null)?.lap;

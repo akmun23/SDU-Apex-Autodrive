@@ -88,7 +88,9 @@ function playback(data, layers, map, line, signal) {
     const readings = values && indices.map((i) => values[i]);
     const name = lap === 'all' ? 'Driven path' : `Lap ${lap}`;
     const highlight = { ...path, name: readings?.some(Number.isFinite) ? `${name} · ${label}` : name, unit,
-      color: 2, width: lap === 'all' ? 3 : 4, values: readings, domain: values && finiteRange(values) };
+      color: 2, width: lap === 'all' ? 3 : 4, values: readings,
+      domain: metric === 'speed' ? data.speed_domain : values && finiteRange(values),
+      domainNote: metric === 'speed' ? 'Speed colours span the 2nd–98th percentile across the recording.' : null };
     const context = lap === 'all' ? [] : [{ ...full, name: 'Driven path', color: 2, opacity: 0.3 }];
     view.setLayers([...baseLayers, ...context, highlight]);
     if (changedLap) seek(0);
