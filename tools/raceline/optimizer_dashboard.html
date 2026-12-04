@@ -1058,12 +1058,20 @@ const inputStages={
  centerline_and_geometry:'Building initial geometry from the map.', periodic_bootstrap:'Finding a repeatable lap.',
  adaptive_minimum_time_search:'Searching and checking candidate laps.', paused_at_checkpoint:'Work is saved. Resume to continue.',
  interrupted:'The worker stopped. Only the actions offered below are available.',
- plateau:'Search stopped at a plateau. This is not a proof of optimality.',
- search_domain_reached:'The configured search domain has been explored.',
+ plateau:'The configured search stopped. The result is not verified as exhausted.',
+ search_domain_reached:'The worker reached its configured boundary. This does not establish optimality.',
  no_validated_raceline:'The run ended without a validated raceline.', engine_failed:'The worker stopped with an error.',
  seed_rejected:'The supplied command witness failed validation. Prepare another run with a different seed or without one.',
  evidence_changed:'Saved evidence does not match; the run cannot be trusted.'
 };
+const inputStopLabels={
+ budget_limit_reported:['Limit reported','A candidate producer reported a limit. The search was not verified as exhausted.'],
+ interrupted_unknown:['Interrupted','The worker stopped. Whether its last attempt finished is unconfirmed.'],
+ outcome_unverified:['Search outcome unverified','The configured search stopped. The result is not verified as exhausted.'],
+ no_validated_lap:['No verified lap','The run stopped without a validated raceline.'],
+ configured_boundary:['Configured boundary','The worker reached its configured boundary. This does not establish optimality.']
+};
+const inputLimitLabels={iteration_limit:'iterations',cpu_limit:'CPU time',wall_limit:'wall-clock time',stagnation_limit:'stagnation threshold'};
 function clearInputFiles(){
  for(const id of ['inputPgm','inputYaml','inputSeed','inputMapChoice'])$(id).value='';
  $('inputSeedChoice').value='cold';resetPreview();
@@ -1133,7 +1141,10 @@ function renderInputState(){
  }
  const canNew=s?.can_create===true&&s.phase!=='empty'&&!showForm;
  $('inputNew').classList.toggle('hidden',!canNew);$('inputNew').disabled=!canNew||!inputHealthy||inputBusy;
- const label=inputHealthy?({empty:'No run selected',ready:'Ready',running:'Running',pausing:'Pausing',
+ const stop=Object.hasOwn(inputStopLabels,s?.search_outcome?.code)?inputStopLabels[s.search_outcome.code]:null;
+ const limits=stop&&Array.isArray(s.search_outcome.reasons)?s.search_outcome.reasons
+   .filter(key=>Object.hasOwn(inputLimitLabels,key)).map(key=>inputLimitLabels[key]).join(', '):'';
+ const label=inputHealthy?(stop?.[0]||{empty:'No run selected',ready:'Ready',running:'Running',pausing:'Pausing',
   paused:'Paused',finished:'Finished',failed:'Failed'}[s?.phase]||'Status unavailable'):'Status unavailable';
  set('inputBadge',label);set('statusText',label);
  const kind=!inputHealthy||s?.phase==='failed'?'error':s?.phase==='running'?'active':'quiet';
@@ -1144,6 +1155,7 @@ function renderInputState(){
  set('inputStage',!inputHealthy?'Status is unavailable. Controls are disabled until reconnection.':
   files?.invalid?'A selected file is empty or too large. Limits: PGM 1,048,576 pixels plus header, YAML 4 KiB, NPZ 4 MiB.':
   s?.phase==='ready'&&!s.direction?'No route and direction saved. Prepare a new run to continue.':
+  stop?(stop[1]+(limits?' Reported: '+limits+'.':'')):
   inputStages[s?.stage]||(s?.phase==='empty'?'Prepare inputs first. No solver has started.':'No stage reported yet.'));
  const reserve=s?.best_reserve_m!=null?` · ${num(s.best_reserve_m*1000,2)} mm beyond the 50 mm wall margin`:'';
  set('inputBest',s?.best_lap_s!=null?`Best verified source-model lap for this run: ${num(s.best_lap_s)} s${reserve}.`:

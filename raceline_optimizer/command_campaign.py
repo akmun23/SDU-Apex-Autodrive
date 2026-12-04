@@ -134,15 +134,81 @@ def quality_search_update_only(previous, requested):
                                  {k:v for k,v in requested.items() if k not in keys}))
 
 
-def reopen_budget_limited_attempts(state):
-    """Give stopped primals a real retry after increasing exploration budgets."""
+# Scope here is the legacy worker's raw producer evidence, never admission
+# into staged_phase_dispatch. An IPOPT exit code is not an independent
+# conclusion about the feasibility of a goal or another search basin.
+_LIMIT_REASONS = {
+    'Maximum_Iterations_Exceeded': 'iteration_limit',
+    'Maximum_CpuTime_Exceeded': 'cpu_limit',
+    'Maximum_WallTime_Exceeded': 'wall_limit',
+    'feasibility_stagnation': 'stagnation_limit',
+    'objective_stagnation': 'stagnation_limit',
+    'time_stagnation': 'stagnation_limit',
+    'User_Requested_Stop': 'interrupted',
+    'campaign_interrupted': 'interrupted',
+    'source_clearance_refinement': 'refinement_requested',
+    'early_source_checkpoint': 'checkpoint_reported',
+}
+_RETRY_CAP = {'iteration_limit': 'iterations', 'stagnation_limit': 'stagnation_iterations'}
+
+
+def _producer_stop(report):
+    """Classify raw stop reasons conservatively; never emit a terminal receipt."""
+    if type(report) is not dict:
+        return None
+    observations = (report.get('termination_reason'), report.get('ipopt_status'),
+                    report.get('controlled_stop_reason'))
+    if any(value is not None and type(value) is not str for value in observations):
+        return 'ambiguous_stop'
+    # A specific measured cutoff outranks a generic callback stop. Contradictory
+    # specific cutoffs are unresolved, not evidence to choose an automatic retry.
+    codes = {code for key in observations if (code := _LIMIT_REASONS.get(key)) is not None}
+    # Only the generic IPOPT callback exit may be refined by an explicit
+    # specific reason; an explicit campaign interruption contradicts a cap.
+    if len(codes) > 1 and 'campaign_interrupted' not in observations:
+        codes.discard('interrupted')
+    return next(iter(codes)) if len(codes) == 1 else (
+        'ambiguous_stop' if codes else None)
+
+
+def _observe_campaign_stop(state, incumbent_hash):
+    """Describe legacy queue exhaustion without turning it into goal evidence.
+
+    This summary is display/adapter telemetry only, not a phase-advance proof.
+    A fully recognized producer status or replay rejection is still not
+    authenticated evidence that the scoped search found no improvement.
+    """
+    attempts = [a for a in state['attempts'] if a.get('parent_sha256') == incumbent_hash]
+    caps = {}
+    for entry in attempts:
+        reason = entry.get('producer_stop')
+        if reason is not None:
+            caps[reason] = caps.get(reason, 0) + 1
+    predictor = state.get('time_predictions', {}).get(incumbent_hash)
+    reason = _producer_stop(predictor)
+    return dict(schema='sdu-legacy-search-stop-observation/v1',
+                incumbent_sha256=incumbent_hash,
+                scope='local-command-starts-and-parent-predictor',
+                attempted_count=len(attempts), limited_counts=caps,
+                predictor_stop=reason,
+                disposition=('limited' if caps or reason is not None else 'unverified'),
+                independent_goal_conclusion=False)
+
+
+def reopen_budget_limited_attempts(state, previous, requested):
+    """Retry stopped primals only for their increased cap or an eligible new objective."""
+    # The caller must pass the existing campaign contract/migration checks first.
+    # An equal-time policy-only edit does not alter this command OCP objective.
+    migrated = (quality_search_update_only(previous, requested) and
+                previous.get('command_objective_scaling') != requested.get('command_objective_scaling'))
     retained = []
     for attempt in state['attempts']:
         path = Path(attempt['report'])
         report = json.loads(path.read_text()) if path.exists() else {}
-        limited = (report.get('termination_reason') == 'feasibility_stagnation' or
-                   report.get('ipopt_status') == 'Maximum_Iterations_Exceeded')
-        if not attempt['certified'] and limited:
+        stop = _producer_stop(report)
+        budget_key = _RETRY_CAP.get(stop)
+        if (not attempt['certified'] and budget_key is not None and
+                (migrated or requested[budget_key] > previous.get(budget_key, 50))):
             seed = path.with_name('best_iterate.npz')
             if not seed.exists():
                 seed = path.with_name('witness.npz')
@@ -189,12 +255,11 @@ def reopen_budget_limited_predictor(state, previous, requested, output):
     report = stored.get(incumbent_hash) or {}
     # Do not replace a usable proposal or rerun a completed comparison that
     # already found the candidate worse than plain resampling.
-    if report.get('status') != 'no_time_proposal' or report.get('retained_shorter_proposals', 0):
+    if (type(report) is not dict or report.get('status') != 'no_time_proposal'
+            or report.get('retained_shorter_proposals', 0)):
         return False
-    reason = report.get('termination_reason') or report.get('ipopt_status')
-    budget_key = {'Maximum_Iterations_Exceeded': 'iterations',
-                  'time_stagnation': 'stagnation_iterations'}.get(reason)
-    if not budget_key or requested[budget_key] <= previous[budget_key]:
+    budget_key = _RETRY_CAP.get(_producer_stop(report))
+    if not budget_key or requested[budget_key] <= previous.get(budget_key, 50):
         return False
 
     count = source_count(incumbent)
@@ -520,11 +585,13 @@ def run_campaign(*, repo, seed, map_path, output, target_seconds=4.7,
                 state.setdefault('budget_updates', []).append(dict(
                     previous=state['contract'], requested=contract, epoch_s=time.time()))
                 state['contract'] = contract
-                reopen_budget_limited_attempts(state)
+                reopen_budget_limited_attempts(state, previous_contract, contract)
                 predictor_reopened = (hybrid_time and reopen_budget_limited_predictor(
                     state, previous_contract, contract, output))
                 if (state.get('retry_starts') or predictor_reopened) and state['status'] == 'plateau':
                     state['status'] = 'running'
+                if state['status'] != 'plateau':
+                    state.pop('completion_observation', None)
                 save()
                 event('budgets_increased', iterations=iterations,
                       stagnation_iterations=stagnation_iterations,
@@ -565,6 +632,7 @@ def run_campaign(*, repo, seed, map_path, output, target_seconds=4.7,
             if cancel_requested is not None and cancel_requested():
                 raise KeyboardInterrupt
             incumbent = Path(state['best_witness'])
+            incumbent_sha256 = file_hash(incumbent)
             old_count = source_count(incumbent)
             # 30 intervals is a numerical search-domain guard, not a physical
             # vehicle-time floor. No requested lap target stops an open search.
@@ -580,10 +648,10 @@ def run_campaign(*, repo, seed, map_path, output, target_seconds=4.7,
             starts = search_starts(counts, rotations, old_count, include_packet_starts)
             if scout_cpu_seconds is not None:
                 starts = breadth_scout_starts(starts)
-            prediction = state.get('time_predictions', {}).get(file_hash(incumbent))
+            prediction = state.get('time_predictions', {}).get(incumbent_sha256)
             pending_retry = state.get('predictor_retry') or {}
             if hybrid_time and (state.get('active_predictor') or
-                                pending_retry.get('incumbent_sha256') == file_hash(incumbent)):
+                                pending_retry.get('incumbent_sha256') == incumbent_sha256):
                 prediction = time_prediction(incumbent, old_count)
             if prediction and prediction.get('status') == 'uncertified_time_proposal':
                 suggested = max(minimum, prediction['proposed_intervals'])
@@ -624,6 +692,7 @@ def run_campaign(*, repo, seed, map_path, output, target_seconds=4.7,
                     if rotation:
                         start = phase_seed(incumbent, rotation, directory/'phase_seed.npz')
                     cuts, report, refinement = set(), None, 0
+                producer_stop = None
                 while True:
                     if report is None:
                         index = 0
@@ -650,6 +719,7 @@ def run_campaign(*, repo, seed, map_path, output, target_seconds=4.7,
                             early_clearance_target_m=0.,
                             **margin_kwargs)
                         start = destination/'witness.npz'
+                    producer_stop = _producer_stop(report)
                     cuts.update(tuple(c) for c in report.get('source_clearance_cuts', []))
                     if report['status'] != 'source_witness_passed':
                         # A source-correct, single-picometre wall shortfall is
@@ -714,6 +784,7 @@ def run_campaign(*, repo, seed, map_path, output, target_seconds=4.7,
                     break
                 state['attempts'].append(dict(key=key, status=report['status'],
                     report=str(start.with_name('report.json')),
+                    parent_sha256=incumbent_sha256, producer_stop=producer_stop,
                     residual=report.get('max_constraint_violation'), certified=improved))
                 state['active'] = None
                 state.get('retry_starts', {}).pop(key, None)
@@ -735,9 +806,11 @@ def run_campaign(*, repo, seed, map_path, output, target_seconds=4.7,
             if not improved:
                 improved=explore_elites(incumbent)
             if not improved:
-                state.update(status='plateau', active=None)
+                observation = _observe_campaign_stop(state, incumbent_sha256)
+                state.update(status='plateau', active=None, completion_observation=observation)
                 save()
                 event('plateau', best_lap_s=state['best_lap_s'],
+                      completion_observation=observation,
                       note='All configured starts tried; not a physical/global lower bound.')
                 break
         event('finished', status=state['status'], best_lap_s=state['best_lap_s'])

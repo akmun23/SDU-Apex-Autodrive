@@ -30,9 +30,11 @@ import numpy as np
 
 if __package__:
     from . import optimizer_session as _session, optimizer_map_routes as _routes
+    from .search_status_observation import legacy_display
 else:
     import optimizer_session as _session
     import optimizer_map_routes as _routes
+    from search_status_observation import legacy_display
 
 _canonical, _flock, _open_private, _private_dir = (_session._canonical, _session._flock,
                                                    _session._open_private, _session._private_dir)
@@ -266,10 +268,17 @@ class InputCampaignManager:
         return _routes.prepare_map(map_pgm,map_yaml).public()
 
     def create(self,map_pgm,map_yaml,seed_npz=None,*,route_id=None,direction=None):
+        return self._create(map_pgm,map_yaml,seed_npz,route_id,direction,None)
+
+    def _create(self,map_pgm,map_yaml,seed_npz,route_id,direction,consume_preview):
+        # Only the catalog has this process-local capability. The public API accepts
+        # raw uploads, never a prepared map, digest, path or client-issued receipt.
         with self._control():
             if self.job.exists() or self.job.is_symlink():
                 raise RuntimeError('existing campaign is immutable; create a new revision')
-            candidate=_routes.prepare_map(map_pgm,map_yaml)
+            candidate = consume_preview(map_pgm,map_yaml) if consume_preview is not None else None
+            if candidate is None:
+                candidate = _routes.prepare_map(map_pgm,map_yaml)
             if not candidate.routes:
                 raise ValueError(candidate.route_error or 'No available closed route.')
             if direction not in (*DIRECTIONS,None):
@@ -339,11 +348,14 @@ class InputCampaignManager:
                    direction=m['direction'],gates=[[float(v) for v in g] for g in m['route_gates']])
         return route,_sha(json.dumps(route,sort_keys=True,allow_nan=False,separators=(',',':')).encode())
 
-    def _progress(self,m):
-        """Use only the engine's independently exported and bound best, never its proposals."""
+    def _progress(self,m,*,include_search=False):
+        """Use bound source metrics; optionally read display telemetry from the same snapshot."""
+        def result(stage,lap,reserve,observation=None):
+            return ((stage,lap,reserve,observation) if include_search else (stage,lap,reserve))
+
         p=self.work/'optimizer.json'
         if not p.exists():
-            return None,None,None
+            return result(None,None,None)
         info=read_json(p)
         c=info.get('contract',{})
         route_contract,route_sha=self._route_contract(m)
@@ -360,7 +372,7 @@ class InputCampaignManager:
         stage=info.get('stage') if info.get('stage') in STAGES else None
         lap=info.get('best_lap_s')
         if lap is None:
-            return stage,None,None
+            return result(stage,None,None,info.get('search_observation'))
         mp=Path(info['best_manifest'])
         if not mp.is_relative_to(self.work/'exports') or mp.name!='manifest.json':
             raise ValueError('foreign source evidence')
@@ -386,7 +398,7 @@ class InputCampaignManager:
                 or not lap==record.get('lap_s')==report.get('trial_lap_s')
                 or _sha(_regular(wp).read_bytes())!=record.get('witness_sha256')):
             raise ValueError('best is not bound to independently checked source evidence')
-        return stage,lap,slack
+        return result(stage,lap,slack,info.get('search_observation'))
 
     def _matches_trace(self,report,proof):
         trace=Path(report.get('rollout',{}).get('source_trace',''))
@@ -448,8 +460,9 @@ class InputCampaignManager:
             m=self._verify(st)
             out.update(mode=m['mode'],direction=m['direction'],selected_route_id=m['selected_route_id'],
                        routes=m['routes'],practice_reference=m['practice_reference'])
-            stage,lap,reserve=self._progress(m)
-            out.update(best_lap_s=lap,best_reserve_m=reserve)
+            stage,lap,reserve,summary=self._progress(m,include_search=True)
+            out.update(best_lap_s=lap,best_reserve_m=reserve,
+                       search_outcome=legacy_display(st['phase'],st['stage'],summary))
             if lap is not None and (self.job/'clock.json').exists():
                 clock=read_json(self.job/'clock.json')
                 marks=clock.get('milestones_wall_s',{})
@@ -464,7 +477,7 @@ class InputCampaignManager:
             if not (m['direction'] and m['selected_route_id']): out['actions']=[]
         except (OSError,ValueError,KeyError,TypeError,AttributeError):
             out.update(phase='failed',stage='evidence_changed',actions=[],
-                       best_lap_s=None,best_reserve_m=None,milestones_wall_s={})
+                       best_lap_s=None,best_reserve_m=None,milestones_wall_s={},search_outcome=None)
         return out
 
     def status(self):
