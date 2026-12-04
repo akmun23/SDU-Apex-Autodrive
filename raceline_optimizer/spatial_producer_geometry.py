@@ -92,7 +92,7 @@ class Spatial:
 def fmt(a):
     return {k:float(v) for k,v in a.items() if np.ndim(v)==0}
 
-def scout(trace, map_path, margin, reserve, seed, basin, poll, *, focus=(), extra_cost=None):
+def scout(trace, map_path, margin, reserve, seed, basin, poll, *, focus=()):
     src=Source(trace,map_path,margin,reserve);m=18;rng=np.random.default_rng(seed);kn=src.knots(True,m)
     model=Spatial(src,kn,768)
     # This scout owns its freshly loaded grid. Inspect it once per search, not
@@ -119,14 +119,10 @@ def scout(trace, map_path, margin, reserve, seed, basin, poll, *, focus=(), extr
     base=model.eval(zero,True)
     base_dense=[fmt(t.eval(zero,True)) for t in checks]
     target = a.copy()
-    def penalty(coeff):
-        # Mild basin retention (focus only) and an optional caller cost, which
-        # must be nonnegative to keep the proxy cutoff lossless. Neither is a
-        # physical constraint.
-        return ((.25*np.linalg.norm(coeff-target)**2 if focus else 0.)
-                + (0. if extra_cost is None else extra_cost(coeff)))
     def objective(coeff,cutoff=np.inf):
-        return model._eval(coeff,False,cutoff if can_bound else np.inf) + penalty(coeff)
+        score = model._eval(coeff,False,cutoff if can_bound else np.inf)
+        # Mild basin retention only in the proxy, not a physical constraint.
+        return score + .25*np.linalg.norm(coeff-target)**2 if focus else score
     # Saved wall-clock progress can differ if a budget expires earlier/later;
     # every completed sweep with a fixed seed has the same selection.
     cost=objective(a);start=time.monotonic(); survivors=[]
@@ -134,7 +130,7 @@ def scout(trace, map_path, margin, reserve, seed, basin, poll, *, focus=(), extr
         b=model.eval(a,True); dense=[fmt(t.eval(a,True)) for t in checks]
         diag=dict(stage=stage,score=fmt(b),dense=dense,elapsed_s=time.monotonic()-start,evaluations=model.calls)
         if all(x['min_slack_m']>0 for x in dense):
-            survivors.append((dense[-1]['proxy_s'] + penalty(a),
+            survivors.append((dense[-1]['proxy_s'] + (.25*np.linalg.norm(a-target)**2 if focus else 0.),
                               a.copy(),stage))
         return diag
     diags=[checkpoint('initial')]

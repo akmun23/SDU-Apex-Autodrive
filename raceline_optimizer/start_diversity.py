@@ -14,10 +14,12 @@ a nonnegative penalty; `select_distinct` keeps the lines that differ most.
 from __future__ import annotations
 
 import itertools
+import math
+import time
 
 import numpy as np
 
-from spatial_producer_geometry import Source, Spatial, scout
+from spatial_producer_geometry import MapGrid, Source, Spatial, fmt, scout
 
 KNOTS = 18          # lateral-offset knots, as in the existing generator
 APEX_HALF_WIDTH_M = 1.6
@@ -59,13 +61,75 @@ def sharpest_corner(model, k, *, seam_clearance_m=3.):
     return float(model.q[np.argmax(np.abs(k)*seam)])
 
 
+def _scout_with_apex_cost(trace, map_path, margin, reserve, seed, basin, poll, *, extra_cost):
+    """Research-only fork of the stock bounded scout; only apex lines use it."""
+    src=Source(trace,map_path,margin,reserve);m=18;rng=np.random.default_rng(seed);kn=src.knots(True,m)
+    model=Spatial(src,kn,768)
+    # This scout owns its freshly loaded grid. Inspect it once per search, not
+    # per directional evaluation; arbitrary evaluators may produce hidden NaNs,
+    # for which the original ordered minimum is not equivalent to pruning.
+    grid=src.grid
+    can_bound=(type(grid) is MapGrid and np.isfinite(grid.clearance).all()
+               and np.isfinite(grid.origin).all() and np.isfinite(src.yaw).all()
+               and np.isfinite([grid.yaw,grid.resolution,margin,reserve]).all()
+               and grid.resolution>0)
+    checks=[Spatial(src,kn,n,off) for n,off in [(1024,0),(2048,0.5),(4096,0.25)]]
+    zero=np.zeros(m); phase=2*np.pi*kn[:-1]/src.length
+    first=zero if basin==0 else .024*np.sin(2*phase+basin*1.6)+.02*np.sin(3*phase-basin)
+    a=first.copy()
+    # Hard fix the reference position at s=0; heading is free for this first-stage design.
+    a[0]=0
+    base=model.eval(zero,True)
+    base_dense=[fmt(t.eval(zero,True)) for t in checks]
+    def penalty(coeff):
+        value = extra_cost(coeff)
+        if not math.isfinite(value) or value < 0.:
+            raise ValueError('apex cost must be finite and nonnegative')
+        return value
+    def objective(coeff,cutoff=np.inf):
+        return model._eval(coeff,False,cutoff if can_bound else np.inf) + penalty(coeff)
+    # Saved wall-clock progress can differ if a budget expires earlier/later;
+    # every completed sweep with a fixed seed has the same selection.
+    cost=objective(a);start=time.monotonic(); survivors=[]
+    def checkpoint(stage):
+        b=model.eval(a,True); dense=[fmt(t.eval(a,True)) for t in checks]
+        diag=dict(stage=stage,score=fmt(b),dense=dense,elapsed_s=time.monotonic()-start,evaluations=model.calls)
+        if all(x['min_slack_m']>0 for x in dense):
+            survivors.append((dense[-1]['proxy_s'] + penalty(a),
+                              a.copy(),stage))
+        return diag
+    diags=[checkpoint('initial')]
+    # Multi-point shifts operate on continuous displacement amplitudes, never packet deletion.
+    dirs=np.r_[np.eye(m),[(np.roll(np.eye(m)[i],-1)+2*np.eye(m)[i]+np.roll(np.eye(m)[i],1))/2 for i in range(m)],[(np.eye(m)[i]-np.roll(np.eye(m)[i],1)) for i in range(m)]]
+    dirs[:,0]=0;dirs=dirs[np.max(np.abs(dirs),axis=1)>0]
+    for j,step in enumerate([.025,.018,.012,.008,.005,.003,.0015,.00075]):
+        for i in rng.permutation(len(dirs)):
+            poll()
+            direction=dirs[i]; cand=[]
+            cutoff=cost
+            for sign in (-1,1):
+                u=np.clip(a+sign*step*direction,-.24,.24);c=objective(u,cutoff)
+                cand.append((c,u));cutoff=min(cutoff,c)
+            best=min(cand,key=lambda z:z[0])
+            if best[0]<cost-1e-10:cost,a=best
+        diags.append(checkpoint('sweep_'+str(j)))
+    if not survivors: survivors=[(base_dense[-1]['proxy_s'],zero,'reference_only')]
+    _,selected,stage=min(survivors,key=lambda x:x[0])
+    final=checks[-1].eval(selected,True)
+    return src, kn, selected, dict(
+        reference_dense=base_dense, reference=fmt(base),
+        selected_stage=stage, selected_dense=fmt(final), sweeps=diags,
+        proven_losers_before_footprint=model.proven_losers,
+        interpretation='Surrogate only; not a model lap, certificate or Unity result.',
+    )
+
+
 def apex_lines(trace, map_path, margin, reserve, shifts_m, *, corner_m=None, seed=3261,
                poll=lambda: None, weight=APEX_WEIGHT):
     """Generator lines whose apex sits `shift_m` along the track from the unpinned optimum.
 
     Returns (corner_m, unpinned apex offset from corner_m, {shift_m: coefficients}).
-    The unpinned line and every pinned line come from the existing `scout`; a
-    pinned run adds `weight*(apex-target)^2` to its proxy cost. A shift of 0 is
+    The unpinned line uses stock `scout`. The separate research fork adds `weight*(apex-target)^2` to its proxy cost. A shift of 0 is
     the unpinned line itself. `corner_m` defaults to the parent's sharpest corner
     away from the seam.
     """
@@ -82,7 +146,7 @@ def apex_lines(trace, map_path, margin, reserve, shifts_m, *, corner_m=None, see
             continue
         target = free_apex+shift
         pin = lambda c, target=target: weight*(apex_offset(model, curvature(model, c), corner_m)-target)**2
-        lines[shift] = scout(trace, map_path, margin, reserve, seed, 0, poll, extra_cost=pin)[2]
+        lines[shift] = _scout_with_apex_cost(trace, map_path, margin, reserve, seed, 0, poll, extra_cost=pin)[2]
     return corner_m, free_apex, lines
 
 

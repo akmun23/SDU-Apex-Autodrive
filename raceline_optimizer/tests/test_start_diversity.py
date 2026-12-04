@@ -1,4 +1,6 @@
 """Station-wise start-line comparison and selection; no native solve required."""
+from inspect import signature
+
 import numpy as np
 import pytest
 
@@ -76,7 +78,11 @@ def test_the_default_corner_is_clear_of_the_seam(ellipse):
     assert abs(float(sd.ring_delta(model, 0.)[np.argmin(np.abs(model.q-corner))])) > 3.
 
 
-def test_generator_without_a_cost_hook_is_unchanged(ellipse):
-    first = geo.scout(ellipse, None, .05, .018, 3261, 2, lambda: None)[2]
-    again = geo.scout(ellipse, None, .05, .018, 3261, 2, lambda: None, extra_cost=None)[2]
+@pytest.mark.parametrize('seed,basin',[(3261,0),(4089,2)])
+def test_research_zero_cost_reproduces_stock_without_changing_production_signature(ellipse,seed,basin):
+    assert 'extra_cost' not in signature(geo.scout).parameters
+    first = geo.scout(ellipse, None, .05, .018, seed, basin, lambda: None)[2]
+    again = sd._scout_with_apex_cost(ellipse, None, .05, .018, seed, basin, lambda: None,
+                                    extra_cost=lambda _:0.)[2]
     np.testing.assert_array_equal(first, again)
+    assert first.dtype == again.dtype and first.tobytes() == again.tobytes()
