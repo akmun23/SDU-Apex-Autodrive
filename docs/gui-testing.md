@@ -7,7 +7,7 @@ attributing handling differences to transport.
 
 ## Launch and tune
 
-Build the [competition image](competition-runtime.md), then start the tuner
+Build the [competition image](trials.md#competition-image), then start the tuner
 from a graphical Ubuntu session:
 
 ```bash

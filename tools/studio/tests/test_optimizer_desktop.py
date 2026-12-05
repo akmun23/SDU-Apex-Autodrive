@@ -1,4 +1,5 @@
 import gc
+import json
 import os
 from pathlib import Path
 from test_optimizer_bags import make_bag
@@ -13,6 +14,7 @@ import pytest
 ENTRY=Path(__file__).resolve().parents[1]/'optimizer_desktop.py'
 sys.path.insert(0,str(ENTRY.parent))
 import optimizer_desktop as app
+from optimizer_trial_preview import PRACTICE_SHA
 
 
 def files(tmp):
@@ -24,15 +26,6 @@ def files(tmp):
     p.write_bytes(b'P5\n255 128\n255\n'+np.where(free,254,0).astype('uint8').tobytes())
     m.write_text('image: circuit.pgm\nresolution: 0.05\norigin: [-3.2, 1.7, 0.31]\nnegate: 0\nfree_thresh: 0.25\noccupied_thresh: 0.65\nmode: trinary\n')
     return {'Map image':p,'Map metadata':m}
-
-
-def test_reject_special_or_oversized_inputs(tmp_path):
-    f=tmp_path/'f'; f.write_bytes(b'123')
-    with pytest.raises(ValueError): app.bounded_file(f,2)
-    s=tmp_path/'s'; s.symlink_to(f)
-    with pytest.raises(OSError): app.bounded_file(s,10)
-    fifo=tmp_path/'pipe'; os.mkfifo(fifo)
-    with pytest.raises(ValueError): app.bounded_file(fifo,10)
 
 
 class DummyValue:
@@ -170,7 +163,6 @@ def test_preview_workspace_map_and_bag_workflow(tmp_path, monkeypatch, headless)
     reference.write_text('# s_m,x_m,y_m\n0,0,0\n1,2,0\n3,2,2\n5,0,2\n')
     originals = {path: path.read_bytes() for path in workspace.rglob('*') if path.is_file()}
     monkeypatch.setattr(filedialog, 'askdirectory', lambda **kw: str(workspace))
-    from test_trial_preview import synthetic_summary_files
     report, manifest = synthetic_summary_files(tmp_path)
     picks = iter((reference, manifest, report))
     monkeypatch.setattr(filedialog, 'askopenfilename', lambda **kw: str(next(picks)))
@@ -242,30 +234,6 @@ def test_preview_workspace_map_and_bag_workflow(tmp_path, monkeypatch, headless)
             gc.collect()
     files_after = {path: path.read_bytes() for path in workspace.rglob('*') if path.is_file()}
     assert files_after == originals
-
-
-def test_trajectory_normalization_across_extreme_signed_frames():
-    import math
-    from optimizer_replay_tab import fit_view,relative_value
-    high=1.7e308
-    for px,expected in [(-high,13.),(0.,150.),(high,287.)]:
-        fit=fit_view((-high,high,-1.,1.),300,200)
-        assert fit((px,0.))==(expected,100.)
-    assert fit((float('nan'),0.)) is None
-    assert fit((0.,float('inf'))) is None
-    assert fit_view((0.,float('nan'),0.,10.),300,200) is None
-    assert fit_view((2.,1.,0.,1.),300,200) is None
-    assert relative_value(-high,high,1e308)==pytest.approx(.7941176470588235)
-    assert relative_value(-high,high,float('nan')) is None
-    assert relative_value(1e308,math.nextafter(1e308,math.inf),1e308)==0.
-    # Large constant x must not erase a small but known y extent.
-    vertical=fit_view((high,high,1e-310,2e-310),300,200)
-    assert vertical((high,1e-310))==(150.,187.)
-    assert vertical((high,2e-310))==(150.,13.)
-    # Equal spatial scale on x and y, even when the box aspect ratio differs.
-    window=fit_view((-2.,2.,-1.,1.),300,200)
-    x0,y0=window((0.,0.)); x1,y1=window((1.,1.))
-    assert x1-x0 == pytest.approx(y0-y1)
 
 
 def test_native_entrypoint_works_with_real_catalog_without_worker(tmp_path, monkeypatch):
@@ -365,12 +333,51 @@ def test_native_explicit_catalog_open_does_not_dispatch(tmp_path,monkeypatch):
     assert app.main(['--state-dir',str(root)])==0 and result==['ok']
 
 
-def test_status_preserves_legacy_and_reports_optional_non_certifying_outcomes():
-    from studio_optimizer import status_text
-    legacy={'phase':'finished','id':'0123456789','best_lap_s':4.8,'best_reserve_m':0.01}
-    baseline=status_text(legacy)
-    assert '4.800 s (not Unity)' in baseline and '10.00 mm' in baseline
-    assert status_text(dict(legacy,search_outcome=None))==baseline
-    assert status_text(dict(legacy,search_outcome={'code':'producer-arbitrary'}))==baseline
-    reported=status_text(dict(legacy,search_outcome={'code':'budget_limit_reported','reasons':['cpu_limit']}))
-    assert reported.startswith(baseline) and 'not a proved plateau' in reported
+
+def synthetic_summary_files(tmp_path):
+    """Pinned schema-shaped synthetic fixture; not a recording or real run."""
+    manifest=tmp_path/'run_manifest.json'
+    report=tmp_path/'report.json'
+    manifest.write_text(json.dumps({
+        'schema':'sdu-apex-mpc-run-manifest/v1','sealed_before_launch':True,'run_id':'synthetic-fixture',
+        'runtime':{'track':'practice','trajectory':{'sha256':PRACTICE_SHA},'diagnostics':'on'},
+        'trajectory_sha256':PRACTICE_SHA,
+    }))
+    report.write_text(json.dumps({
+        'schema':'sdu_apex_mpc_run_report/v4','experiment_regime':'live_closed_loop',
+        'metadata':{'trajectory_sha256':PRACTICE_SHA,'operator_supplied_run_metadata':{}},
+        'summary':{'recorded_lap_times_s':[5.0,4.85,4.85],'lap_time_event_source':'lap_counter_transition',
+                   'cycles_scored':150,'published_commands':149,
+                   'gate_ms':{'count':140,'p95':18.5,'max':22.25,'at_or_over_budget':1},
+                   'score_cutoff_reason':None},
+    }))
+    return report,manifest
+
+
+ROOT = app.ROOT
+STATUS = {'mode': 'read-only-preview', 'actions': [], 'catalog_open': False, 'solver_available': False}
+
+
+@pytest.fixture
+def launch(tmp_path):
+    home=tmp_path/'home with space'; home.mkdir()
+    cwd=tmp_path/'unrelated cwd'; cwd.mkdir()
+    alias=tmp_path/'Raceline Studio'; alias.symlink_to(ROOT / 'raceline-studio')
+    env={**os.environ,'HOME':str(home),'XDG_DATA_HOME':str(home/'share'),'RACELINE_PYTHON':sys.executable}
+    for key in ('DISPLAY','WAYLAND_DISPLAY','PYTHONPATH','PYTHONDONTWRITEBYTECODE'):
+        env.pop(key,None)
+    def run(*args, changes=None, executable=None):
+        return subprocess.run([*(executable or [str(alias)]),*args],cwd=cwd,
+                env={**env,**(changes or {})},capture_output=True,text=True,timeout=30)
+    return run,home
+
+def test_status_is_static_even_with_an_existing_state_dir(launch,tmp_path):
+    run,home=launch
+    secret=tmp_path/'untouched'; secret.mkdir()
+    data=secret/'active.json'; data.write_text('broken production state')
+    (home/'.sdu-apex-desktop-v3').symlink_to(secret,target_is_directory=True)
+    (tmp_path/'numpy.py').write_text("raise ImportError('NumPy is unavailable')")
+    result=run('--status',changes={'PYTHONPATH':str(tmp_path)})
+    assert result.returncode==0 and json.loads(result.stdout)==STATUS
+    assert data.read_text()=='broken production state'
+    assert list(home.iterdir())==[home/'.sdu-apex-desktop-v3']

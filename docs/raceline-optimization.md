@@ -3,8 +3,17 @@
 The optimizer searches for a periodic lap from a ROS occupancy map. It solves
 for held steering and throttle with IPOPT and independently replays the
 result through the source vehicle model at 1 ms before export. Use
-[Raceline Studio](raceline-studio.md) for the desktop workflow or
-[install the optimizer environment](../raceline_optimizer/README.md) to use the CLI.
+[Raceline Studio](raceline-studio.md) for the desktop workflow or the CLI examples below.
+
+## Python setup
+
+From the checkout root, with Python 3.12 and a C++ compiler installed:
+
+```bash
+python3 -m venv raceline_optimizer/.venv
+source raceline_optimizer/.venv/bin/activate
+pip install -r raceline_optimizer/requirements.txt
+```
 
 ## Run or resume a map campaign
 

@@ -468,7 +468,7 @@ def load_preview_dependencies():
     try:
         import optimizer_map_routes
     except Exception as exc:
-        raise RuntimeError(f'Cannot load map preview dependencies using {sys.executable}: {exc}. Create the environment in raceline_optimizer/README.md or set RACELINE_PYTHON.') from exc
+        raise RuntimeError(f'Cannot load map preview dependencies using {sys.executable}: {exc}. Create the environment in docs/raceline-optimization.md or set RACELINE_PYTHON.') from exc
 
 
 def check_installation():

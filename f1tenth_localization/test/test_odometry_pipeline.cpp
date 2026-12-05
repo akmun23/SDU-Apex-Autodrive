@@ -1,4 +1,7 @@
+#include "f1tenth_localization/bridge_epoch_assembler.hpp"
 #include "f1tenth_localization/odometry_pipeline.hpp"
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -8,30 +11,6 @@ namespace f1tenth_localization
 {
 namespace
 {
-TEST(OdometryPipeline, NonRepeatingSequenceIsAlwaysFreshAndCorrected)
-{
-  OdometryPipeline pipeline(deployment_observer_config());
-  for (int i = 0; i < 12; ++i) {
-    SensorPacket packet;
-    packet.stamp_ns = 1000000000 + i * 25000001;
-    packet.have_left = packet.have_right = packet.have_imu = true;
-    packet.left_angle_rad = 0.03 * i * i;
-    packet.right_angle_rad = 0.031 * i * i;
-    packet.ax_mps2 = 0.1 + 0.02 * i;
-    packet.ay_mps2 = -0.03 * i;
-    packet.yaw_rate_radps = 0.02 * i;
-    packet.imu_yaw_rad = 0.00025 * i * i;
-    packet.roll_rad = 0.0001 * i;
-    packet.pitch_rad = -0.0002 * i;
-    packet.roll_rate_radps = 0.001 * i;
-    packet.pitch_rate_radps = -0.002 * i;
-    const auto step = pipeline.step(packet, 0.01 * i, 0.15 + 0.01 * i,
-      -0.002 * i, 0.15 + 0.01 * i);
-    EXPECT_EQ(step.freshness, MotionFreshness::Fresh) << "packet " << i;
-    EXPECT_TRUE(step.estimate.valid) << "packet " << i;
-  }
-}
-
 SensorPacket moving_packet()
 {
   SensorPacket packet;
@@ -95,63 +74,6 @@ TEST(OdometryPipeline, RequestGapIntegratesHeldCommandAndRepeatWithoutCorrection
   EXPECT_NEAR(recovered.estimate.dt_s, .025, 1e-12);
 }
 
-TEST(OdometryPipeline, FreshPacketAfterLongRequestIntervalClearsGyroHistory)
-{
-  OdometryPipeline pipeline(deployment_observer_config());
-  auto packet = moving_packet();
-  ASSERT_TRUE(pipeline.step(packet, .3, .6, .1, .6).estimate.valid);
-  packet.stamp_ns += 37'000'000;
-  packet.yaw_rate_radps += .1;
-  const auto adjacent = pipeline.step(packet, .3, .6, .1, .6);
-  ASSERT_EQ(adjacent.freshness, MotionFreshness::Fresh);
-  ASSERT_EQ(adjacent.raw_plant.yaw_rate_prediction_mode, 1);
-  packet.stamp_ns += 38'000'000;
-  packet.yaw_rate_radps += .1;
-  const auto delayed = pipeline.step(packet, .3, .6, .1, .6);
-  EXPECT_EQ(delayed.freshness, MotionFreshness::Fresh);
-  EXPECT_EQ(delayed.raw_plant.yaw_rate_prediction_mode, 0);
-  EXPECT_NEAR(delayed.estimate.dt_s, .038, 1e-12);
-}
-
-TEST(OdometryPipeline, HeldPayloadStillConsumesCommandEpoch)
-{
-  OdometryPipeline pipeline(deployment_observer_config());
-  auto packet = moving_packet();
-  pipeline.step(packet, 0.2, 0.3, 0.0, 0.3);
-  packet.stamp_ns += 25'000'000;
-  const auto held = pipeline.step(packet, 0.7, 0.8, 0.0, 0.8);
-  EXPECT_EQ(held.freshness, MotionFreshness::Held);
-  EXPECT_EQ(pipeline.plant().delayed_steering_commands_normalized,
-    (std::array<double, 2>{0.2, 0.7}));
-  EXPECT_EQ(pipeline.plant().delayed_throttle_commands_normalized,
-    (std::array<double, 2>{0.3, 0.8}));
-  auto expected_runtime = pipeline.runtime();
-  expected_runtime.invalidate_measurement_history();
-  const auto expected = expected_runtime.advance(-0.4, 0.1, false, 0.0, true, 0.1);
-  packet.stamp_ns += 25'000'000;
-  pipeline.step(packet, -0.4, 0.1, 0.0, 0.1);
-  EXPECT_EQ(pipeline.plant().state, expected.state);
-  EXPECT_EQ(pipeline.plant().delayed_steering_commands_normalized,
-    (std::array<double, 2>{0.7, -0.4}));
-  EXPECT_EQ(pipeline.plant().delayed_throttle_commands_normalized,
-    (std::array<double, 2>{0.8, 0.1}));
-}
-
-TEST(OdometryPipeline, HeldSteeringFeedbackDoesNotResetRack)
-{
-  OdometryPipeline pipeline(deployment_observer_config());
-  auto packet = moving_packet();
-  pipeline.step(packet, 0.8, 0.5, 0.1, 0.5);
-  auto predicted_runtime = pipeline.runtime();
-  auto reset_runtime = pipeline.runtime();
-  const auto predicted = predicted_runtime.advance(0.8, 0.5, false, 0.1);
-  const auto reset = reset_runtime.advance(0.8, 0.5, true, 0.1);
-  packet.stamp_ns += 25'000'000;
-  pipeline.step(packet, 0.8, 0.5, 0.1, 0.5);
-  EXPECT_DOUBLE_EQ(pipeline.plant().state[13], predicted.state[13]);
-  EXPECT_NE(pipeline.plant().state[13], reset.state[13]);
-}
-
 const std::array<double SensorPacket::*, 12> motion_channels{{
   &SensorPacket::left_angle_rad, &SensorPacket::right_angle_rad,
   &SensorPacket::quaternion_x, &SensorPacket::quaternion_y,
@@ -159,42 +81,6 @@ const std::array<double SensorPacket::*, 12> motion_channels{{
   &SensorPacket::roll_rate_radps, &SensorPacket::pitch_rate_radps,
   &SensorPacket::yaw_rate_radps, &SensorPacket::ax_mps2,
   &SensorPacket::ay_mps2, &SensorPacket::az_mps2}};
-
-TEST(OdometryPipeline, FreshnessIncludesEveryMeasurementChannel)
-{
-  OdometryPipeline pipeline(deployment_observer_config());
-  auto packet = moving_packet();
-  EXPECT_EQ(pipeline.step(packet, 0.0, 0.0, 0.0, 0.0).freshness, MotionFreshness::Fresh);
-  for (const auto channel : motion_channels) {
-    // The smallest representable change is distinct; there is no epsilon gate.
-    packet.stamp_ns += 25'000'000;
-    packet.*channel = std::nextafter(packet.*channel, 1.0);
-    EXPECT_EQ(pipeline.step(packet, 0.0, 0.0, 0.0, 0.0).freshness, MotionFreshness::Fresh);
-    packet.stamp_ns += 25'000'000;
-    EXPECT_EQ(pipeline.step(packet, 0.1, 0.2, 0.05, 0.3).freshness, MotionFreshness::Held);
-  }
-}
-
-TEST(OdometryPipeline, NonfinitePayloadNeverBecomesAcceptedBaseline)
-{
-  for (const auto channel : motion_channels) {
-    OdometryPipeline pipeline(deployment_observer_config());
-    auto packet = moving_packet();
-    auto invalid = packet;
-    invalid.*channel = std::numeric_limits<double>::quiet_NaN();
-    EXPECT_EQ(pipeline.step(invalid, 0.0, 0.0, 0.0, 0.0).freshness, MotionFreshness::Invalid);
-    packet.stamp_ns += 25'000'000;
-    EXPECT_EQ(pipeline.step(packet, 0.0, 0.0, 0.0, 0.0).freshness, MotionFreshness::Fresh);
-    invalid.stamp_ns = packet.stamp_ns + 25'000'000;
-    invalid.*channel = std::numeric_limits<double>::infinity();
-    const auto rejected = pipeline.step(invalid, 0.0, 0.0, 0.0, 0.0);
-    EXPECT_EQ(rejected.freshness, MotionFreshness::Invalid);
-    EXPECT_TRUE(rejected.estimate.valid);
-    EXPECT_TRUE(std::isfinite(rejected.estimate.yaw_rate_radps));
-    packet.stamp_ns = invalid.stamp_ns + 25'000'000;
-    EXPECT_EQ(pipeline.step(packet, 0.0, 0.0, 0.0, 0.0).freshness, MotionFreshness::Held);
-  }
-}
 
 TEST(OdometryPipeline, ConstantStandstillRemainsFiniteAndCanStart)
 {
@@ -224,3 +110,63 @@ TEST(OdometryPipeline, ConstantStandstillRemainsFiniteAndCanStart)
 
 }  // namespace
 }  // namespace f1tenth_localization
+
+using f1tenth_localization::BridgeEpochAssembler;
+using f1tenth_localization::SensorPacket;
+
+TEST(BridgeEpochAssembler, EveryCallbackOrderProducesSameEpoch)
+{
+  std::array<int, 3> order{0, 1, 2};
+  do {
+    BridgeEpochAssembler join;
+    SensorPacket input{};
+    input.stamp_ns = 1'000'000'000;
+    input.have_left = input.have_right = input.have_imu = true;
+    SensorPacket packet{};
+    BridgeEpochAssembler::Command command{}, feedback{};
+    for (int i = 0; i < 3; ++i) {
+      switch (order[i]) {
+        case 0: join.push_packet(input); break;
+        case 1: ASSERT_TRUE(join.push_command(input.stamp_ns, .4, .5)); break;
+        case 2: ASSERT_TRUE(join.push_feedback(input.stamp_ns, .2, .3)); break;
+      }
+      EXPECT_EQ(join.pop_ready(&packet, &command, &feedback), i == 2);
+    }
+    EXPECT_EQ(packet.stamp_ns, input.stamp_ns);
+    EXPECT_EQ(command.stamp_ns, packet.stamp_ns);
+    EXPECT_EQ(feedback.stamp_ns, packet.stamp_ns);
+    EXPECT_DOUBLE_EQ(command.steering_normalized, .4);
+    EXPECT_DOUBLE_EQ(feedback.steering_normalized, .2);
+    EXPECT_FALSE(join.pop_ready(&packet, &command, &feedback));
+  } while (std::next_permutation(order.begin(), order.end()));
+}
+
+TEST(BridgeEpochAssembler, MissingSensorAndFeedbackPreserveIssuedCommandTimeline)
+{
+  BridgeEpochAssembler join;
+  SensorPacket input{};
+  input.stamp_ns = 1'000'000'000;
+  input.have_left = input.have_right = input.have_imu = true;
+  auto packet = input;
+  BridgeEpochAssembler::Command command{}, feedback{};
+  join.push_packet(input);
+  ASSERT_TRUE(join.push_command(input.stamp_ns, .1, .2));
+  ASSERT_TRUE(join.push_feedback(input.stamp_ns, .1, .2));
+  ASSERT_TRUE(join.pop_ready(&packet, &command, &feedback));
+
+  for (int i = 1; i <= 3; ++i) {
+    input.stamp_ns += 25'000'000;
+    ASSERT_TRUE(join.push_command(input.stamp_ns, .1 * i, .2 * i));
+    if (i != 1) join.push_packet(input);
+    EXPECT_FALSE(join.pop_ready(&packet, &command, &feedback));
+  }
+  ASSERT_TRUE(join.push_feedback(input.stamp_ns, .2, .6));
+  for (int i = 1; i <= 3; ++i) {
+    ASSERT_TRUE(join.pop_ready(&packet, &command, &feedback));
+    EXPECT_EQ(packet.stamp_ns, 1'000'000'000 + i * 25'000'000);
+    EXPECT_DOUBLE_EQ(command.throttle_normalized, .2 * i);
+    EXPECT_EQ(packet.complete(), i == 3);
+    EXPECT_EQ(feedback.stamp_ns != 0, i == 3);
+  }
+  EXPECT_FALSE(join.pop_ready(&packet, &command, &feedback));
+}

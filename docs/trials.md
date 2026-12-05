@@ -274,14 +274,28 @@ checks state estimates and timing. Gate approval requires both batch trials.
 )
 ```
 
-## Competition image and cleanup
+## Competition image
 
 ```bash
 tools/build_competition.sh
 tools/run_competition.sh
-tools/sim/stop_autodrive.sh
+tools/record_bag.sh
 ```
 
-The first two commands build and launch the separate competition image.
-The last stops the default development controller container. [Architecture](architecture.md)
-describes the competition topic restrictions.
+Build on the machine that runs the controller. The runtime defaults to the
+competition map and reference. Set `SDU_APEX_MAP_REL` and
+`SDU_APEX_TRAJECTORY_REL` to select another pair under `f1tenth_planning/`.
+Connect Unity when ready. The launch waits for fresh IMU and odometry before
+starting AMCL, then waits for fresh localization before starting MPC.
+
+On the configured 6-P-core / 4-E-core layout, CPUs 0, 2, 4, 6, 8 and 10
+have the MPC workers, 9 and 11 run the other ROS processes, and 12–15 are
+available for the simulator and recorder. Set
+`SDU_APEX_COMPETITION_CPU_ISOLATION=off` to disable pinning.
+
+The recorder writes MCAP with embedded message definitions to `bags/`.
+Use `SDU_APEX_BAG_NAME` for a custom name and
+`SDU_APEX_RECORDER_CPUSET_CPUS` to pin the recorder. See
+[architecture](architecture.md#bridge-timing) for bridge timing and
+[graphical testing](gui-testing.md#launch-and-tune) for the tuner.
+`tools/sim/stop_autodrive.sh` stops the default development controller.
