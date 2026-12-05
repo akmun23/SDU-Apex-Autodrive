@@ -105,8 +105,7 @@ class ReplayTab:
         for w in (self.reference_file,self.clear_reference_button,self.frame_choice,self.confirm_frame,self.worst):
             w.pack(side='left',padx=(0,4))
         self.reference_status=tk.StringVar(value='Optional: open the raceline CSV to compare recorded pose with its path.')
-        self.overlay_info=ttk.Label(parent,textvariable=self.reference_status,wraplength=620)
-        self.overlay_info.pack(anchor='w')
+        ttk.Label(parent,textvariable=self.reference_status,wraplength=620).pack(anchor='w')
         self.canvas=tk.Canvas(parent,height=86,bg='#132434',highlightthickness=0)
         self.canvas.pack(fill='both',expand=True,pady=4); self.canvas.bind('<Configure>',lambda _:self.render())
         ctrl=ttk.Frame(parent); ctrl.pack(fill='x')
@@ -152,37 +151,6 @@ class ReplayTab:
             return False
         return self.launch_job('bag', f'Importing {asset.relative}…',
                                lambda stop: replay_mcap(workspace, asset, stop))
-
-    def advanced_controls(self, show):
-        # Keep pack order when toggling; hide individual controls instead of
-        # rebuilding the verified replay model or asking for another path.
-        widgets=(self.file,self.directory,self.stop,self.reference_file,self.clear_reference_button,
-                 self.frame_choice,self.confirm_frame,self.worst)
-        if show:
-            for widget in widgets: widget.pack(side='left',padx=(0,4))
-            self.overlay_info.configure(textvariable=self.reference_status)
-        else:
-            for widget in widgets: widget.pack_forget()
-            self.overlay_info.configure(textvariable='',text='')
-
-    def clear_decoded(self,recording):
-        if self.bag is not recording:
-            return False
-        self.stop_playback()
-        self.bag=None
-        self.position_ns=0; self.sync_fraction()
-        self.keymap.clear(); self.trajectory=[]; self.bounds={}
-        self.topic_identity=None; self.reset_comparison()
-        for item in self.topics.get_children(): self.topics.delete(item)
-        self.info.set('No recording loaded.'); self.note.set('')
-        self.select_topic(); self.enable()
-        return True
-
-    def open_decoded(self,recording):
-        if self.closed or self.job is not None: return False
-        self.show_bag(recording)
-        self.enable()
-        return True
 
     def open_reference(self):
         path=self.picker.askopenfilename(parent=self.parent,title='Open a raceline CSV',

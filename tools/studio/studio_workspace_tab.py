@@ -3,7 +3,7 @@ from pathlib import Path
 import queue
 import threading
 
-from studio_workspace import DEFAULT_DIR, discover
+from studio_workspace import discover
 
 
 def is_mcap(asset):
@@ -11,43 +11,46 @@ def is_mcap(asset):
 
 
 class WorkspaceTab:
-    def __init__(self, parent, tk, ttk, picker, repo, on_map, on_replay):
+    def __init__(self, parent, tk, ttk, picker, repo, on_map, on_replay, *, enable_optimizer=None):
         self.parent, self.picker, self.repo = parent, picker, repo
         self.on_map, self.on_replay = on_map, on_replay
         self.workspace = self.request = None
         self.path = None
         self.results = queue.Queue()
         self.closed = False
-        ttk.Label(parent, text='Studio workspace', font=('TkDefaultFont', 17, 'bold')).pack(anchor='w')
-        ttk.Label(parent, text='One local folder for maps, racelines, job history, replays and reports. '
-                  'Opening this browser reads filenames only. It never creates folders or starts jobs.', wraplength=680).pack(anchor='w')
-        toolbar = ttk.Frame(parent); toolbar.pack(fill='x', pady=8)
-        self.default = ttk.Button(toolbar, text='Use repo workspace', command=lambda: self.scan(repo / DEFAULT_DIR))
-        self.select = ttk.Button(toolbar, text='Choose workspace…', command=self.choose)
+        hint = ('Choose a project folder to browse files or enable the optimizer. '
+                'For a quick preview, open Map & setup.' if enable_optimizer else
+                'Choose a project folder to browse files, or open Map preview directly.')
+        ttk.Label(parent, text=hint, wraplength=680).pack(anchor='w')
+        toolbar = ttk.Frame(parent)
+        toolbar.pack(fill='x', pady=8)
+        self.select = ttk.Button(toolbar, text='Choose folder...', style='Primary.TButton', command=self.choose)
         self.refresh = ttk.Button(toolbar, text='Refresh', command=self.rescan)
-        for button in (self.default, self.select, self.refresh):
-            button.pack(side='left', padx=(0, 5))
-        self.location = tk.StringVar(value=f'Default: {repo / DEFAULT_DIR}')
+        self.select.pack(side='left', padx=(0, 5))
+        self.refresh.pack(side='left')
+        if enable_optimizer:
+            self.optimizer_button = ttk.Button(toolbar, text='Enable optimizer', command=enable_optimizer)
+            self.optimizer_button.pack(side='left', padx=(12, 0))
+
+        self.location = tk.StringVar()
         ttk.Label(parent, textvariable=self.location, wraplength=680).pack(anchor='w')
-        self.choice = ttk.Combobox(parent, state='readonly')
-        self.choice.pack(fill='x', pady=6)
+        self.status = tk.StringVar(value='Project folders can contain maps/, replays/, racelines/, jobs/ and reports/.')
+        ttk.Label(parent, textvariable=self.status, wraplength=680).pack(anchor='w')
+        self.asset_panel = ttk.Frame(parent)
+        self.choice = ttk.Combobox(self.asset_panel, state='readonly')
+        self.choice.pack(fill='x', pady=(10, 4))
         self.choice.bind('<<ComboboxSelected>>', lambda _: self.show())
         self.detail = tk.StringVar()
-        ttk.Label(parent, textvariable=self.detail, wraplength=680).pack(anchor='w')
-        self.open_map = ttk.Button(parent, text='Open map in Map preview', command=self.preview)
-        self.open_map.pack(anchor='w', pady=5)
-        self.open_replay = ttk.Button(parent, text='Open MCAP in Bag replay', command=self.replay)
-        self.open_replay.pack(anchor='w')
-        self.status = tk.StringVar(value='No workspace opened. Choose an existing folder.')
-        ttk.Label(parent, textvariable=self.status, wraplength=680).pack(anchor='w')
-        ttk.Label(parent, text='Folders: maps/ · racelines/accepted/ · racelines/candidates/ · jobs/ · replays/ · reports/',
-                  wraplength=680).pack(anchor='w', pady=6)
+        ttk.Label(self.asset_panel, textvariable=self.detail, wraplength=680).pack(anchor='w')
+        self.open_button = ttk.Button(self.asset_panel, text='Open selected item', command=self.open_selected)
+        self.open_button.pack(anchor='w', pady=(6, 0))
         self.show()
 
     def choose(self):
         if self.closed or self.request is not None:
             return
-        path = self.picker.askdirectory(parent=self.parent, title='Open a Studio workspace', mustexist=True)
+        path = self.picker.askdirectory(parent=self.parent, title='Choose a project folder',
+                                        initialdir=self.path or self.repo.parent, mustexist=True)
         if path:
             self.scan(Path(path))
 
@@ -63,7 +66,7 @@ class WorkspaceTab:
         self.choice.configure(values=())
         self.choice.set('')
         self.location.set(str(path))
-        self.status.set('Reading names and file metadata in the six workspace folders…')
+        self.status.set('Reading project files…')
         self.show()
 
         def run():
@@ -109,36 +112,36 @@ class WorkspaceTab:
 
     def show(self):
         asset = self.current()
-        self.default.state(['disabled'] if self.request is not None else ['!disabled'])
+        if self.workspace is not None and self.workspace.assets:
+            self.asset_panel.pack(fill='x')
+        else:
+            self.asset_panel.pack_forget()
         self.select.state(['disabled'] if self.request is not None else ['!disabled'])
         self.refresh.state(['!disabled'] if self.path is not None and self.request is None else ['disabled'])
-        self.open_map.state(['!disabled'] if asset and asset.zone == 'maps' else ['disabled'])
-        self.open_replay.state(['!disabled'] if is_mcap(asset) else ['disabled'])
+        can_open = asset is not None and (asset.zone == 'maps' or is_mcap(asset))
+        self.open_button.state(['!disabled'] if can_open else ['disabled'])
+        label = 'Open selected item'
+        detail = ''
         if asset:
-            nbytes = sum(f.size for f in asset.members)
+            nbytes = sum(member.size for member in asset.members)
+            detail = f'{nbytes:,} bytes'
             if asset.zone == 'maps':
-                note = 'Select Open map to inspect route geometry.'
+                label = 'Preview map'
             elif is_mcap(asset):
-                note = 'Open this finalized recording in Bag replay; playback does not start automatically.'
+                label = 'Open recording'
             elif asset.zone == 'replays':
-                note = 'Use the file picker in Bag replay to open a finalized SQLite recording.'
-            else:
-                note = 'Inventory only. Folder and filename do not verify acceptance, execution or results.'
-            self.detail.set(f'{asset.display} · {nbytes:,} bytes. {note}')
-        else:
-            self.detail.set('No asset selected.')
+                detail += ' · Open this SQLite file from the Bag replay file picker.'
+        self.open_button.configure(text=label)
+        self.detail.set(detail)
 
-    def preview(self):
-        a = self.current()
-        if not self.closed and a and a.zone == 'maps':
-            if not self.on_map(self.workspace, a):
-                self.status.set('A route preview is busy. Open this map again when it finishes.')
-
-    def replay(self):
+    def open_selected(self):
         asset = self.current()
-        if not self.closed and is_mcap(asset):
-            if not self.on_replay(self.workspace, asset):
-                self.status.set('Bag replay is busy. Wait or cancel the import, then retry.')
+        if self.closed or asset is None:
+            return
+        if asset.zone == 'maps' and not self.on_map(self.workspace, asset):
+            self.status.set('A route preview is busy. Open this map again when it finishes.')
+        elif is_mcap(asset) and not self.on_replay(self.workspace, asset):
+            self.status.set('Bag replay is busy. Wait or cancel the import, then retry.')
 
     def close(self):
         self.closed = True

@@ -10,9 +10,6 @@ class TrialTab:
     def __init__(self,parent,tk,ttk,picker,root):
         self.parent,self.picker,self.root=parent,picker,root
         self.config=None; self.manifest=None; self.report=None; self.reference=None
-        ttk.Label(parent,text='Practice Unity trials',font=('TkDefaultFont',16,'bold')).pack(anchor='w')
-        ttk.Label(parent,text='Offline preview only. Starting Unity, ROS, recording or sweep runs is not connected.',
-                  wraplength=620).pack(anchor='w',pady=(0,8))
         tabs=ttk.Notebook(parent); tabs.pack(fill='both',expand=True)
         setup=ttk.Frame(tabs,padding=8); result=ttk.Frame(tabs,padding=8)
         tabs.add(setup,text='Prepare & sweep'); tabs.add(result,text='Saved report')
@@ -31,7 +28,7 @@ class TrialTab:
         self.mode.pack(anchor='w',pady=(7,0))
         self.profile_help=tk.StringVar(value=PROFILE_NOTES[TIMING])
         ttk.Label(setup,textvariable=self.profile_help,wraplength=620).pack(anchor='w')
-        ttk.Label(setup,text='Optional axes: up to eight comma-separated values each. Equal effective float32 weights count once.',
+        ttk.Label(setup,text='Enter up to eight comma-separated values per weight.',
                   wraplength=620).pack(anchor='w',pady=(6,0))
         self.weights=[]; self.values=[]; self.base_weights=[]
         for name in ('weight_e_y','weight_e_psi'):
@@ -42,7 +39,7 @@ class TrialTab:
             ttk.Label(row,textvariable=baseline,width=16).pack(side='left')
             ttk.Entry(row,textvariable=values,width=23).pack(side='left',fill='x',expand=True)
             self.weights.append(weight); self.values.append(values); self.base_weights.append(baseline)
-        self.preview_button=ttk.Button(setup,text='Preview cases (no changes)',command=self.build)
+        self.preview_button=ttk.Button(setup,text='Preview cases',command=self.build)
         self.preview_button.pack(anchor='w',pady=3)
         table=ttk.Frame(setup); table.pack(fill='x')
         self.cases=ttk.Treeview(table,columns=('case','a','b'),show='headings',height=5)
@@ -64,7 +61,7 @@ class TrialTab:
         self.report_button=ttk.Button(pair,text='Open saved report…',
             command=lambda:self.choose_report_input('report','Choose exported report.json'))
         self.report_button.pack(side='left',padx=(0,4))
-        self.read_button=ttk.Button(pair,text='Read observations',command=self.view_report)
+        self.read_button=ttk.Button(pair,text='Read report',command=self.view_report)
         self.read_button.pack(side='left')
         self.report_inputs=tk.StringVar()
         ttk.Label(result,textvariable=self.report_inputs,wraplength=620).pack(anchor='w')
@@ -91,14 +88,13 @@ class TrialTab:
     def invalidate(self):
         self.empty(self.cases)
         self.profile_help.set(PROFILE_NOTES.get(self.profile.get(),'Choose a supported profile.'))
-        ref=f'Practice reference {self.reference[:12]}…' if self.reference else 'No Practice reference selected'
-        cfg=f'MPC weights only: {self.config[0].name} ({self.config[2][:12]}…)' if self.config else 'No MPC parameters selected'
+        ref = 'Bundled Practice reference' if self.reference else 'Choose the Practice reference'
+        cfg = self.config[0].name if self.config else 'Choose MPC weights'
         self.inputs_label.set(ref+' · '+cfg)
         for key,label in zip(self.weights,self.base_weights):
             value=self.config[1].get(key.get()) if self.config else None
             label.set(f'Base: {value:.9g}' if value is not None else 'Base: —')
-        self.plan_status.set('Choose a reference and config, then preview.' if not (self.reference and self.config)
-                             else 'Only the shown weights are read; this does not validate or apply the YAML.')
+        self.plan_status.set('')
         self.enabled(self.preview_button,bool(self.reference and self.config))
 
     def choose_practice(self):
@@ -141,13 +137,13 @@ class TrialTab:
         for i,case in enumerate(cases):
             self.cases.insert('','end',values=('Baseline' if not i else f'Variant {i}',
                               *(f'{v:.9g}' for v in case),*['—']*(2-len(case))))
-        self.plan_status.set(f'{len(cases)} effective case(s) including baseline, after float32 rounding. Nothing ran or changed.')
+        self.plan_status.set(f'{len(cases)} distinct cases, including the baseline.')
 
     def clear_report_output(self):
         self.empty(self.laps)
         self.report_inputs.set(f'Manifest: {self.manifest.name if self.manifest else "not selected"} · '
                                f'Report: {self.report.name if self.report else "not selected"}')
-        self.result_status.set('Imported summaries are observations, not validation. No bag is opened here.')
+        self.result_status.set('')
         self.enabled(self.read_button,bool(self.manifest and self.report))
 
     def choose_report_input(self,kind,title):

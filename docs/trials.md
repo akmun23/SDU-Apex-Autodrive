@@ -131,7 +131,14 @@ lap 11, after one warm-up and ten scored laps.
 ![Competition closed-loop measurements](images/closed_loop_competition.png)
 ![Measured lap times](images/lap_times.png)
 
-The plots use the checked-in traces under [data](data/). The comparisons below
+The figures use the checked-in traces under [data](data/). Rebuild them
+from the repository root with `python3 docs/figures/make_figures.py` (NumPy
+and Matplotlib). With the raw run directories available, add
+`--collect live_runs` to refresh the checked-in extracts first.
+On the competition track the measured speed follows the reference through
+the lap. The lateral error is mostly within 5 cm, with larger excursions at
+the hairpins. Averaged over laps, the solver completes 4 to 9 SQP iterations
+per 25 ms cycle depending on position. The comparisons below
 report separate campaigns and settings; their run logs are local and not tracked, so they cannot be recomputed from this lap-time extract.
 
 ### Reported tuning comparisons

@@ -2,6 +2,10 @@
 
 The offline optimizer searches for a fast periodic lap from an occupancy map, then checks the commands against the production vehicle model.
 
+Use [Raceline Studio](raceline-studio.md) for the desktop workflow or follow
+the command-line examples below. [Advanced campaigns](raceline-campaigns.md)
+covers the browser dashboard, unattended searches and research options.
+
 ## Inputs and entrypoints
 
 The map YAML supplies image, metric resolution and origin. No bag, prior raceline,

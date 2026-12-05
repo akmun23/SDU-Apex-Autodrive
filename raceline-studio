@@ -18,4 +18,4 @@ if [ ! -f "$python" ] || [ ! -x "$python" ]; then
     printf 'Python is not executable: %s\nSee raceline_optimizer/README.md or set RACELINE_PYTHON to the correct absolute executable.\n' "$python" >&2
     exit 1
 fi
-exec "$python" -B "$root/tools/raceline/optimizer_desktop.py" "$@"
+exec "$python" -B "$root/tools/studio/optimizer_desktop.py" "$@"

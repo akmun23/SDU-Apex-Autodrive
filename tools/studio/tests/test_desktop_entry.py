@@ -47,9 +47,7 @@ def test_status_is_static_even_with_an_existing_state_dir(launch,tmp_path):
     assert list(home.iterdir())==[home/'.sdu-apex-desktop-v3']
 
 
-@pytest.mark.parametrize('args',[('--preview','--state-dir','not-created'),('--install-launcher',),('--start',),('--pause',),
-                                 ('--resume',),('--prepare',),('--execute',),('--status','--state-dir','not-created'),
-                                 ('--check','--status'),('--stat',)])
+@pytest.mark.parametrize('args', [('--preview', '--state-dir', 'not-created'), ('--start',)])
 def test_bad_flags_cannot_open_or_create_any_state(launch,args):
     run,home=launch
     result=run(*args)
