@@ -173,30 +173,27 @@ After building and sourcing the ROS workspace, run C++ suites and the actuator t
 ```bash
 colcon test --packages-select f1tenth_localization f1tenth_mpc
 colcon test-result --verbose
-python3 -m pytest sdu_apex_autodrive/test
+python3 -m pytest sdu_apex_autodrive/test tools/tests/ros
 python3 tools/verify_runtime_topic_policy.py
 ```
 
 The C++ suites cover packet/epoch assembly, odometry and command histories,
 observer/plant behavior, MPC state synchronization, trajectory parsing,
 control timing, QP/SQP and recovery from a gap, repeat and corridor excursion.
-The Python tool tests exercise bridge stage selection and expiration. The actuator test requires
-`rclpy` and built `sdu_apex_msgs`. For host tools and optimizer suites, use a
-Python environment with the optimizer dependencies and pytest installed:
+The ROS tool and actuator tests require `rclpy` and the built workspace messages.
+On a host with the [optimizer Python environment](../raceline_optimizer/README.md),
+install OSQP for the QP checks and run the host suites from the checkout root:
 
 ```bash
-python3 -m pytest tools/tests
-PYTHONPATH=raceline_optimizer python3 -m pytest raceline_optimizer/tests
-python3 f1tenth_mpc/util/check_qp_reference.py --solver "$mpc_build/mpc_qp_check"
+python3 -m pip install -r tools/raceline/requirements_mpc_qp_oracle.txt
+python3 -m pytest tools/studio/tests tools/tests --ignore=tools/tests/ros
+python3 -m pytest raceline_optimizer/tests
 ```
 
-The last command checks convex QP properties against OSQP (`pip install osqp`).
-Optimizer orchestration tests and frozen replays do not certify Unity performance.
+With a graphical display, the Studio suite also exercises the native Tk window.
+The frozen QP comparison can be run separately with
+`python3 f1tenth_mpc/util/check_qp_reference.py --solver "$mpc_build/mpc_qp_check"`.
 
-[CI](../.github/workflows/ci.yml) runs on pushes and pull requests. Its CPU
-validation job uses a ROS 2 Humble container on Ubuntu 22.04. It builds
-localization and MPC with CUDA AMCL off, runs both packages' CTest suites,
-checks `git diff --check` and compiles integration-package Python for syntax.
-A second job runs the optimizer suite with Python 3.12, checks Python syntax
-in the tools and optimizer, and runs the documentation-link test. GPU AMCL
-and Unity driving require separate checks.
+[CI](../.github/workflows/ci.yml) runs the ROS 2 Humble C++ tests with CUDA AMCL
+disabled. A host job runs the optimizer, Studio and host-tool suites with
+Python 3.12. Unity driving and GPU AMCL require separate checks.

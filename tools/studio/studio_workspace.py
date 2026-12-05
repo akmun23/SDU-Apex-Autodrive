@@ -12,7 +12,6 @@ from pathlib import Path
 import stat
 
 
-DEFAULT_DIR = 'studio-data'
 ZONE = {
     'maps': ('.pgm', '.yaml', '.yml'),
     'racelines/accepted': ('.csv',),

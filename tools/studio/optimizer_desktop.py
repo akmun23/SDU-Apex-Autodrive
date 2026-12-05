@@ -19,7 +19,6 @@ sys.path.insert(0, str(ROOT / 'raceline_optimizer'))
 from optimizer_preview_catalog import PreviewCatalog, PreviewOnlyError
 from optimizer_replay_tab import ReplayTab
 from optimizer_trial_tab import TrialTab
-from studio_practice_landing import PracticeLanding, style_native
 from studio_workspace import discover, preview_map_pair
 from studio_workspace_tab import WorkspaceTab
 from studio_optimizer import ACTIONS, open_catalog, status_text
@@ -73,7 +72,7 @@ def route_projection(routes, width, height, padding=18):
 
 
 class Window:
-    def __init__(self, root, tk, ttk, filedialog, *, live=False, state_dir=None, practice_fixture=False):
+    def __init__(self, root, tk, ttk, filedialog, *, live=False, state_dir=None):
         self.root, self.picker = root, filedialog
         self.live = live
         if live:
@@ -84,49 +83,44 @@ class Window:
         self.closed = False
         self.paths, self.proposal, self.workspace_map = {}, None, None
         self.poll_id = None
-        title = 'Raceline Studio' if self.live else 'Raceline Studio Preview'
-        root.title('SDU Apex · ' + title)
+        root.title('Raceline Studio' if live else 'Raceline Studio · Read-only preview')
+        root.minsize(720, 600)
+        root.geometry('920x760')
+        root.protocol('WM_DELETE_WINDOW', self.close)
+
+        body = ttk.Frame(root, padding=16)
+        body.pack(fill='both', expand=True)
+        self.tabs = ttk.Notebook(body)
+        self.tabs.pack(fill='both', expand=True)
+        self.workspace_page = ttk.Frame(self.tabs, padding=12)
+        self.map_page = ttk.Frame(self.tabs, padding=12)
+        self.replay_page = ttk.Frame(self.tabs, padding=12)
+        self.trial_page = ttk.Frame(self.tabs, padding=12)
+        self.tabs.add(self.workspace_page, text='Workspace')
+        self.tabs.add(self.map_page, text='Map & setup' if live else 'Map preview')
         if live:
-            style_native(root,ttk)
-        root.minsize(700,675); root.geometry('900x770')
-        root.protocol('WM_DELETE_WINDOW',self.close)
-        body=ttk.Frame(root,padding=20); body.pack(fill='both',expand=True)
-        header=ttk.Frame(body); header.pack(fill='x',pady=(0,13))
-        ttk.Label(header,text=title,font=('TkDefaultFont',17,'bold')).pack(side='left')
-        self.view_mode='tools' if not live else 'practice'
-        self.practice_landing=None
-        self.practice_tabs_hidden=False
-        if live:
-            self.open_tools_button=ttk.Button(header,text='Avanceret',command=self.toggle_practice_tools)
-            self.open_tools_button.pack(side='right')
-        else:
-            ttk.Label(body,text='Read-only · no optimizer job control or simulator').pack(anchor='w',pady=(0,12))
-        self.content=ttk.Frame(body); self.content.pack(fill='both',expand=True)
-        self.tabs=ttk.Notebook(self.content)
-        if not live:
-            self.tabs.pack(fill='both',expand=True)
-        setup=ttk.Frame(self.tabs,padding=12); run=ttk.Frame(self.tabs,padding=12)
-        replay=ttk.Frame(self.tabs,padding=10); unity=ttk.Frame(self.tabs,padding=10)
-        self.pages=(setup,run,replay,unity)
-        self.workspace_page=ttk.Frame(self.tabs,padding=12)
-        self.tabs.add(self.workspace_page,text='Workspace')
-        self.workspace=WorkspaceTab(self.workspace_page,tk,ttk,filedialog,ROOT,
-                                    self.use_workspace_map,self.use_workspace_replay)
-        for tab,title in zip(self.pages,('Map & setup' if self.live else 'Map preview',
-                                        'Run' if self.live else 'Run unavailable','Bag replay','Unity trials')):
-            self.tabs.add(tab,text=title)
+            self.run_page = ttk.Frame(self.tabs, padding=12)
+            self.tabs.add(self.run_page, text='Run')
+        self.tabs.add(self.replay_page, text='Bag replay')
+        self.tabs.add(self.trial_page, text='Trial tools')
+        self.tabs.select(self.workspace_page)
         self.tabs.enable_traversal()
-        self.replay=ReplayTab(replay,tk,ttk,filedialog)
-        self.trial=TrialTab(unity,tk,ttk,filedialog,ROOT)
-        if live:
-            self.landing_page=ttk.Frame(self.content,padding=(11,9))
-            self.practice_landing=PracticeLanding(self.landing_page,tk,ttk,self.open_practice_recording,
-                                                  self.clear_practice_recording,fixture=practice_fixture)
-            self.landing_page.pack(fill='both',expand=True)
-        setup_hint = ('Preview a map, select its physical route and direction, then prepare immutable inputs. '
-                      'Prepare does not start the solver.' if self.live else
-                      'Choose a map image and YAML to view supported closed routes. Nothing is saved.')
-        ttk.Label(setup,text=setup_hint,wraplength=620).pack(anchor='w',pady=(0,5))
+
+        self.workspace = WorkspaceTab(
+            self.workspace_page, tk, ttk, filedialog, ROOT,
+            self.use_workspace_map, self.use_workspace_replay,
+            enable_optimizer=self.attach_workspace if live else None,
+        )
+        self.replay = ReplayTab(self.replay_page, tk, ttk, filedialog)
+        self.trial = TrialTab(self.trial_page, tk, ttk, filedialog, ROOT)
+        self.message = tk.StringVar()
+        ttk.Label(body, textvariable=self.message, wraplength=680).pack(anchor='w', pady=(8, 0))
+
+        setup = self.map_page
+        self.practice_map = ttk.Button(setup, text='Preview bundled Practice map', command=self.preview_practice)
+        self.practice_map.pack(anchor='w', pady=(0, 8))
+        ttk.Label(setup, text='For a custom map, choose its PGM image and ROS YAML.',
+                  wraplength=680).pack(anchor='w', pady=(0, 5))
         self.files={}
         self.file_labels={}
         fields = [('Map image','pgm'),('Map metadata','yaml')]
@@ -136,14 +130,20 @@ class Window:
             self.files[name]=ttk.Button(bar,text=name+'…',command=lambda k=name,e=ext:self.choose(k,e))
             self.files[name].pack(side='left')
             self.file_labels[name]=tk.StringVar(value='Not selected')
-            ttk.Label(bar,textvariable=self.file_labels[name],width=20).pack(side='left',padx=5)
-        self.discard=ttk.Button(setup,text='Clear selected inputs',command=self.discard_draft); self.discard.pack(anchor='w')
+            ttk.Label(bar, textvariable=self.file_labels[name], anchor='w').pack(
+                side='left', fill='x', expand=True, padx=8)
+        map_controls = ttk.Frame(setup)
+        map_controls.pack(fill='x', pady=(6, 8))
+        self.preview_button = ttk.Button(map_controls, text='Preview routes', command=self.preview)
+        self.preview_button.pack(side='left', padx=(0, 5))
+        self.discard = ttk.Button(map_controls, text='Clear inputs', command=self.discard_draft)
+        self.discard.pack(side='left')
         if self.live:
-            self.clear_seed=ttk.Button(setup,text='Remove seed',command=self.remove_seed)
-            self.clear_seed.pack(anchor='w')
-        self.preview_button=ttk.Button(setup,text='Preview routes',command=self.preview); self.preview_button.pack(anchor='w',pady=(8,4))
+            self.clear_seed = ttk.Button(map_controls, text='Remove seed', command=self.remove_seed)
+            self.clear_seed.pack(side='left', padx=5)
         self.canvas=tk.Canvas(setup,width=240,height=110,bg='#132434',highlightthickness=0)
         self.canvas.pack(fill='both',expand=True); self.canvas.bind('<Configure>',lambda _:self.draw())
+        ttk.Label(setup, text='Route').pack(anchor='w', pady=(5, 0))
         self.route=tk.StringVar()
         self.route_box=ttk.Combobox(setup,state='readonly',textvariable=self.route)
         self.route_box.pack(fill='x',pady=(4,0)); self.route_box.bind('<<ComboboxSelected>>',self.route_changed)
@@ -151,87 +151,46 @@ class Window:
         self.dir_box=ttk.Combobox(setup,state='readonly',values=list(DIRECTIONS),textvariable=self.direction)
         ttk.Label(setup,text='Driving direction' if self.live else 'Preview direction').pack(anchor='w',pady=(4,0)); self.dir_box.pack(fill='x')
         self.dir_box.bind('<<ComboboxSelected>>',self.route_changed)
-        ttk.Label(run,text='Offline optimizer' if self.live else 'No job control in preview',
-                  font=('TkDefaultFont',17,'bold')).pack(anchor='w')
-        if self.live:
-            ttk.Label(run,text='Open an external Workspace, then connect its private run catalog. '
-                      'No job starts until you choose Start. Closing leaves an active worker alone.',
-                      wraplength=620).pack(anchor='w',pady=6)
-            self.attach_button=ttk.Button(run,text='Open this workspace for optimization',
-                                          command=self.attach_workspace)
-            self.attach_button.pack(anchor='w')
-            self.refresh_button=ttk.Button(run,text='Refresh status',command=self.refresh)
-            self.refresh_button.pack(anchor='w',pady=5)
-            self.storage=tk.StringVar()
-            ttk.Label(run,textvariable=self.storage,wraplength=620).pack(anchor='w')
-            self.run_status=tk.StringVar()
-            ttk.Label(run,textvariable=self.run_status,wraplength=620).pack(anchor='w',pady=8)
-        else:
-            ttk.Label(run,text=BLOCKED,wraplength=620).pack(anchor='w',pady=(5,7))
-        self.prepare_button=ttk.Button(setup if self.live else run,text='Prepare selected inputs',command=self.prepare)
-        self.prepare_button.pack(anchor='w')
-        controls=ttk.Frame(run); controls.pack(anchor='w',pady=(7,5)); self.actions={}
-        for action in ACTIONS:
-            self.actions[action]=ttk.Button(controls,text=action.title(),command=lambda a=action:self.action(a))
-            self.actions[action].pack(side='left',padx=(0,3))
-        self.message=tk.StringVar()
-        ttk.Label(run if self.live else body,textvariable=self.message,wraplength=620,
-                  foreground='#9c3d13').pack(anchor='w',pady=(6,2))
+        self.actions = {}
+        if live:
+            self.prepare_button = ttk.Button(setup, text='Prepare inputs', command=self.prepare)
+            self.prepare_button.pack(anchor='w', pady=(6, 0))
+            self.build_run_tab(tk, ttk)
+
         self.render()
         self.drain()
-        if self.live:
-            if state_dir is not None: self.attach_path(state_dir)
+        if live:
+            if state_dir is not None:
+                self.tabs.select(self.run_page)
+                self.attach_path(state_dir)
             self.root.after(5000, self.poll_catalog)
 
-    def show_practice(self):
-        self.view_mode='practice'
-        self.tabs.pack_forget()
-        self.landing_page.pack(fill='both',expand=True)
-        self.open_tools_button.configure(text='Avanceret')
+    def build_run_tab(self, tk, ttk):
+        run = self.run_page
+        self.run_status = tk.StringVar()
+        ttk.Label(run, textvariable=self.run_status, font=('TkDefaultFont', 15, 'bold'),
+                  wraplength=680).pack(anchor='w')
+        self.storage = tk.StringVar()
+        ttk.Label(run, textvariable=self.storage, wraplength=680).pack(anchor='w', pady=(5, 12))
+        controls = ttk.Frame(run)
+        controls.pack(anchor='w')
+        for action in ACTIONS:
+            button = ttk.Button(controls, text=action.title(), command=lambda name=action: self.action(name))
+            button.pack(side='left', padx=(0, 5))
+            self.actions[action] = button
+        self.refresh_button = ttk.Button(controls, text='Refresh', command=self.refresh)
+        self.refresh_button.pack(side='left')
 
-    def toggle_practice_tools(self):
-        if self.view_mode!='practice':
-            self.show_practice()
+    def preview_practice(self):
+        if self.pending or self.closed:
             return
-        self.view_mode='tools'
-        self.landing_page.pack_forget()
-        if self.practice_tabs_hidden:
-            for page in self.pages_except_replay(): self.tabs.add(page)
-            self.practice_tabs_hidden=False
-        self.replay.advanced_controls(True)
-        self.tabs.configure(style='TNotebook')
-        self.tabs.select(self.pages[1])
-        self.tabs.pack(fill='both',expand=True)
-        self.open_tools_button.configure(text='Tilbage til Practice')
-
-    def pages_except_replay(self):
-        return self.workspace_page,self.pages[0],self.pages[1],self.pages[3]
-
-    def open_practice_recording(self,recording,run_id):
-        panel=self.practice_landing
-        result=panel.result if panel is not None and panel.fixture else None
-        if (self.closed or result is None or result.recording is not recording or result.run_id!=run_id
-                or not self.replay.open_decoded(recording)):
-            return False
-        self.replay.info.set('TESTDATA · session '+run_id+' · '+self.replay.info.get())
-        self.replay.advanced_controls(False)
-        self.view_mode='practice-replay'
-        self.landing_page.pack_forget()
-        self.tabs.select(self.pages[2])
-        if not self.practice_tabs_hidden:
-            # Hide actual states: stylizing tab headers is not access control.
-            # Both focused-widget and toplevel Ctrl+Tab must stay on the bag.
-            for page in self.pages_except_replay(): self.tabs.hide(page)
-            self.practice_tabs_hidden=True
-        self.tabs.configure(style='PracticeOnly.TNotebook')
-        self.tabs.pack(fill='both',expand=True)
-        self.open_tools_button.configure(text='Tilbage til Practice')
-        return True
-
-    def clear_practice_recording(self,recording):
-        # Never clear unrelated manually imported recordings.
-        if self.replay.clear_decoded(recording) and self.view_mode=='practice-replay':
-            self.show_practice()
+        base = ROOT / 'f1tenth_planning' / 'maps' / 'practice'
+        self.workspace_map = None
+        for field, suffix in zip(MAP_FIELDS, ('.pgm', '.yaml')):
+            path = base.with_suffix(suffix)
+            self.paths[field] = path
+            self.file_labels[field].set(path.name)
+        self.preview()
 
     def choose(self,k,ext):
         if self.pending or self.closed or k not in self.files: return
@@ -265,14 +224,14 @@ class Window:
         self.workspace_map=(workspace,asset)
         for field,member in zip(('Map image','Map metadata'),asset.members):
             self.file_labels[field].set(member.name)
-        self.tabs.select(self.pages[0])
+        self.tabs.select(self.map_page)
         self.preview()
         return True
 
     def use_workspace_replay(self,workspace,asset):
         if self.closed or not self.replay.open_workspace(workspace,asset):
             return False
-        self.tabs.select(self.pages[2])
+        self.tabs.select(self.replay_page)
         return True
 
     def has_map(self):
@@ -303,9 +262,15 @@ class Window:
         routes=self.proposal['routes']
         self.route_box.configure(values=[f'Route {i+1} · {r["length_m"]:.2f} m' for i,r in enumerate(routes)])
         self.route_box.set('')
-        if len(routes)==1: self.route_box.current(0)
+        if len(routes) == 1:
+            self.route_box.current(0)
         self.draw()
-        self.message.set('Select a route and driving direction. No job is saved.')
+        if not self.live:
+            self.message.set('Select a route and driving direction to preview it.')
+        elif self.catalog is None:
+            self.message.set('To save an optimizer run, enable the optimizer from Workspace.')
+        else:
+            self.message.set('Select a route and driving direction, then prepare the inputs.')
 
     def submit(self, op, message, work, complete):
         if self.closed or self.pending: return False
@@ -363,7 +328,7 @@ class Window:
         if not self.live or self.catalog or not workspace or self.workspace.request is not None: return False
         # The backend repeats its own canonical path/private mode checks.
         if workspace.root.is_relative_to(ROOT) or ROOT.is_relative_to(workspace.root):
-            self.message.set('Choose a project folder outside this Git checkout for optimizer files.')
+            self.message.set('Choose a project folder outside this checkout to enable the optimizer.')
             return False
         return self.submit('attach','Opening the workspace optimizer catalog…',
                            lambda:open_catalog(workspace=workspace),
@@ -377,8 +342,11 @@ class Window:
     def attached(self,result,bound_workspace):
         self.catalog,self.snapshot=result
         self.bound_workspace=bound_workspace
-        self.message.set('Catalog opened. No new optimizer job was started.')
-        if self.view_mode=='tools': self.tabs.select(self.pages[1])
+        if self.snapshot['phase'] == 'empty':
+            self.message.set('Optimizer enabled. Preview a map, then prepare its inputs.')
+        else:
+            self.tabs.select(self.run_page)
+            self.message.set('Opened the saved optimizer run.')
 
     def in_current_workspace(self):
         workspace=self.workspace.workspace
@@ -421,7 +389,7 @@ class Window:
     def prepared(self,result):
         self.discard_draft(); self.set_snapshot(result)
         self.message.set('Inputs prepared. Press Start to run the optimizer.')
-        if self.view_mode=='tools': self.tabs.select(self.pages[1])
+        self.tabs.select(self.run_page)
 
     def can_action(self,name):
         return bool(self.live and not self.closed and not self.pending and self.catalog and self.snapshot
@@ -444,20 +412,23 @@ class Window:
 
     def render(self):
         free=not self.pending
-        for w in self.files.values(): self.enabled(w,free)
+        for button in (self.practice_map, *self.files.values()):
+            self.enabled(button, free)
         self.enabled(self.discard,free and (bool(self.paths) or self.workspace_map is not None))
         self.enabled(self.preview_button,free and self.has_map())
         self.enabled(self.route_box,free and self.proposal is not None)
         self.enabled(self.dir_box,free and self.proposal is not None)
-        self.enabled(self.prepare_button,self.can_prepare())
-        for name,w in self.actions.items(): self.enabled(w,self.can_action(name))
         if self.live:
+            self.enabled(self.prepare_button, self.can_prepare())
+            for name, button in self.actions.items():
+                self.enabled(button, self.can_action(name))
             self.enabled(self.clear_seed,free and SEED_FIELD in self.paths)
-            self.enabled(self.attach_button,free and self.catalog is None and self.workspace.workspace is not None
-                         and self.workspace.request is None)
+            self.enabled(self.workspace.optimizer_button, free and self.catalog is None
+                         and self.workspace.workspace is not None and self.workspace.request is None)
             self.enabled(self.refresh_button,free and self.catalog is not None)
             self.run_status.set(status_text(self.snapshot) if self.catalog else 'No catalog opened.')
-            home = f'Private runs and exports: {self.catalog.root}' if self.catalog else 'No catalog opened.'
+            home = (f'Run data: {self.catalog.root}' if self.catalog else
+                    'Choose an external project folder on Workspace, then click Enable optimizer.')
             if not self.in_current_workspace(): home += ' · Reopen the bound Workspace before preparing or starting.'
             self.storage.set(home)
 
@@ -546,7 +517,7 @@ def main(argv=None):
         Window(root,tk,ttk,filedialog,live=not args.preview,state_dir=args.state_dir)
     except Exception as exc:
         if root is not None: root.destroy()
-        print(f'Could not open Raceline Studio Preview: {exc}',file=sys.stderr)
+        print(f'Could not open Raceline Studio: {exc}', file=sys.stderr)
         return 1
     root.mainloop()
     return 0
