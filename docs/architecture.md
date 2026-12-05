@@ -20,7 +20,10 @@ The stack estimates motion from Unity's permitted sensors, localizes on a LiDAR 
 development controller/localization path with selectable maps, trajectories and overlays.
 The competition launch disables reset inputs, development packet timing and MPC diagnostics.
 It always loads `mpc_competition.yaml`; only the development launch selects
-the MPC profile from the map filename.
+the MPC profile from the map filename. The [mapping launch](mapping.md)
+uses follow-the-gap driving and SLAM. The development-only command
+`csv_command_replay` feeds the recorded steering and throttle from a CSV
+in simulation; the competition graph excludes it.
 
 ## Runtime data flow
 
@@ -189,6 +192,10 @@ receives commands on a dedicated listener. Local request time is an association
 convention; FIFO does not establish exact command application at each physics step.
 Topic checks establish the permitted-input boundary, not organizer approval of
 every adapter behavior.
+
+The competition socket uses `TCP_NODELAY` and periodically re-arms
+`TCP_QUICKACK` to reduce loopback stalls. Inspect the active WebSocket with
+`ss -tinm 'sport = :4567'` while Unity is connected.
 
 ## Development tools
 

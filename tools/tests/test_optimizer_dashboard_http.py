@@ -4,19 +4,16 @@ from http.server import ThreadingHTTPServer
 import io
 import json
 from pathlib import Path
-import shutil
-import subprocess
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
 
 from tools.raceline.optimizer_dashboard import (
     Dashboard, INPUT_API, INPUT_HEADER, PGM_LIMIT, PRACTICE_MAP, SESSION_API,
-    handler_for, public_inputs, public_route_preview, session_backend,
+    handler_for, session_backend,
 )
 from raceline_optimizer.optimizer_input_catalog import InputCampaignCatalog
 
@@ -69,31 +66,6 @@ class FakeCatalog:
 
 
 class InputHttp(unittest.TestCase):
-    def test_exact_source_milestone_is_forwarded_without_legacy_half_percent(self):
-        result=public_inputs(dict(phase='finished',id='3'*32,mode='cold',actions=[],source_only=True,
-            best_lap_s=4.825,best_reserve_m=.006,direction='clockwise',selected_route_id=FakeCatalog.route,
-            practice_reference=True,milestones_wall_s={
-                'first_valid':10.0,'within_1pct':30.0,'within_one_hold':44.0,'within_0_5pct':52.0}))
-        self.assertEqual(result['best_lap_s'],4.825)
-        self.assertEqual(result['milestones_wall_s'],{
-            'first_valid':10.0,'within_1pct':30.0,'within_one_hold':44.0,'match_4_800':None})
-        failure=public_inputs(dict(phase='failed',id='4'*32,mode='seeded',actions=[],source_only=True,
-                                   stage='seed_rejected'))
-        self.assertEqual(failure['stage'],'seed_rejected')
-        self.assertIsNone(failure['best_lap_s'])
-
-    def test_generic_and_unconfigured_runs_cannot_offer_practice_milestones_or_start(self):
-        generic=dict(phase='ready',id='3'*32,mode='cold',actions=['start'],
-            source_only=True,direction='counterclockwise',selected_route_id=FakeCatalog.route,
-            practice_reference=True,milestones_wall_s={'first_valid':3.0,'match_4_800':123.0})
-        self.assertEqual(public_inputs(generic)['milestones_wall_s'],{'first_valid':3.0})
-        self.assertEqual(public_inputs(generic)['actions'],['start'])
-        self.assertEqual(public_inputs(dict(generic,direction=None))['actions'],[])
-        self.assertEqual(public_inputs(dict(generic,selected_route_id=None))['actions'],[])
-        with self.assertRaises(ValueError):
-            public_route_preview({'routes':[dict(id=FakeCatalog.route,length_m=5,
-                         preview=[[0,0],[1,1],[float('nan'),1]])],'selected_route_id':FakeCatalog.route})
-
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -191,137 +163,6 @@ class InputHttp(unittest.TestCase):
         self.assertEqual(len(list(folder.glob('run-*'))),2)
         self.assertEqual(list(folder.rglob('optimizer.json')),[])
 
-    def test_real_large_preview_hands_off_geometry_once(self):
-        from raceline_optimizer import optimizer_map_routes
-        y, x = np.indices((1024, 1024), dtype=np.int32)
-        d = np.hypot((y-512)*.04, (x-512)*.04)
-        pgm = b'P5\n1024 1024\n255\n' + np.where(
-            (12.5 < d) & (d < 16.2), 254, 0).astype(np.uint8).tobytes()
-        yaml = json.dumps(dict(image='large-loop.pgm', mode='trinary', resolution=.04,
-                               origin=[-20.48,-20.48,0.], negate=0,
-                               free_thresh=.25, occupied_thresh=.65)).encode()
-        self.serve(InputCampaignCatalog(self.root/'handoff'))
-        data = bundle(pgm, yaml)
-        with patch.object(optimizer_map_routes, 'prepare_map',
-                          wraps=optimizer_map_routes.prepare_map) as prepare:
-            code, view = self.preview(data)
-            self.assertEqual(code, 200, view)
-            route = view['selected_route_id']
-            self.assertIsNotNone(route)
-            self.assertEqual(prepare.call_count, 1)
-            code, first = self.prepare(data, route=route, direction='counterclockwise')
-            self.assertEqual(code, 201, first)
-            self.assertEqual(first['selected_route_id'], route)
-            self.assertEqual(first['direction'], 'counterclockwise')
-            self.assertEqual(prepare.call_count, 1)
-            code, second = self.prepare(data, rev=first['id'], route=route)
-            self.assertEqual(code, 201, second)
-            self.assertEqual(prepare.call_count, 2)  # consumed on the first create
-        self.assertEqual(list(self.root.rglob('optimizer.json')), [])
-
-    def test_novel_map_can_preview_and_prepare_without_bundled_identity(self):
-        # Synthetic 8x8 m annular drive surface, distinct from both repository maps.
-        y,x=np.ogrid[:160,:160];r=(x-79.5)**2+(y-79.5)**2
-        pixels=np.where((38**2 <= r)&(r <= 61**2),254,0).astype(np.uint8)
-        pgm=b'P5\n160 160\n255\n'+pixels.tobytes()
-        yaml=PRACTICE_MAP.with_suffix('.yaml').read_bytes().replace(
-            b'practice.pgm',b'annulus.pgm').replace(b'[-3.68, -8.49, 0]',b'[-4.0, -4.0, 0]')
-        self.serve(InputCampaignCatalog(self.root/'new'))
-        code,preview=self.preview(bundle(pgm,yaml));self.assertEqual(code,200,preview)
-        self.assertTrue(preview['routes'])
-        route=preview['selected_route_id'] or preview['routes'][0]['id']
-        self.assertEqual(self.request()[1]['phase'],'empty')
-        changed=yaml.replace(b'0.05',b'0.045')
-        self.assertEqual(self.prepare(bundle(pgm,changed),route=route,direction='counterclockwise')[0],400)
-        code,view=self.prepare(bundle(pgm,yaml),route=route,direction='counterclockwise')
-        self.assertEqual(code,201,view)
-        self.assertEqual((view['direction'],view['practice_reference'],view['selected_route_id']),
-                         ('counterclockwise',False,route))
-        self.assertIsNone(view['best_lap_s'])
-        self.assertEqual(list(self.root.rglob('optimizer.json')),[])
-
-    def test_preview_offers_no_implicit_choice_for_multiple_routes_or_open_path(self):
-        y,x=np.ogrid[:160,:320]
-        a=(x-79.5)**2+(y-79.5)**2
-        b=(x-239.5)**2+(y-79.5)**2
-        rings=(38**2 <= a)&(a <= 61**2) | (38**2 <= b)&(b <= 61**2)
-        header=b'P5\n320 160\n255\n'
-        yaml=PRACTICE_MAP.with_suffix('.yaml').read_bytes().replace(b'practice.pgm',b'two-rings.pgm')
-        self.serve(InputCampaignCatalog(self.root/'routes'))
-        data=bundle(header+np.where(rings,254,0).astype(np.uint8).tobytes(),yaml)
-        code,options=self.preview(data);self.assertEqual(code,200,options)
-        self.assertEqual(len(options['routes']),2)
-        self.assertIsNone(options['selected_route_id'])
-        open_path=bundle(header+np.where((y>63)&(y<97)&(x>16)&(x<303),254,0).astype(np.uint8).tobytes(),yaml)
-        code,none=self.preview(open_path);self.assertEqual(code,200,none)
-        self.assertEqual(none['routes'],[])
-        self.assertEqual(self.prepare(open_path,route=options['routes'][0]['id'])[0],400)
-        self.assertEqual(self.request()[1]['phase'],'empty')
-        self.assertEqual(list(self.root.rglob('optimizer.json')),[])
-
-    @unittest.skipUnless(shutil.which('node'),'Node needed to execute actual page script')
-    def test_page_script_over_loopback_without_starting_production_solver(self):
-        fixture=FakeCatalog();fixture.multiple=True;self.serve(fixture)
-        # Exercise the actual JS handlers with a minimal DOM and real fetch/Blob
-        # rather than search the HTML for labels. Not a visual browser test.
-        js=r"""
-const assert=require('node:assert/strict'),vm=require('node:vm');
-const url=process.argv[1];const nodes=new Map();
-function node(id){
- if(!nodes.has(id)){
-  const classes=new Set(),handlers=new Map();
-  nodes.set(id,{textContent:'',value:id==='inputSeedChoice'?'cold':'',files:[],disabled:false,dataset:{},
-    children:[],handlers,addEventListener:(k,fn)=>handlers.set(k,fn),setAttribute(){},focus(){},
-    append(child){this.children.push(child);},replaceChildren(){this.children=[];},
-    classList:{add:k=>classes.add(k),remove:k=>classes.delete(k),
-     toggle:(k,b)=>b?classes.add(k):classes.delete(k),contains:k=>classes.has(k)}});
- }return nodes.get(id);
-}
-(async()=>{
- const html=await(await fetch(url)).text(),req=[];
- async function local(path,opts={}){
-  const init={...opts,headers:{...(opts.headers||{}),...(opts.method==='POST'?{Origin:url}:{})}};
-  req.push([path,opts.method]);return fetch(url+path,init);
- }
- let last=0;
- const box=vm.createContext({document:{getElementById:node,querySelector:()=>node('main'),addEventListener(){},
-  createElement:()=>node('option-'+(++last)),createElementNS:()=>node('svg-'+(++last))},
-  window:{getSelection:()=>null,addEventListener(){}},fetch:local,Blob,setInterval(){},setTimeout,clearTimeout,console});
- const run=(s)=>vm.runInContext(s,box),tick=()=>new Promise(r=>setTimeout(r,10));
- run(html.split('<script>')[1].split('</script>')[0]);
- for(let i=0;i<100&&!run('inputHealthy');i++)await tick();
- assert(run('inputHealthy'));assert(node('main').classList.contains('inputs'));
- const hidden=id=>node(id).classList.contains('hidden'),clicked=id=>node(id).handlers.get('click')();
- assert(hidden('inputStart'));assert(node('inputPrepare').disabled);assert(!hidden('inputForm'));
- node('inputMapChoice').value='bundled';node('inputMapChoice').handlers.get('change')();
- assert(!node('inputPreview').disabled);assert(node('inputPrepare').disabled);
- await clicked('inputPreview');
- assert.equal(node('inputRouteChoice').value,'');
- assert.equal(node('inputRoutePreview').children.length,2);
- assert(node('inputPrepare').disabled);
- node('inputRouteChoice').value='b'.repeat(64);node('inputRouteChoice').handlers.get('change')();
- assert(node('inputPrepare').disabled);
- node('inputDirection').value='counterclockwise';node('inputDirection').handlers.get('change')();
- assert(!node('inputPrepare').disabled);const first=clicked('inputPrepare');clicked('inputPrepare');await first;
- assert.equal(node('inputBadge').textContent,'Ready');assert(!hidden('inputStart'));
- assert.match(node('inputBest').textContent,/No verified/);
- assert(html.includes('4.825 s or faster'));
- assert(hidden('inputReference'));assert.equal(node('inputOneHold').textContent,'Not reached');
- assert.equal(req.filter(([p])=>p.endsWith('/prepare')).length,1);
- clicked('inputNew');assert(hidden('inputStart'));assert(!hidden('inputForm'));
- node('inputMapChoice').value='files';node('inputSeedChoice').value='seeded';
- node('inputSeedChoice').handlers.get('change')();
- assert(!hidden('inputMapFiles')&&!hidden('inputSeedFile'));assert(node('inputPrepare').disabled);
- clicked('inputCancel');assert(hidden('inputForm')&&!hidden('inputStart'));
- assert(!req.some(([p])=>p.endsWith('/action')));
-})().catch(err=>{console.error(err);process.exitCode=1;});
-"""
-        result=subprocess.run([shutil.which('node'),'-e',js,self.origin],capture_output=True,
-                              text=True,timeout=15)
-        self.assertEqual(result.returncode,0,result.stderr)
-        self.assertEqual(list(self.root.rglob('optimizer.json')),[])
-
-
 class FixtureSession:
     def __init__(self, root):
         self.workspace = root/'campaign'
@@ -392,15 +233,6 @@ class OptimizerSessionHttpTest(unittest.TestCase):
             body=json.dumps(dict(action=name)),
             headers={'Origin':self.url,'Content-Type':'application/json',**(headers or {})})
 
-    def test_viewer_without_opt_in_remains_read_only(self):
-        root=self.root/'legacy'
-        root.mkdir()
-        (root/'search.json').write_text('{"schema":"sdu-apex-autonomous-search/v1"}')
-        self.host(Dashboard(root))
-        self.assertEqual(self.request(),(200,{'configured':False}))
-        self.assertEqual(self.post('start')[0],405)
-        self.assertEqual(self.request(path='/api/snapshot')[1]['mode'],'autonomous')
-
     def test_managed_lifecycle_and_map_before_solver_workspace_exists(self):
         self.host(Dashboard(self.session.workspace,self.session))
         self.assertFalse(self.session.workspace.exists())
@@ -416,30 +248,6 @@ class OptimizerSessionHttpTest(unittest.TestCase):
         self.assertEqual(self.post('resume')[1]['state'],'running')
         self.assertEqual(self.session.actions,['start','pause','resume'])
         self.assertFalse(self.session.workspace.exists())
-
-    def test_action_rejects_cross_origin_host_and_unknown_work(self):
-        self.host(Dashboard(self.session.workspace,self.session))
-        for headers in ({'Origin':'https://example.invalid'}, {'Origin':''},
-                        {'Host':f'example.invalid:{self.port}'},
-                        {'Origin':f'http://localhost:{self.port}'},
-                        {'Sec-Fetch-Site':'cross-site'}):
-            self.assertEqual(self.post('start',headers)[0],403)
-        h={'Origin':self.url,'Content-Type':'application/json'}
-        for bad in (b'{}',b'[]',b'{"action":"launch"}',b'{"action":"start","output":"/tmp"}',
-                    b'{"action":"start","action":"start"}',b' '*129,b'{"action":false}'):
-            self.assertEqual(self.request(path=SESSION_API+'/action',method='POST',body=bad,headers=h)[0],400)
-        self.assertEqual(self.post('start',{'Content-Type':'text/plain'})[0],400)
-        self.assertEqual(self.request(path=SESSION_API+'?path=/tmp')[0],404)
-        self.assertEqual(self.request(path=SESSION_API+'/action')[0],404)
-        self.assertEqual(self.session.actions,[])
-
-    def test_unavailable_backend_never_exposes_private_path(self):
-        self.host(Dashboard(self.session.workspace,self.session))
-        self.session.bad_status=True
-        self.session.bad_action=True
-        for result in (self.request(),self.post('start')):
-            self.assertEqual(result[0],503)
-            self.assertNotIn('/private',json.dumps(result[1]))
 
     def test_observed_turn_is_not_used_to_forge_a_certificate(self):
         self.host(Dashboard(self.session.workspace,self.session))

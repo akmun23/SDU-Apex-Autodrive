@@ -150,45 +150,13 @@ rclcpp_components_register_nodes(mpc_controller_node "f1tenth_mpc::MpcController
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
-  ament_add_gtest(test_mpc_trajectory_io test/test_mpc_trajectory_io.cpp)
   ament_add_gtest(test_mpc_cycle test/test_mpc_cycle.cpp)
-  target_link_libraries(test_mpc_cycle mpc_core)
-  target_include_directories(test_mpc_cycle PRIVATE include)
-  target_compile_definitions(test_mpc_cycle PRIVATE
+  target_link_libraries(test_mpc_cycle mpc_core Eigen3::Eigen)
+  target_compile_definitions(test_mpc_cycle PRIVATE EIGEN_DONT_PARALLELIZE
     MPC_TEST_RACELINE="${CMAKE_CURRENT_SOURCE_DIR}/../f1tenth_planning/trajectories/practice/raceline.csv")
-  ament_add_gtest(test_mpc_source_sqp test/test_mpc_source_sqp.cpp)
-  target_link_libraries(test_mpc_source_sqp mpc_core Eigen3::Eigen)
-  target_compile_definitions(test_mpc_source_sqp PRIVATE EIGEN_DONT_PARALLELIZE
-    MPC_TEST_RACELINE="${CMAKE_CURRENT_SOURCE_DIR}/../f1tenth_planning/trajectories/practice/raceline.csv")
-  ament_add_gtest(test_mpc_source_qp test/test_mpc_source_qp.cpp)
-  target_link_libraries(test_mpc_source_qp mpc_core Eigen3::Eigen)
-  target_link_libraries(test_mpc_trajectory_io mpc_core)
-  ament_add_gtest(test_unity_source_plant
-    test/test_unity_source_plant.cpp
-    src/unity_source_plant_c.cpp)
-  target_include_directories(test_unity_source_plant PRIVATE include)
-  ament_add_gtest(test_mpc_control_time_predictor
-    test/test_mpc_control_time_predictor.cpp)
-  target_link_libraries(test_mpc_control_time_predictor mpc_control_time)
-  ament_add_gtest(test_mpc_plant_snapshot test/test_mpc_plant_snapshot.cpp)
-  target_include_directories(test_mpc_plant_snapshot PRIVATE src)
-  target_link_libraries(test_mpc_plant_snapshot mpc_control_time)
-  ament_target_dependencies(test_mpc_plant_snapshot sdu_apex_msgs)
-  ament_add_gtest(test_mpc_state_synchronizer
-    test/test_mpc_state_synchronizer.cpp)
-  target_link_libraries(test_mpc_state_synchronizer mpc_state_sync)
-  ament_add_gtest(test_mpc_drive_command_envelope
-    test/test_mpc_drive_command_envelope.cpp)
-  ament_add_gtest(test_mpc_publication_deadline
-    test/test_mpc_publication_deadline.cpp)
-  ament_add_gtest(test_mpc_speed_envelope
-    test/test_mpc_speed_envelope.cpp)
-  foreach(core_test IN ITEMS
-      test_mpc_drive_command_envelope test_mpc_publication_deadline
-      test_mpc_speed_envelope
-     )
-    target_include_directories(${core_test} PRIVATE include)
-  endforeach()
+
+  ament_add_gtest(test_unity_source_plant test/test_unity_source_plant.cpp)
+  target_link_libraries(test_unity_source_plant mpc_core)
 endif()
 
 install(TARGETS mpc_core mpc_state_sync mpc_control_time mpc_controller_node

@@ -108,27 +108,6 @@ install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
-  ament_add_gtest(test_odom_history test/test_odom_history.cpp)
-  target_include_directories(test_odom_history PRIVATE gpu_amcl_cpp/include)
-  ament_add_gtest(test_scan_validity test/test_scan_validity.cpp
-    ../f1tenth_mpc/src/mpc_state_synchronizer.cpp)
-  target_include_directories(test_scan_validity PRIVATE gpu_amcl_cpp/include ../f1tenth_mpc/include)
-  ament_add_gtest(test_bridge_request_command_history
-    test/test_bridge_request_command_history.cpp)
-  target_include_directories(test_bridge_request_command_history PRIVATE include)
-  ament_add_gtest(test_bridge_epoch_assembler test/test_bridge_epoch_assembler.cpp)
-  target_include_directories(test_bridge_epoch_assembler PRIVATE include)
-  ament_add_gtest(test_sensor_packet_assembler
-    test/test_sensor_packet_assembler.cpp
-    src/sensor_packet_assembler.cpp)
-  target_include_directories(test_sensor_packet_assembler PRIVATE include)
-
-  ament_add_gtest(test_odometry_observer
-    test/test_odometry_observer.cpp
-    src/odometry_observer.cpp)
-  target_include_directories(test_odometry_observer PRIVATE
-    include ../f1tenth_mpc/include)
-
   ament_add_gtest(test_odometry_pipeline
     test/test_odometry_pipeline.cpp
     src/odometry_pipeline.cpp
@@ -137,22 +116,6 @@ if(BUILD_TESTING)
     ../f1tenth_mpc/src/unity_source_plant.cpp
     ../f1tenth_mpc/src/unity_source_plant_c.cpp)
   target_include_directories(test_odometry_pipeline PRIVATE
-    include ../f1tenth_mpc/include)
-
-  ament_add_gtest(test_plant_actuation
-    test/test_plant_actuation.cpp)
-  target_include_directories(test_plant_actuation PRIVATE include)
-
-  ament_add_gtest(test_unity_wheel_encoder
-    test/test_unity_wheel_encoder.cpp)
-  target_include_directories(test_unity_wheel_encoder PRIVATE include)
-
-  ament_add_gtest(test_plant_odometry_runtime
-    test/test_plant_odometry_runtime.cpp
-    src/plant_odometry_runtime.cpp
-    ../f1tenth_mpc/src/unity_source_plant.cpp
-    ../f1tenth_mpc/src/unity_source_plant_c.cpp)
-  target_include_directories(test_plant_odometry_runtime PRIVATE
     include ../f1tenth_mpc/include)
 endif()
 

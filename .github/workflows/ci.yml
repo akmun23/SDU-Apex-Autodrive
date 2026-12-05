@@ -6,7 +6,7 @@ on:
 
 jobs:
   runtime-models-cpu:
-    name: ROS 2 Humble odometry and MPC models
+    name: C++ mapping, odometry and MPC checks
     runs-on: ubuntu-22.04
     container: ros:humble-ros-base
     steps:
@@ -20,15 +20,15 @@ jobs:
             build-essential cmake libeigen3-dev nlohmann-json3-dev \
             ros-humble-ament-cmake-gtest
           colcon build --merge-install \
-            --packages-up-to f1tenth_localization f1tenth_mpc \
+            --packages-up-to f1tenth_control f1tenth_localization f1tenth_mpc \
             --cmake-args -DBUILD_GPU_AMCL=OFF
       - name: Run C++ tests
         shell: bash
         run: |
           source /opt/ros/humble/setup.bash
           source install/setup.bash
-          ctest --test-dir build/f1tenth_localization --output-on-failure
-          ctest --test-dir build/f1tenth_mpc --output-on-failure
+          colcon test --packages-select f1tenth_control f1tenth_localization f1tenth_mpc
+          colcon test-result --verbose
       - name: Check whitespace and syntax
         run: |
           git diff --check
@@ -49,10 +49,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends python3-tk
           pip install -r raceline_optimizer/requirements.txt
-      - name: Run tests
-        working-directory: raceline_optimizer
-        run: python -m pytest -q
+      - name: Run Python tests
+        run: python -m pytest -q raceline_optimizer/tests tools/studio/tests tools/tests
       - name: Check syntax of the Python tools
         run: python -m compileall -q tools raceline_optimizer
-      - name: Run Studio and host-tool tests
-        run: python -m pytest -q tools/studio/tests tools/tests --ignore=tools/tests/ros
+      - name: Check competition topic policy
+        run: python tools/verify_runtime_topic_policy.py

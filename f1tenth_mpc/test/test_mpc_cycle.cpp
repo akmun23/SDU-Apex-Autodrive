@@ -3,6 +3,8 @@
 // command, and consecutive receding-horizon cycles must keep succeeding.
 #include "mpc_cycle.h"
 #include "mpc_control_time_predictor.hpp"
+#include "mpc_publication_deadline.hpp"
+#include "mpc_source_qp.hpp"
 #include "mpc_trajectory_io.hpp"
 
 #include <gtest/gtest.h>
@@ -266,4 +268,84 @@ TEST(MpcCycle, ReceedingHorizonCyclesPublishTheirFirstCommand)
         *state = next;
         progress = next_progress;
     }
+}
+
+using sdu_apex::source_sqp::ConvexQp;
+using sdu_apex::source_sqp::ConvexQpResult;
+using sdu_apex::source_sqp::solve_convex_qp;
+using Eigen::MatrixXd;
+using Eigen::VectorXd;
+
+namespace {
+ConvexQp unconstrained(const VectorXd &diagonal, const VectorXd &gradient)
+{
+    const int n = static_cast<int>(diagonal.size());
+    ConvexQp qp;
+    qp.hessian = MatrixXd(diagonal.asDiagonal());
+    qp.gradient = gradient;
+    qp.lower = VectorXd::Constant(n, -100.);
+    qp.upper = VectorXd::Constant(n, 100.);
+    qp.hard_jacobian.resize(0, n);
+    qp.hard_margin.resize(0);
+    qp.elastic_jacobian.resize(0, n);
+    qp.elastic_margin.resize(0);
+    qp.elastic_weight.resize(0);
+    qp.elastic_linear_cost.resize(0);
+    return qp;
+}
+} // namespace
+
+TEST(SourceQp, PredictorCorrectorHandlesHardAndElasticRowsTogether)
+{
+    ConvexQp qp = unconstrained(Eigen::Vector2d(1., 1.), Eigen::Vector2d(.3, -2.));
+    qp.hard_jacobian.resize(1, 2);
+    qp.hard_jacobian << 1., 0.;
+    qp.hard_margin = VectorXd::Constant(1, -.8);
+    qp.elastic_jacobian.resize(1, 2);
+    qp.elastic_jacobian << 0., -1.;
+    qp.elastic_margin = VectorXd::Zero(1);
+    qp.elastic_weight = VectorXd::Constant(1, 2.);
+    qp.elastic_linear_cost = VectorXd::Zero(1);
+    ConvexQpResult result;
+    ASSERT_TRUE(solve_convex_qp(qp, 60, 1.e-9, &result));
+    ASSERT_TRUE(result.converged);
+    EXPECT_NEAR(result.step(0), .8, 1.e-8);
+    EXPECT_NEAR(result.step(1), 2. / 3., 1.e-8);
+    EXPECT_LE(result.primal_residual, 1.e-8);
+    EXPECT_LE(result.dual_residual, 1.e-9);
+}
+
+TEST(SourceQp, DegenerateBoundAndInfeasibleHardSet)
+{
+    auto qp = unconstrained(Eigen::Vector2d(2., 8.), Eigen::Vector2d(-4., 8.));
+    qp.lower(0) = qp.upper(0) = .25;
+    ConvexQpResult result;
+    ASSERT_TRUE(solve_convex_qp(qp, 100, 1.e-6, &result));
+    ASSERT_TRUE(result.converged);
+    EXPECT_DOUBLE_EQ(result.step(0), .25);
+    EXPECT_NEAR(result.step(1), -1., 1.e-6);
+    qp.hard_jacobian = MatrixXd::Zero(1, 2);
+    qp.hard_jacobian(0, 0) = 1.;
+    qp.hard_margin = VectorXd::Constant(1, -2.);
+    ASSERT_TRUE(solve_convex_qp(qp, 100, 1.e-6, &result));
+    EXPECT_FALSE(result.converged);
+}
+
+TEST(MpcPublicationDeadline, AcceptsTwentyTwoMsButNotTheTwentyFiveMsControlPeriod)
+{
+  EXPECT_TRUE(f1tenth_mpc::mpc_cycle_within_publication_deadline(21.999, 22.0));
+  EXPECT_FALSE(f1tenth_mpc::mpc_cycle_within_publication_deadline(22.0, 22.0));
+  EXPECT_FALSE(f1tenth_mpc::mpc_cycle_within_publication_deadline(22.001, 22.0));
+  EXPECT_FALSE(f1tenth_mpc::mpc_publication_budget_valid(25.0));
+  int publications = 0;
+  constexpr int64_t start_ns = 1'000'000'000;
+  EXPECT_TRUE(f1tenth_mpc::mpc_publish_before_deadline(
+    start_ns, 22.0, nullptr,
+    [] { return int64_t{1'021'999'000}; },
+    [&] { ++publications; }));
+  EXPECT_FALSE(f1tenth_mpc::mpc_publish_before_deadline(
+    start_ns, 22.0, nullptr,
+    [] { return int64_t{1'022'000'000}; },
+    [&] { ++publications; }));
+  EXPECT_EQ(publications, 1);
 }

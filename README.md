@@ -12,8 +12,8 @@ offline optimizer generates minimum-time racelines using the source vehicle mode
 | --- | --- |
 | Preview a map, optimize a raceline, or replay a bag | `./raceline-studio` on Ubuntu. [Setup and Studio workflow](docs/raceline-studio.md) |
 | Run a Practice or Competition trial | `tools/sim/run_trial.sh practice RUN_ID`. [Simulator setup, options and results](docs/trials.md) |
-| Build and run the competition stack | `tools/build_competition.sh`, then `tools/run_competition.sh`. [Competition runtime](docs/competition-runtime.md) |
-| Optimize from the terminal | `tools/raceline/run_raceline_campaign.sh MAP.yaml`. [Optimizer setup](raceline_optimizer/README.md) |
+| Build and run the competition stack | `tools/build_competition.sh`, then `tools/run_competition.sh`. [Competition runtime](docs/trials.md#competition-image) |
+| Optimize from the terminal | `tools/raceline/run_raceline_campaign.sh MAP.yaml`. [Optimizer setup](docs/raceline-optimization.md#python-setup) |
 | Tune the competition MPC in the graphical simulator | `tools/tuner/run_competition_tuner.sh`. [Tuner workflow](docs/gui-testing.md#launch-and-tune) |
 
 Studio runs the offline optimizer and reads local recordings. Use the trial

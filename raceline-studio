@@ -12,10 +12,10 @@ if [ -n "${RACELINE_PYTHON:-}" ]; then
 elif [ -e "$venv" ] || [ -L "$venv" ]; then
     python="$venv/bin/python"
 else
-    python=$(command -v python3) || { printf '%s\n' 'Python 3 not found. See raceline_optimizer/README.md for the optimizer environment.' >&2; exit 1; }
+    python=$(command -v python3) || { printf '%s\n' 'Python 3 not found. See docs/raceline-optimization.md for the optimizer environment.' >&2; exit 1; }
 fi
 if [ ! -f "$python" ] || [ ! -x "$python" ]; then
-    printf 'Python is not executable: %s\nSee raceline_optimizer/README.md or set RACELINE_PYTHON to the correct absolute executable.\n' "$python" >&2
+    printf 'Python is not executable: %s\nSee docs/raceline-optimization.md or set RACELINE_PYTHON to the correct absolute executable.\n' "$python" >&2
     exit 1
 fi
 exec "$python" -B "$root/tools/studio/optimizer_desktop.py" "$@"

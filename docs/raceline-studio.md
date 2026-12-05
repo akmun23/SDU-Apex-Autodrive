@@ -1,6 +1,6 @@
 # Raceline Studio
 
-On an Ubuntu graphical desktop, [install the optimizer dependencies](../raceline_optimizer/README.md)
+On an Ubuntu graphical desktop, [install the optimizer dependencies](raceline-optimization.md#python-setup)
 and run `./raceline-studio` from the checkout. Install the Tk bindings for
 the Python interpreter you use (typically `python3-tk`). The launcher uses
 `raceline_optimizer/.venv` if present, or `python3` on PATH. Set `RACELINE_PYTHON`

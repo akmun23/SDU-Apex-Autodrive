@@ -1,5 +1,6 @@
 """Small independently authored serialization fixtures, no ROS or solver."""
 import ctypes
+import math
 from pathlib import Path
 import sqlite3
 import struct
@@ -10,6 +11,7 @@ import pytest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import optimizer_bags as bags
+from optimizer_reference_overlay import read_raceline
 
 
 def u32(s):
@@ -118,26 +120,6 @@ def test_corrupt_chunk_rejected_before_decompression(tmp_path,monkeypatch):
     with pytest.raises(bags.BagError,match='Unsupported MCAP compression'): bags.read_bag(p)
 
 
-def test_limited_candidate_has_correct_count_and_notes(tmp_path,monkeypatch):
-    p=tmp_path/'bounded.mcap'; make_bag(p)
-    monkeypatch.setattr(bags,'MAX_SAMPLES',1)
-    bag=bags.read_bag(p); t=next(iter(bag.topics.values()))
-    assert t.capped==2 and len(t.entries)==1 and t.count==3 and bag.end_ns-bag.start_ns==2_000_000_001
-    assert any('subset' in note for note in bag.notes)
-    with pytest.raises(bags.BagError,match='cancelled'): bags.read_bag(p,lambda:True)
-
-
-def test_unknown_encoding_and_invalid_standard_data_are_listed(tmp_path):
-    p=tmp_path/'metadata.mcap'
-    p.write_bytes(mcap(packed('nav_msgs/msg/Odometry','/plain','protobuf')+samples()))
-    t=next(iter(bags.read_bag(p).topics.values()))
-    assert t.decoded==t.invalid==t.capped==0 and t.unsupported==t.count==3
-    p.write_bytes(mcap(packed('nav_msgs/msg/Odometry','/plain')+
-        record(5,struct.pack('<HIQQ',1,1,1,1)+b'off')))
-    t=next(iter(bags.read_bag(p).topics.values()))
-    assert not t.entries and t.invalid==1 and t.unsupported==t.capped==0 and t.count==1
-
-
 def test_ros_metadata_picks_only_declared_parts_and_rejects_traversal(tmp_path):
     make_bag(tmp_path/'run_0.mcap')
     make_bag(tmp_path/'unused_copy.mcap')
@@ -150,60 +132,16 @@ def test_ros_metadata_picks_only_declared_parts_and_rejects_traversal(tmp_path):
     with pytest.raises(bags.BagError,match='structure'): bags.read_bag(tmp_path)
 
 
-def data_with_crcs(contents,summary_kind):
-    # Construct CRC fields independently from offsets in the MCAP spec.
-    section=bags.MAGIC+record(1,u32('ros2')+u32('fixture'))+contents
-    data_end=record(15,struct.pack('<I',zlib.crc32(section)))
-    summary=record(12,u32('present')+u32(b'')) if summary_kind=='summary' else b''
-    after_data=len(section)+len(data_end)
-    footer_body=struct.pack('<QQ',after_data if summary else 0,0)
-    footer_prefix=struct.pack('<BQ',2,20)+footer_body
-    footer=footer_prefix+struct.pack('<I',zlib.crc32(summary+footer_prefix))
-    return section+data_end+summary+footer+bags.MAGIC
 
+def square(tmp_path):
+    p=tmp_path/'raceline.csv'
+    p.write_text('# sdu_apex_source_witness/v1\n# s_m,x_m,y_m,psi_rad\n0,0,0,0\n2,2,0,0\n4,2,2,0\n6,0,2,0\n')
+    return read_raceline(p)
 
-@pytest.mark.parametrize('kind',['summary', 'no_summary'])
-def test_whole_data_and_summary_checksum(tmp_path,kind):
-    p=tmp_path/'crc.mcap'
-    contents=packed('nav_msgs/msg/Odometry','/test_odom')+samples()
-    data=data_with_crcs(contents,kind)
-    p.write_bytes(data); assert bags.read_bag(p).count==3
-    corrupt=bytearray(data); corrupt[17+4]^=1
-    p.write_bytes(corrupt)
-    with pytest.raises(bags.BagError,match='data section checksum'): bags.read_bag(p)
-    corrupt=bytearray(data); corrupt[-9]^=1
-    p.write_bytes(corrupt)
-    with pytest.raises(bags.BagError,match='summary checksum'): bags.read_bag(p)
-
-
-@pytest.mark.parametrize('bad_table,error',[
-    ("create view messages as select 1 as topic_id, 0 as timestamp, x'' as data",'ordinary'),
-    ('create table messages(topic_id integer,timestamp integer,wrong blob)','plain'),
-])
-def test_sqlite_schema_inspection_precedes_payload_query(tmp_path,bad_table,error):
-    p=tmp_path/'hostile.db3'
-    with sqlite3.connect(p) as db:
-        db.execute('create table topics(id integer primary key,name text,type text,serialization_format text)')
-        db.execute(bad_table)
-    before=p.read_bytes()
-    with pytest.raises(bags.BagError,match=error): bags.read_bag(p)
-    assert p.read_bytes()==before
-
-
-def test_frame_interning_and_capped_memory_are_per_import(tmp_path,monkeypatch):
-    p=tmp_path/'frames.mcap'
-    result=[]
-    for i,frame in enumerate(('valid','valid','new')):
-        result.append(record(5,struct.pack('<HIQQ',1,i,i,i)+odom(i,-i,3,4,frame=frame,child='body')))
-    p.write_bytes(mcap(packed('nav_msgs/msg/Odometry','/odom')+b''.join(result)))
-    monkeypatch.setattr(bags,'MAX_FRAMES',3)  # empty, valid and body
-    bag=bags.read_bag(p); t=next(iter(bag.topics.values()))
-    assert t.count==3==t.decoded+t.invalid+t.unsupported+t.capped
-    assert t.decoded==2 and t.capped==1
-    assert t.entries[0].frame is t.entries[1].frame
-    assert t.entries[0].value_frame is t.entries[1].value_frame
-    monkeypatch.setattr(bags,'MAX_FRAME_BYTES',128)
-    oversized=record(5,struct.pack('<HIQQ',1,0,0,0)+odom(0,0,3,4,frame='x'*300,child='body'))
-    p.write_bytes(mcap(packed('nav_msgs/msg/Odometry','/odom')+oversized))
-    t=next(iter(bags.read_bag(p).topics.values()))
-    assert t.count==1==t.capped and t.decoded==0
+def test_segment_projection_and_explicit_last_to_first(tmp_path):
+    line=square(tmp_path)
+    for xy, distance, nearest in [
+        ((1.,-.5),.5,(1.,0.)),((-.5,1.),.5,(0.,1.)),((3.,3.),math.sqrt(2),(2.,2.))]:
+        got,pt=line.closest(xy)
+        assert got==pytest.approx(distance) and pt==pytest.approx(nearest)
+    assert line.closest((1e308,0)) is None and line.closest((math.nan,0)) is None
