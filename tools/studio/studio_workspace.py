@@ -210,12 +210,6 @@ def replay_mcap(workspace, asset, cancel=None):
     return read_mcap_source(asset.members[0].name, lambda: workspace.mcap_source(asset, MAX_FILE), cancel)
 
 
-def preview_map(workspace, asset):
-    """Use exactly the two captured inputs; never follow the YAML's image path."""
-    image, metadata = workspace.map_payload(asset)
-    return preview_routes(image, metadata, image_name=asset.members[0].name)
-
-
 def preview_routes(image, metadata, *, image_name=None):
     """Reuse the optimizer's map parser without opening a catalog."""
     from optimizer_map_routes import prepare_map

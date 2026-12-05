@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # The maintained autonomous launch is subject to this runtime input policy.
 RUNTIME_FILES = (
     "sdu_apex_autodrive/launch/competition.launch.py",
+    "sdu_apex_autodrive/sdu_apex_autodrive/runtime_launch.py",
     "sdu_apex_autodrive/sdu_apex_autodrive/bridge_40hz.py",
     "sdu_apex_autodrive/sdu_apex_autodrive/actuator_interface.py",
     "sdu_apex_autodrive/sdu_apex_autodrive/competition_readiness.py",
@@ -138,27 +139,22 @@ def main() -> int:
             if topic in text:
                 errors.append(f"{relative}: restricted topic remains: {topic}")
 
-    for relative in (
-        "f1tenth_localization/src/sensor_odometry_node.cpp",
-        "f1tenth_localization/gpu_amcl_cpp/src/core/amcl_node.cpp",
-        "f1tenth_localization/gpu_amcl_cpp/src/core/ekf_node.cpp",
-        "f1tenth_mpc/src/mpc_controller_node.cpp",
-    "f1tenth_mpc/src/mpc_controller_node.hpp",
-    "f1tenth_mpc/src/mpc_controller_diagnostics.cpp",
-    ):
-        text = (ROOT / relative).read_text(encoding="utf-8")
-        for token in TF_LISTENER_TOKENS:
-            if token in text:
-                errors.append(f"{relative}: restricted TF listener remains")
+        if path.suffix in (".cpp", ".hpp"):
+            for token in TF_LISTENER_TOKENS:
+                if token in text:
+                    errors.append(f"{relative}: restricted TF listener remains")
 
     competition_launch = (ROOT / COMPETITION_FILES[0]).read_text(encoding="utf-8")
+    shared_launch = (ROOT / "sdu_apex_autodrive/sdu_apex_autodrive/runtime_launch.py").read_text(
+        encoding="utf-8")
+    runtime_launch = competition_launch + shared_launch
     if '"SDU_APEX_DEV_SIM_RESET_ENABLED": "0"' not in competition_launch:
         errors.append(
             f"{COMPETITION_FILES[0]}: development simulator reset input must be disabled")
     if '"SDU_APEX_DEV_PACKET_DIAGNOSTICS_ENABLED": "0"' not in competition_launch:
         errors.append(
             f"{COMPETITION_FILES[0]}: development packet diagnostics must be disabled")
-    if any(topic in competition_launch for topic in (
+    if any(topic in runtime_launch for topic in (
         '"/tf"', '"/tf_static"', '"/sdu/tf"', '"/sdu/tf_static"',
     )):
         errors.append(
@@ -175,10 +171,10 @@ def main() -> int:
         "ground_truth_",
         "rviz",
     ):
-        if token in competition_launch:
+        if token in runtime_launch:
             errors.append(
                 f"{COMPETITION_FILES[0]}: development-only token remains: {token}")
-    if "autodrive_bridge_40hz" not in competition_launch:
+    if "bridge_node(" not in competition_launch or "autodrive_bridge_40hz" not in shared_launch:
         errors.append(
             f"{COMPETITION_FILES[0]}: rate-controlled official bridge wrapper is missing")
 

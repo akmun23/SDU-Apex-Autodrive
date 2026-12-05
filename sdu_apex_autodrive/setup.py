@@ -4,18 +4,9 @@ from setuptools import setup
 
 package_name = "sdu_apex_autodrive"
 package_root = os.path.dirname(os.path.abspath(__file__))
+# Colcon can run setup.py from a build directory. Keep data paths relative
+# to this package so the launch and config files are installed.
 os.chdir(package_root)
-
-
-def source_files(pattern):
-    """Resolve package data from this file, not the temporary build cwd.
-
-    Colcon may execute setup.py from a generated build directory.  Relative
-    globs then omit config/launch files and can leave an otherwise
-    successful Python package without metadata or its runtime configuration.
-    """
-    return glob(pattern)
-
 
 setup(
     name=package_name,
@@ -27,10 +18,10 @@ setup(
             ["resource/" + package_name],
         ),
         ("share/" + package_name, ["package.xml"]),
-        (os.path.join("share", package_name, "config"), source_files("config/*")),
+        (os.path.join("share", package_name, "config"), glob("config/*")),
         (
             os.path.join("share", package_name, "launch"),
-            source_files("launch/*.launch.py"),
+            glob("launch/*.launch.py"),
         ),
     ],
     install_requires=["setuptools"],

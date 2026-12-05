@@ -22,7 +22,6 @@ def main() -> int:
                 rosbag2_py.ConverterOptions("", ""))
     types = {t.name: t.type for t in reader.get_all_topics_and_types()}
     imu, commands, diagnostics, laps, collisions, lap_times = [], [], [], [], [], []
-    first = None
     while reader.has_next():
         topic, raw, t = reader.read_next()
         if topic not in (IMU, "/mpc/drive_command", "/mpc/diagnostics", "/autodrive/roboracer_1/lap_count",

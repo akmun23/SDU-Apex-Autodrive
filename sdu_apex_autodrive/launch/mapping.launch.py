@@ -14,6 +14,8 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import ComposableNodeContainer, Node
 from launch_ros.descriptions import ComposableNode
 
+from sdu_apex_autodrive.runtime_launch import actuator_node, bridge_node, odometry_node
+
 
 def generate_launch_description():
     integration = get_package_share_directory("sdu_apex_autodrive")
@@ -35,11 +37,7 @@ def generate_launch_description():
         RegisterEventHandler(OnProcessExit(target_action=supervisor,
             on_exit=[EmitEvent(event=Shutdown(reason="Mapping supervisor finished"))])),
         supervisor,
-        Node(
-            package="sdu_apex_autodrive",
-            executable="autodrive_bridge_40hz",
-            name="autodrive_bridge",
-            output="screen",
+        bridge_node(
             # The official bridge also emits Unity's world-pose TF. Keep it
             # available for diagnostics but out of SLAM's sensor-derived tree.
             remappings=[
@@ -47,14 +45,7 @@ def generate_launch_description():
                 ("/tf_static", "/autodrive_ground_truth/tf_static"),
             ],
         ),
-        Node(
-            package="f1tenth_localization",
-            executable="sensor_odometry_node",
-            name="sensor_odometry",
-            output="screen",
-            parameters=[os.path.join(
-                localization, "config", "sensor_odometry.yaml")],
-        ),
+        odometry_node([os.path.join(localization, "config", "sensor_odometry.yaml")]),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(
                 slam, "launch", "online_async_launch.py")),
@@ -79,16 +70,9 @@ def generate_launch_description():
             )],
             output="screen",
         )]),
-        Node(
-            package="sdu_apex_autodrive",
-            executable="actuator_interface",
-            name="autodrive_actuator_interface",
-            output="screen",
-            parameters=[
-                os.path.join(integration, "config", "actuator_interface.yaml"),
-                # FTG's emergency result must be able to request the
-                # simulator's explicit hard-brake mode while mapping.
-                {"minimum_throttle_normalized": 0.0},
-            ],
-        ),
+        actuator_node([
+            os.path.join(integration, "config", "actuator_interface.yaml"),
+            # Mapping can explicitly request the simulator's hard brake.
+            {"minimum_throttle_normalized": 0.0},
+        ]),
     ])

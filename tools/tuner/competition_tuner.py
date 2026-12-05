@@ -12,10 +12,8 @@ import os
 from pathlib import Path
 import queue
 import re
-import signal
 import socket
 import subprocess
-import sys
 import threading
 import time
 import uuid

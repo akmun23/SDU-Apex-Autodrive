@@ -83,12 +83,6 @@ public:
                occupancy_[my * width_ + mx] == 0;
     }
 
-    /** True for in-bounds cells with occupancy >= 50. */
-    inline bool is_occupied(int mx, int my) const {
-        return is_in_bounds(mx, my) &&
-               occupancy_[my * width_ + mx] >= 50;
-    }
-
 private:
     void compute_distance_field();
     void find_free_cells();

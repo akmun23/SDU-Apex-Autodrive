@@ -64,30 +64,24 @@ if(BUILD_GPU_AMCL)
   ament_target_dependencies(gpu_amcl_cpp_node rclcpp)
 endif()
 
-add_executable(sensor_odometry_node
-  src/sensor_odometry_node.cpp
+add_library(odometry_core STATIC
   src/odometry_observer.cpp
   src/odometry_pipeline.cpp
-  src/sensor_packet_assembler.cpp
   src/plant_odometry_runtime.cpp
   ../f1tenth_mpc/src/unity_source_plant.cpp
   ../f1tenth_mpc/src/unity_source_plant_c.cpp)
-target_include_directories(sensor_odometry_node PRIVATE
-  include
-  ../f1tenth_mpc/include)
+target_include_directories(odometry_core PUBLIC include ../f1tenth_mpc/include)
+
+add_executable(sensor_odometry_node
+  src/sensor_odometry_node.cpp src/sensor_packet_assembler.cpp)
+target_link_libraries(sensor_odometry_node odometry_core)
 ament_target_dependencies(sensor_odometry_node
   rclcpp sensor_msgs nav_msgs geometry_msgs std_msgs tf2 tf2_ros
   sdu_apex_msgs)
 
 # Offline tool: replays recorded sensor packets through the same pipeline.
-add_executable(odometry_replay
-  util/odometry_replay.cpp
-  src/odometry_observer.cpp
-  src/odometry_pipeline.cpp
-  src/plant_odometry_runtime.cpp
-  ../f1tenth_mpc/src/unity_source_plant.cpp
-  ../f1tenth_mpc/src/unity_source_plant_c.cpp)
-target_include_directories(odometry_replay PRIVATE include ../f1tenth_mpc/include)
+add_executable(odometry_replay util/odometry_replay.cpp)
+target_link_libraries(odometry_replay odometry_core)
 
 add_executable(ekf_localization_node
   gpu_amcl_cpp/src/main_ekf.cpp
@@ -108,15 +102,8 @@ install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
-  ament_add_gtest(test_odometry_pipeline
-    test/test_odometry_pipeline.cpp
-    src/odometry_pipeline.cpp
-    src/odometry_observer.cpp
-    src/plant_odometry_runtime.cpp
-    ../f1tenth_mpc/src/unity_source_plant.cpp
-    ../f1tenth_mpc/src/unity_source_plant_c.cpp)
-  target_include_directories(test_odometry_pipeline PRIVATE
-    include ../f1tenth_mpc/include)
+  ament_add_gtest(test_odometry_pipeline test/test_odometry_pipeline.cpp)
+  target_link_libraries(test_odometry_pipeline odometry_core)
 endif()
 
 ament_package()

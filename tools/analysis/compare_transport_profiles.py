@@ -7,7 +7,6 @@ PhysX frames, steering limits, tire-force behavior, or control policy match.
 import argparse
 import json
 from pathlib import Path
-import sys
 
 
 def load_report(path: Path) -> dict:

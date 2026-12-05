@@ -795,7 +795,7 @@ private:
                          << "\"stale_wait_s\":" << stale_wait_s << ','
                          << "\"stale_fault_grace_s\":"
                          << state_stale_fault_grace_s_ << '}';
-                    diagnostics_worker_->enqueue(json.str());
+                    enqueue_diagnostic_stream(std::move(json));
                     last_stale_wait_diagnostic_steady_ns_ =
                         control_steady_stamp_ns;
                 }
@@ -1147,7 +1147,6 @@ private:
     double last_publication_gate_elapsed_ms_{-1.0};
     double last_middleware_publish_us_{NAN};
     int64_t last_middleware_publish_end_ns_{};
-    DiagnosticTimingSample last_diagnostic_timing_{};
     int64_t last_control_callback_start_ns_{};
     int64_t last_stale_wait_diagnostic_steady_ns_{};
     int64_t last_published_command_stamp_ns_{};

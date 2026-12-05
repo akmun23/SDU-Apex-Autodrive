@@ -2333,8 +2333,6 @@ def report_source_plant_rollout(
                 if (not 0 <= epoch < len(steering_command_by_epoch) or
                         not bridge_epoch_valid[epoch]):
                     continue
-                target_angle = (
-                    steering_command_by_epoch[epoch] * MAX_STEERING_RAD)
                 predicted_angle = _unity_vehicle_steering_angle_after(
                     start_angle, steering_command_by_epoch[epoch],
                     interval_duration_s)
