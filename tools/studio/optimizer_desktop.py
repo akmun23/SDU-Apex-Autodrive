@@ -71,6 +71,23 @@ def route_projection(routes, width, height, padding=18):
     return [(r['id'], [(width/2+(px-cx)*scale,height/2-(py-cy)*scale) for px,py in r['preview']]) for r in routes]
 
 
+def style_native(root, ttk):
+    """Use a consistent Tk theme for Studio's native controls."""
+    background = '#edf2f6'
+    style = ttk.Style(root)
+    style.theme_use('clam')
+    root.configure(background=background)
+    style.configure('.', background=background, foreground='#162838')
+    style.configure('TNotebook', borderwidth=0)
+    style.configure('TNotebook.Tab', padding=(13, 8))
+    style.map('TNotebook.Tab', background=[('selected', '#ffffff')])
+    style.configure('TButton', padding=(9, 5))
+    style.configure('Primary.TButton', background='#14607a', foreground='#ffffff')
+    style.map('Primary.TButton',
+              background=[('disabled', '#dce4ec'), ('active', '#0d4c64')],
+              foreground=[('disabled', '#596979')])
+
+
 class Window:
     def __init__(self, root, tk, ttk, filedialog, *, live=False, state_dir=None):
         self.root, self.picker = root, filedialog
@@ -83,6 +100,7 @@ class Window:
         self.closed = False
         self.paths, self.proposal, self.workspace_map = {}, None, None
         self.poll_id = None
+        style_native(root, ttk)
         root.title('Raceline Studio' if live else 'Raceline Studio · Read-only preview')
         root.minsize(720, 600)
         root.geometry('920x760')
@@ -117,7 +135,8 @@ class Window:
         ttk.Label(body, textvariable=self.message, wraplength=680).pack(anchor='w', pady=(8, 0))
 
         setup = self.map_page
-        self.practice_map = ttk.Button(setup, text='Preview bundled Practice map', command=self.preview_practice)
+        self.practice_map = ttk.Button(setup, text='Preview bundled Practice map',
+                                       style='Primary.TButton', command=self.preview_practice)
         self.practice_map.pack(anchor='w', pady=(0, 8))
         ttk.Label(setup, text='For a custom map, choose its PGM image and ROS YAML.',
                   wraplength=680).pack(anchor='w', pady=(0, 5))
@@ -127,7 +146,7 @@ class Window:
         if self.live: fields.append((SEED_FIELD,'npz'))
         for name, ext in fields:
             bar=ttk.Frame(setup); bar.pack(fill='x',pady=2)
-            self.files[name]=ttk.Button(bar,text=name+'…',command=lambda k=name,e=ext:self.choose(k,e))
+            self.files[name]=ttk.Button(bar,text=name+'...',command=lambda k=name,e=ext:self.choose(k,e))
             self.files[name].pack(side='left')
             self.file_labels[name]=tk.StringVar(value='Not selected')
             ttk.Label(bar, textvariable=self.file_labels[name], anchor='w').pack(
@@ -153,7 +172,8 @@ class Window:
         self.dir_box.bind('<<ComboboxSelected>>',self.route_changed)
         self.actions = {}
         if live:
-            self.prepare_button = ttk.Button(setup, text='Prepare inputs', command=self.prepare)
+            self.prepare_button = ttk.Button(setup, text='Prepare inputs',
+                                             style='Primary.TButton', command=self.prepare)
             self.prepare_button.pack(anchor='w', pady=(6, 0))
             self.build_run_tab(tk, ttk)
 

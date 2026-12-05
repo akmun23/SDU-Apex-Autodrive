@@ -128,6 +128,7 @@ class DummyRoot(DummyWidget):
 def widget_boundary(monkeypatch):
     import tkinter as tk
     from tkinter import ttk
+    monkeypatch.setattr(app, 'style_native', lambda *_: None)
     monkeypatch.setattr(tk,'Tk',DummyRoot)
     monkeypatch.setattr(tk,'StringVar',DummyValue)
     monkeypatch.setattr(tk,'DoubleVar',DummyValue)

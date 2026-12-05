@@ -18,11 +18,13 @@ class WorkspaceTab:
         self.path = None
         self.results = queue.Queue()
         self.closed = False
-        ttk.Label(parent, text='Choose a project folder to browse maps, recordings and results.',
-                  wraplength=680).pack(anchor='w')
+        hint = ('Choose a project folder to browse files or enable the optimizer. '
+                'For a quick preview, open Map & setup.' if enable_optimizer else
+                'Choose a project folder to browse files, or open Map preview directly.')
+        ttk.Label(parent, text=hint, wraplength=680).pack(anchor='w')
         toolbar = ttk.Frame(parent)
         toolbar.pack(fill='x', pady=8)
-        self.select = ttk.Button(toolbar, text='Choose folder…', command=self.choose)
+        self.select = ttk.Button(toolbar, text='Choose folder...', style='Primary.TButton', command=self.choose)
         self.refresh = ttk.Button(toolbar, text='Refresh', command=self.rescan)
         self.select.pack(side='left', padx=(0, 5))
         self.refresh.pack(side='left')
@@ -32,14 +34,15 @@ class WorkspaceTab:
 
         self.location = tk.StringVar()
         ttk.Label(parent, textvariable=self.location, wraplength=680).pack(anchor='w')
-        self.status = tk.StringVar()
+        self.status = tk.StringVar(value='Project folders can contain maps/, replays/, racelines/, jobs/ and reports/.')
         ttk.Label(parent, textvariable=self.status, wraplength=680).pack(anchor='w')
-        self.choice = ttk.Combobox(parent, state='readonly')
+        self.asset_panel = ttk.Frame(parent)
+        self.choice = ttk.Combobox(self.asset_panel, state='readonly')
         self.choice.pack(fill='x', pady=(10, 4))
         self.choice.bind('<<ComboboxSelected>>', lambda _: self.show())
         self.detail = tk.StringVar()
-        ttk.Label(parent, textvariable=self.detail, wraplength=680).pack(anchor='w')
-        self.open_button = ttk.Button(parent, text='Open selected item', command=self.open_selected)
+        ttk.Label(self.asset_panel, textvariable=self.detail, wraplength=680).pack(anchor='w')
+        self.open_button = ttk.Button(self.asset_panel, text='Open selected item', command=self.open_selected)
         self.open_button.pack(anchor='w', pady=(6, 0))
         self.show()
 
@@ -109,6 +112,10 @@ class WorkspaceTab:
 
     def show(self):
         asset = self.current()
+        if self.workspace is not None and self.workspace.assets:
+            self.asset_panel.pack(fill='x')
+        else:
+            self.asset_panel.pack_forget()
         self.select.state(['disabled'] if self.request is not None else ['!disabled'])
         self.refresh.state(['!disabled'] if self.path is not None and self.request is None else ['disabled'])
         can_open = asset is not None and (asset.zone == 'maps' or is_mcap(asset))
