@@ -125,16 +125,7 @@ def budget_increase_only(previous, requested):
     return a == b and all(requested.get(k, 50) >= previous.get(k, 50) for k in keys)
 
 
-def quality_search_update_only(previous, requested):
-    """Migrate search objectives while requiring identical map/source/seed inputs."""
-    keys = ('command_objective_scaling', 'equal_time_search')
-    return (any(previous.get(k) != requested.get(k) for k in keys) and
-            requested.get('equal_time_search') in ('clearance-smooth-v3','causal-control-basin-v4') and
-            budget_increase_only({k:v for k,v in previous.items() if k not in keys},
-                                 {k:v for k,v in requested.items() if k not in keys}))
-
-
-# Scope here is the legacy worker's raw producer evidence, never admission
+# Scope here is the campaign's raw producer evidence, never admission
 # into staged_phase_dispatch. An IPOPT exit code is not an independent
 # conclusion about the feasibility of a goal or another search basin.
 _LIMIT_REASONS = {
@@ -186,7 +177,7 @@ def _observe_campaign_stop(state, incumbent_hash):
             caps[reason] = caps.get(reason, 0) + 1
     predictor = state.get('time_predictions', {}).get(incumbent_hash)
     reason = _producer_stop(predictor)
-    return dict(schema='sdu-legacy-search-stop-observation/v1',
+    return dict(schema='sdu-campaign-stop-observation/v1',
                 incumbent_sha256=incumbent_hash,
                 scope='local-command-starts-and-parent-predictor',
                 attempted_count=len(attempts), limited_counts=caps,
@@ -196,11 +187,7 @@ def _observe_campaign_stop(state, incumbent_hash):
 
 
 def reopen_budget_limited_attempts(state, previous, requested):
-    """Retry stopped primals only for their increased cap or an eligible new objective."""
-    # The caller must pass the existing campaign contract/migration checks first.
-    # An equal-time policy-only edit does not alter this command OCP objective.
-    migrated = (quality_search_update_only(previous, requested) and
-                previous.get('command_objective_scaling') != requested.get('command_objective_scaling'))
+    """Retry stopped primals when their solver budget increases."""
     retained = []
     for attempt in state['attempts']:
         path = Path(attempt['report'])
@@ -208,7 +195,7 @@ def reopen_budget_limited_attempts(state, previous, requested):
         stop = _producer_stop(report)
         budget_key = _RETRY_CAP.get(stop)
         if (not attempt['certified'] and budget_key is not None and
-                (migrated or requested[budget_key] > previous.get(budget_key, 50))):
+                requested[budget_key] > previous.get(budget_key, 50)):
             seed = path.with_name('best_iterate.npz')
             if not seed.exists():
                 seed = path.with_name('witness.npz')
@@ -570,18 +557,9 @@ def run_campaign(*, repo, seed, map_path, output, target_seconds=4.7,
         if resume:
             state = json.loads(state_path.read_text())
             previous_contract = dict(state['contract'])
-            # A missing margin field denotes the 5 cm default.
-            previous_contract.setdefault('required_margin_m', .05)
             if previous_contract != contract:
-                objective_update = quality_search_update_only(previous_contract, contract)
-                if not (budget_increase_only(previous_contract, contract) or objective_update):
+                if not budget_increase_only(previous_contract, contract):
                     raise ValueError('campaign source/map/settings changed; create a new campaign')
-                if objective_update:
-                    state.setdefault('search_updates', []).append(dict(
-                        previous=state['contract'], requested=contract, epoch_s=time.time()))
-                    state['elite_first_done'] = False
-                    if state['status']=='plateau':
-                        state['status']='running'
                 state.setdefault('budget_updates', []).append(dict(
                     previous=state['contract'], requested=contract, epoch_s=time.time()))
                 state['contract'] = contract
@@ -703,8 +681,7 @@ def run_campaign(*, repo, seed, map_path, output, target_seconds=4.7,
                         save()
                         event('solve', key=key, refinement=refinement,
                               target_lap_s=count*.025, output=str(destination))
-                        report = solve(repo=repo, checkpoint=None, mesh=None, audit=None,
-                            map_path=map_path, output=destination, count=count,
+                        report = solve(repo=repo, map_path=map_path, output=destination, count=count,
                             iterations=iterations,
                             cpu_seconds=1.e20 if scout_cpu_seconds is None else scout_cpu_seconds,
                             command_seed=start,

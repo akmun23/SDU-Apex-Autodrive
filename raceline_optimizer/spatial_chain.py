@@ -218,13 +218,8 @@ def run_chain(*, repo, witness, binding, binding_sha256, output, minimum,
     expected = dict(binding=binding, binding_sha256=binding_sha256, policy_report=root_report)
     source = preflight(repo=repo, witness=witness, map_path=map_path, expected_contract=expected, **caps)
     anchor = read(binding)
-    # Strictly equal, not merely a non-weaker override. Require the modern
-    # externally pinned full source/native gate for any unattended handoff.
-    from spatial_producer import EXTRA_GATE_FILES
-    gates = anchor.get('gate_file_sha256') or {}
-    if (anchor.get('required_margin_m') != margin or anchor.get('rear_slip_limit') != rear_slip_limit
-            or not EXTRA_GATE_FILES <= gates.keys()):
-        raise ValueError('Practice chain needs the full current gate and exactly the sealed policy')
+    if anchor.get('required_margin_m') != margin or anchor.get('rear_slip_limit') != rear_slip_limit:
+        raise ValueError('Practice chain requires the exact sealed policy')
     code = tuple(Path(__file__).with_name(name) for name in (
         'spatial_chain.py', 'spatial_producer.py', 'spatial_producer_geometry.py',
         'spatial_producer_projection.py', 'spatial_producer_portfolio.py'))
@@ -498,7 +493,7 @@ def run_chain(*, repo, witness, binding, binding_sha256, output, minimum,
                 if adaptive and turn['method']!='cuts' and seed_sha!=parent['sha256']:
                     raise ValueError('adaptive Practice parent changed before solver')
                 if not resumed_producer:
-                    solve(repo=repo,checkpoint=None,mesh=None,audit=None,map_path=map_path,
+                    solve(repo=repo,map_path=map_path,
                           output=stage,count=turn['count'],command_seed=seed,workers=1,
                           iterations=turn.get('iterations',12),cpu_seconds=turn.get('cpu_seconds',8.),
                           shorten_packet=turn['method']=='drop',recondition_seed=turn['method']=='settled',

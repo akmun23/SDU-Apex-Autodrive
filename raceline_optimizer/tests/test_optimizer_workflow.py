@@ -1,5 +1,4 @@
 """Optimizer workflows for map input, checkpoint recovery and certified exports."""
-import hashlib
 import json
 from pathlib import Path
 
@@ -10,8 +9,6 @@ import yaml
 import track_optimizer as optimizer
 from command_campaign import run_campaign
 from command_ocp import save_command_checkpoint
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 def input_map(tmp_path):
@@ -272,66 +269,22 @@ def test_existing_campaign_is_never_overwritten_and_source_changes_fail_closed(c
         run_campaign(**changed, solve=solve, certify=checked, resume=True)
 
 
-def test_exact_research_bytes_preserve_the_old_private_job_resume_pin(tmp_path, monkeypatch):
+def test_studio_campaign_resume_rejects_changed_optimizer_code(tmp_path, monkeypatch):
     import optimizer_input_campaign as app
 
-    # Restore byte identity, not an exception to the existing code pin.
-    restored = {'start_diversity.py':'a8d56c7996ff10a1fc48eb687b8fc3a577739fa43d2c9410a270d4eaa2a70e15',
-                'start_selection_ab.py':'1f570aef380676aeb66ecf587f0dc5bea7badc8fc316ecc8feb3b45bd545e482'}
-    for name,pin in restored.items():
-        assert hashlib.sha256((ROOT/name).read_bytes()).hexdigest()==pin
-    package_root=ROOT.parent
-    pgm=package_root/'f1tenth_planning/maps/practice.pgm'
-    upload=(pgm.read_bytes(),pgm.with_suffix('.yaml').read_bytes())
-    # Virtual checkout closure for the exact mode transition; never delete from
-    # the real checkout. The real manager builds and validates all manifests.
-    source=tmp_path/'source'
-    paths={p.relative_to(package_root) for p in ROOT.glob('*.py')}
-    paths.update(map(Path,app.SOURCE_FILES))
-    paths.update((Path('raceline_optimizer/command_ocp_kernel.cpp'),
-                  Path('raceline_optimizer/clearance_policy.json')))
-    for name in paths:
-        dst=source/name
-        dst.parent.mkdir(parents=True,exist_ok=True)
-        dst.write_bytes((package_root/name).read_bytes())
-    monkeypatch.setattr(app,'HERE',source/'raceline_optimizer')
-    monkeypatch.setattr(app,'REPO',source)
-    pinned_code=app._files_digest()
-    started=[]
-    def record_spawn(manager,fd,token):
-        started.append((manager.root,token))
-    def no_native(*a,**kw):
-        pytest.fail('must not launch a process in the compatibility regression')
-    monkeypatch.setattr(app.InputCampaignManager,'_spawn',record_spawn)
-    monkeypatch.setattr(app.subprocess,'Popen',no_native)
+    pgm = Path(__file__).resolve().parents[2]/'f1tenth_planning/maps/practice.pgm'
+    campaign = app.InputCampaignManager(tmp_path/'studio-project')
+    campaign.create(pgm.read_bytes(), pgm.with_suffix('.yaml').read_bytes(), direction='clockwise')
+    started = []
+    monkeypatch.setattr(app.InputCampaignManager, '_spawn',
+                        lambda self, fd, token: started.append(token))
+    campaign.action('start')
+    assert campaign.status()['phase'] == 'paused'
+    files = [campaign.state, campaign.bundle/'manifest.json', campaign.job/'clock.json']
+    saved = [path.read_bytes() for path in files]
 
-    old=app.InputCampaignManager(tmp_path/'old-private-job')
-    ready=old.create(*upload,direction='clockwise')
-    assert ready['phase']=='ready'
-    original_manifest=(old.bundle/'manifest.json').read_bytes()
-    assert app.read_json(old.bundle/'manifest.json')['code']==pinned_code
-    old.action('start')
-    assert len(started)==1 and old.status()['phase']=='paused'
-    original_state=old.state.read_bytes()
-    original_clock=(old.job/'clock.json').read_bytes()
-
-    # Exact PR32 change to the globbed inputs: only these two were removed.
-    for name in restored:
-        (app.HERE/name).unlink()
-    assert app._files_digest()!=pinned_code
-    reopened=app.InputCampaignManager(old.root)
-    with pytest.raises(ValueError,match='optimizer changed; prepare a new revision'):
-        reopened.action('resume')
-    assert len(started)==1 and reopened.state.read_bytes()==original_state
-    assert (reopened.bundle/'manifest.json').read_bytes()==original_manifest
-    assert (reopened.job/'clock.json').read_bytes()==original_clock
-
-    for name in restored:
-        (app.HERE/name).write_bytes((ROOT/name).read_bytes())
-    assert app._files_digest()==pinned_code
-    result=app.InputCampaignManager(old.root).action('resume')
-    assert result['phase']=='running' and result['id']==ready['id']
-    assert len(started)==2
-    assert (reopened.bundle/'manifest.json').read_bytes()==original_manifest
-    assert (reopened.job/'clock.json').read_bytes()==original_clock
-    assert not list(reopened.work.iterdir()) and not (reopened.engine/'build_task').exists()
+    monkeypatch.setattr(app, '_files_digest', lambda: '0' * 64)
+    with pytest.raises(ValueError, match='optimizer changed; prepare a new revision'):
+        app.InputCampaignManager(campaign.root).action('resume')
+    assert len(started) == 1
+    assert [path.read_bytes() for path in files] == saved

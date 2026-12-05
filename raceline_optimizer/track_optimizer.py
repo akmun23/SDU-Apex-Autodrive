@@ -26,7 +26,7 @@ import yaml
 from scipy.interpolate import CubicSpline
 
 from command_campaign import run_campaign, unused_directory, budget_increase_only
-from search_status_observation import summarize_legacy_track
+from search_status_observation import summarize_track_stop
 from command_ocp import (certify_witness, production_command_map, save_command_checkpoint,
                          save_json_checkpoint, solve_witness, witness_quality, quality_key,
                          reported_clearance_cuts, validate_margin, validate_rear_slip_limit)
@@ -98,20 +98,6 @@ def default_output(image, config):
     return REPO/'live_runs'/f'optimizer_{Path(image).stem}_{key}'
 
 
-def approved_search_code_update(previous, requested):
-    '''An explicit algorithm-only update may resume with unchanged physics.
-
-    No map, source, seed, direction or numerical configuration other than
-    increasing solver budgets can change. The migration is durably audited.
-    '''
-    before = {k:v for k,v in previous.items()
-              if k != 'optimizer_sha256'}
-    after = {k:v for k,v in requested.items()
-             if k != 'optimizer_sha256'}
-    return (previous.get('optimizer_sha256') != requested.get('optimizer_sha256')
-            and budget_increase_only(before, after))
-
-
 def implementation_digest():
     root = Path(__file__).resolve().parent
     digest = hashlib.sha256()
@@ -119,7 +105,6 @@ def implementation_digest():
                  root/'equal_time_refinement.py', root/'steering_seed.py',
                  root/'rigid_pose_polish.py', root/'adaptive_corner_search.py',
                  root/'map_track.py', root/'min_curvature_seed.py', root/'plant_library.py',
-                 root/'path_frame.py', root/'command_realizability.py',
                  root.parent/'tools/raceline/build_mapped_raceline.py',
                  root/'clearance_policy.json', root/'search_status_observation.py'):
         digest.update(path.name.encode())
@@ -400,11 +385,6 @@ def publish_best(output, witness, lap_s, state, *, source_digest,
     state.update(best_lap_s=lap_s, best_manifest=str(directory/'manifest.json'))
 
 
-def require_clockwise(witness):
-    """Choose the map-only default; prefer a verified Unity reference on IROS."""
-    return require_travel_orientation(witness, -1)
-
-
 def geometry_starts(map_yaml, output, directions, cancel, margin=.05, map_route=None):
     """Extract the map centerline, then vary curvature/length initialization."""
     spec = importlib.util.spec_from_file_location('mapped_raceline', REPO/'tools/raceline/build_mapped_raceline.py')
@@ -454,7 +434,7 @@ def run_track(*, image, metadata, config, output, workers=8, iterations=1500,
               phases=4, refinements=6, stagnation_iterations=250, prepare_only=False,
               bootstrap_only=False, cancel=None, driving_reference=None, hybrid_time=False,
               command_seed=None, elite_refinements=2, elite_first=True,
-              allow_search_code_update=False, time_sectors=1,
+              time_sectors=1,
               adaptive_regions=8, margin=.05, rear_slip_limit=None,
               approved_route=None, route_sha256=None, route_direction=None, route_gates=None):
     map_route = None
@@ -508,24 +488,10 @@ def run_track(*, image, metadata, config, output, workers=8, iterations=1500,
         schema='sdu-map-optimizer/v1', contract=contract, best_lap_s=None,
         best_manifest=None, starts={}, status='running', source_only=True,
         global_minimum_proven=False, runtime_promoted=False)
-    state['contract'].setdefault('required_margin_m', .05)
     if state['contract'] != contract:
         previous = state['contract']
-        code_migration = approved_search_code_update(previous, contract)
-        if not (budget_increase_only(previous, contract) or
-                (allow_search_code_update and code_migration)):
-            raise ValueError('map/source/settings changed; choose a new output directory '
-                             'or explicitly approve an algorithm-only update')
-        if code_migration:
-            state.setdefault('search_code_migrations', []).append(dict(
-                previous_optimizer_sha256=previous['optimizer_sha256'],
-                requested_optimizer_sha256=contract['optimizer_sha256'],
-                previous_budget=dict(iterations=previous['iterations'],
-                                     stagnation_iterations=previous['stagnation_iterations']),
-                new_budget=dict(iterations=iterations,
-                                stagnation_iterations=stagnation_iterations),
-                reason='explicit search algorithm update with unchanged vehicle/map',
-                epoch_s=time.time()))
+        if not budget_increase_only(previous, contract):
+            raise ValueError('map/source/settings changed; choose a new output directory')
         state.setdefault('budget_updates', []).append(dict(
             previous=previous, requested=contract, epoch_s=time.time()))
         state['contract'] = contract
@@ -629,7 +595,7 @@ def run_track(*, image, metadata, config, output, workers=8, iterations=1500,
                                                  seed=str(seed), cuts=sorted(cuts))
                         event('periodic_bootstrap', active_start=name, intervals=count,
                               trial_lap_s=count*DT, initializer=str(seed), repair=repair)
-                        report = solve_witness(repo=REPO, checkpoint=None, mesh=None, audit=None,
+                        report = solve_witness(repo=REPO,
                             map_path=bundled_image, output=destination, count=count,
                             iterations=iterations, cpu_seconds=1.e20, command_seed=seed,
                             workers=workers, clearance_cuts=sorted(cuts),
@@ -682,7 +648,7 @@ def run_track(*, image, metadata, config, output, workers=8, iterations=1500,
                     'search_domain_reached' if any(v.get('campaign_status') ==
                         'search_domain_reached' for v in state['starts'].values()) else 'plateau')
         event('finished', status=terminal,
-              search_observation=summarize_legacy_track(terminal, search_reports))
+              search_observation=summarize_track_stop(terminal, search_reports))
         return state
     except KeyboardInterrupt:
         event('interrupted', status='interrupted')
@@ -754,16 +720,11 @@ def main():
                         help='Absolute rear WheelHit lateral slip at every 1 ms tick (default off)')
     parser.add_argument('--elite-refinements', type=int, default=2,
                         help='equal-time clearance/archive attempts after all faster starts fail')
-    parser.add_argument('--allow-search-code-update', action='store_true',
-                        help='explicitly audit and resume an optimizer-only code update '
-                             'with identical map, source, seed and nondecreasing budgets')
     parser.add_argument('--adaptive-regions', type=int, default=8,
                         help='number of checkpointed, feedback-driven local corner starts')
     parser.add_argument('--no-elite-first', dest='elite_first', action='store_false',
                         help='defer equal-time diversification until the first plateau')
     parser.set_defaults(elite_first=True)
-    parser.add_argument('--private-native-prebuild', action='store_true',
-                        help='try a verified one-shot native build in a fresh private (0700) checkout')
     parser.add_argument('--prepare-only', action='store_true')
     parser.add_argument('--bootstrap-only', action='store_true')
     parser.add_argument('--time-sectors', type=int, default=12,
@@ -786,22 +747,17 @@ def main():
         parser.error('invalid solver search settings')
     image, metadata, config = resolve_map(args.map, args.yaml)
     driving_reference = args.driving_reference
-    recorded_lap = REPO/'live_runs/iros_mpc_initial_20261029_02/raceline.csv'
-    if (driving_reference is None and image.stem == 'competition'
-            and recorded_lap.is_file()):
-        # A recorded simulator lap of the IROS track fixes the driving direction.
-        driving_reference = recorded_lap
-    if driving_reference is not None:
-        verified = verified_unity_direction(driving_reference)
-        # Never resume the geometrically opposite archived campaign.
-        output = (args.output or (default_output(image, config).with_name(
-            default_output(image, config).name+'_unity_'+verified['sha256'][:10]))).resolve()
-    else:
-        output = (args.output or default_output(image, config)).resolve()
-    if args.command_seed is not None and args.output is None:
-        output = output.with_name(output.name+'_seed_'+file_hash(args.command_seed)[:10])
-    if args.hybrid_time_search and args.output is None:
-        output = output.with_name(output.name+'_hybrid')
+    if driving_reference is None and image == REPO/'f1tenth_planning/maps/competition.pgm':
+        driving_reference = REPO/'f1tenth_planning/trajectories/competition/raceline.csv'
+    verified = verified_unity_direction(driving_reference) if driving_reference else None
+    output = args.output.resolve() if args.output else default_output(image, config)
+    if args.output is None:
+        if verified:
+            output = output.with_name(output.name+'_unity_'+verified['sha256'][:10])
+        if args.command_seed is not None:
+            output = output.with_name(output.name+'_seed_'+file_hash(args.command_seed)[:10])
+        if args.hybrid_time_search:
+            output = output.with_name(output.name+'_hybrid')
     if args.describe:
         print(json.dumps(dict(output=str(output), image=str(image), metadata=str(metadata),
             unit='sdu-track-optimizer-'+hashlib.sha256(str(output).encode()).hexdigest()[:12])))
@@ -815,9 +771,6 @@ def main():
                 time.sleep(2.)
         except KeyboardInterrupt:
             return 0
-    if args.private_native_prebuild:
-        from private_native_build import prepare_private_native
-        print(json.dumps(dict(event='private_native_prebuild', **prepare_private_native(REPO))),flush=True)
     stop = [False]
     def interrupted(signum, frame):
         stop[0] = True
@@ -829,7 +782,6 @@ def main():
             refinements=args.refinements, stagnation_iterations=args.stagnation_iterations,
             elite_refinements=args.elite_refinements, elite_first=args.elite_first,
             adaptive_regions=args.adaptive_regions,
-            allow_search_code_update=args.allow_search_code_update,
             prepare_only=args.prepare_only, bootstrap_only=args.bootstrap_only,
             driving_reference=driving_reference,
             hybrid_time=args.hybrid_time_search, time_sectors=args.time_sectors,

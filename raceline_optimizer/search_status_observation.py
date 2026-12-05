@@ -1,7 +1,7 @@
 """Presentation-only observations, never a phased-policy receipt or an action."""
 import re
 
-_OBS_SCHEMA = 'sdu-legacy-search-stop-observation/v1'
+_OBS_SCHEMA = 'sdu-campaign-stop-observation/v1'
 _TRACK_SCHEMA = 'sdu-track-search-observation/v1'
 _SCOPE = 'local-command-starts-and-parent-predictor'
 _BUDGET = {'iteration_limit', 'cpu_limit', 'wall_limit', 'stagnation_limit'}
@@ -30,7 +30,7 @@ def _campaign_stop(raw):
     return set(counts) | ({predictor} if predictor is not None else set())
 
 
-def summarize_legacy_track(terminal, reports):
+def summarize_track_stop(terminal, reports):
     """Project only a bounded set of reasons; omit paths, hashes and raw messages."""
     reasons = set()
     invalid = False
@@ -42,7 +42,7 @@ def summarize_legacy_track(terminal, reports):
         except ValueError:
             invalid = True
     if terminal not in _TERMINAL:
-        raise ValueError('not a legacy track stop')
+        raise ValueError('unknown track stop')
     return dict(schema=_TRACK_SCHEMA, terminal=terminal,
                 producer_reasons=sorted(reasons) if not invalid else [],
                 invalid_observation=invalid)
@@ -61,7 +61,7 @@ def _track_reasons(summary, stage):
     return set(reasons) if sorted(set(reasons)) == reasons else None
 
 
-def legacy_display(phase, stage, summary):
+def display_track_stop(phase, stage, summary):
     """Compact status-card payload; no Resume authorization or proof fields."""
     if phase == 'paused':
         return dict(code='interrupted_unknown', reasons=[])

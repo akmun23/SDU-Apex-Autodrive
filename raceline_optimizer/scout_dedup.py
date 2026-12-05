@@ -77,7 +77,7 @@ def prepared_fingerprint(states, controls, state_scales, control_scales, grid, m
     map_path = Path(map_path)
     metadata(dict(policy=policy, coding={name: hashlib.sha256(
         (source_dir/name).read_bytes()).hexdigest() for name in (
-            'command_ocp.py', 'optimizer_solver.py', 'map_track.py', 'path_frame.py',
+            'command_ocp.py', 'optimizer_solver.py', 'map_track.py',
             'plant_library.py', 'scout_dedup.py')},
         raster=hashlib.sha256(map_path.read_bytes()).hexdigest(),
         yaml=(hashlib.sha256(map_path.with_suffix('.yaml').read_bytes()).hexdigest()

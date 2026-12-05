@@ -18,17 +18,14 @@ import os
 from pathlib import Path
 import subprocess
 import time
-from types import SimpleNamespace
 import warnings
 
 import casadi as ca
 import numpy as np
 
 from scout_dedup import native_backend_identity, prepared_fingerprint
-from command_realizability import periodic, time_grid
 from map_track import (MapGrid, _FOOTPRINT_LOCAL, _FOOTPRINT_UNSAMPLED_CORRECTION,
                        CLEARANCE_NUMERICAL_TOLERANCE_M, clearance_passes)
-from path_frame import path_frame_numpy
 from plant_library import SourcePlant
 from optimizer_solver import solve_with_controlled_stop
 
@@ -231,52 +228,6 @@ def production_command_map(repo: Path, build: Path):
             str(files[0]), str(files[1]), str(files[4]), '-o', str(temporary)], check=True)
         os.replace(temporary, library)
     return ca.external('sdu_command_step', str(library)), digest.hexdigest()
-
-
-def load_seed(checkpoint, mesh, audit, count, repo):
-    with np.load(checkpoint, allow_pickle=False) as source:
-        old = np.asarray(source['state_x'])
-        station = np.asarray(source['sample_s'])
-        length = float(np.sum(source['phase_lengths_m']))
-        lap = float(source['predicted_lap_time_s'])
-        throttle = np.asarray(source['throttle_norm']).reshape(-1)
-        decisions = np.asarray(source['decision_x'])
-    table = np.loadtxt(mesh, delimiter=',')
-    if table.shape != (len(station), 7) or not np.allclose(station, table[:, 0], atol=1.e-7):
-        raise ValueError('source mesh differs from checkpoint')
-    track = SimpleNamespace(count=len(station), s=station, length=length,
-                            x=table[:, 1], y=table[:, 2], psi=table[:, 3])
-    with np.load(audit, allow_pickle=False) as graph:
-        if not np.array_equal(graph['decision_x'], decisions):
-            raise ValueError('NLP audit belongs to a different primal')
-        clock = time_grid(track, old, lap,
-            density=graph['node_time_density_s_per_m'], steps=graph['spatial_steps_m'])
-    query = np.arange(count)*lap/count
-    fields = np.array([periodic(clock, row, query) for row in old])
-    cx, cy, heading = path_frame_numpy(track, station)
-    yaw = np.unwrap(heading+old[1])
-    winding = round((yaw[-1]-yaw[0])/(2*math.pi))
-    if abs(winding) != 1: raise ValueError('initializer does not describe a complete track circuit')
-    poses = np.array([periodic(clock, cx-np.sin(heading)*old[0], query),
-                      periodic(clock, cy+np.cos(heading)*old[0], query),
-                      np.interp(query, clock, np.r_[yaw, yaw[0]+2*math.pi*winding])])
-    physical = np.vstack([fields[2:5], fields[5:9], fields[10:16], fields[9], np.zeros((4, count))])
-    # Reconcile jounce only for the INITIAL GUESS, not during an NLP rollout.
-    # All four histories remain independent physical shooting states.
-    plant = SourcePlant(repo, repo/'build_task/source_witness')
-    reconcile = plant.lib.unity_source_plant_reconcile_suspension_jounce_c
-    reconcile.argtypes = [C.POINTER(C.c_double), C.POINTER(C.c_int)]
-    reconcile.restype = C.c_int
-    for k in range(count):
-        raw = (C.c_double*26)(*physical[:, k], *([0.]*8))
-        initialized = C.c_int(0)
-        if not reconcile(raw, C.byref(initialized)): raise ValueError('invalid seed jounce')
-        physical[14:18, k] = list(raw)[14:18]
-    x = np.column_stack([np.vstack([poses, physical]), np.r_[poses[:, 0], physical[:, 0]]])
-    x[2, -1] += 2*math.pi*winding
-    u = np.vstack([periodic(clock, old[9], query+.5*lap/count),
-                   periodic(clock, throttle, query)])
-    return x, u, winding, lap
 
 
 def clearance_interpolant(grid):
@@ -1060,9 +1011,9 @@ def command_problem(repo, function, digest, initial_x, initial_u, winding, grid,
     return opti, x, u, fraction
 
 
-def solve_witness(*, repo, checkpoint, mesh, audit, map_path, output,
+def solve_witness(*, repo, map_path, output, command_seed,
                   count=197, iterations=80, cpu_seconds=120., margin=.05,
-                  command_seed=None, workers=8, clearance_cuts=(),
+                  workers=8, clearance_cuts=(),
                   shorten_packet=False, stagnation_iterations=0, cancel_requested=None,
                   recondition_seed=False, objective_mode='repair',
                   early_clearance_target_m=None, rear_slip_limit=None,
@@ -1080,14 +1031,10 @@ def solve_witness(*, repo, checkpoint, mesh, audit, map_path, output,
     output.mkdir(parents=True)
     function, digest = production_command_map(repo, repo/'build_task/command_ocp')
     if shorten_packet:
-        if command_seed is None:
-            raise ValueError('packet shortening requires a command witness')
         initial_x, initial_u, winding, source_lap = shorten_seed_by_packet(
             command_seed, count, function, workers)
     else:
-        initial_x, initial_u, winding, source_lap = (
-            load_command_seed(command_seed, count) if command_seed is not None else
-            load_seed(checkpoint, mesh, audit, count, repo))
+        initial_x, initial_u, winding, source_lap = load_command_seed(command_seed, count)
     conditioning = None
     if recondition_seed:
         initial_x, conditioning = recondition_command_seed(function, initial_x, initial_u, workers)
@@ -1098,8 +1045,8 @@ def solve_witness(*, repo, checkpoint, mesh, audit, map_path, output,
     # A power loss between callback checkpointing and parent-loop restart must
     # not discard the newly measured constraint. Reuse only same-map/source/
     # count/margin requests attached to this exact saved-primal directory.
-    pending = Path(command_seed).with_name('clearance_refinement.json') if command_seed else None
-    if pending is not None and pending.exists():
+    pending = Path(command_seed).with_name('clearance_refinement.json')
+    if pending.exists():
         saved = json.loads(pending.read_text())
         if (saved.get('source_plant_sha256') == digest and saved.get('intervals') == count
                 and saved.get('map_sha256') == hashlib.sha256(map_path.read_bytes()).hexdigest()
@@ -1306,14 +1253,14 @@ def solve_witness(*, repo, checkpoint, mesh, audit, map_path, output,
         solver_initialization=outcome.initialization,
         ipopt_options=outcome.options, **augmentation,
         native_variable_bounds=outcome.native_bounds,
-        jacobian_workers=workers, initializer=str(command_seed or checkpoint),
+        jacobian_workers=workers, initializer=str(command_seed),
         objective_scaling_factor=count/.001,
         stagnation_iterations=stagnation_iterations,
         initializer_strategy='drop-one-packet' if shorten_packet else 'resample-or-exact-restart',
         seed_reconditioning=conditioning,
         source_clearance_cuts=[list(item) for item in clearance_cuts],
         objective_mode=objective_mode, objective_value=objective,
-        initializer_sha256=hashlib.sha256(Path(command_seed or checkpoint).read_bytes()).hexdigest(),
+        initializer_sha256=hashlib.sha256(Path(command_seed).read_bytes()).hexdigest(),
         map_sha256=hashlib.sha256(map_path.read_bytes()).hexdigest(),
         unity_validated=False, mpc_validated=False, runtime_promoted=False,
         limitations=['Fixed trial duration, not a global minimum-time certificate.',
@@ -1551,9 +1498,9 @@ def solve_time_predictor(*, repo, command_seed, map_path, output, workers=8,
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repo-root', type=Path, default=Path(__file__).resolve().parents[1])
-    for name in ('checkpoint', 'mesh', 'audit', 'map', 'output'):
-        parser.add_argument('--'+name, type=Path, required=name in ('map', 'output'))
-    parser.add_argument('--command-seed', type=Path,
+    for name in ('map', 'output'):
+        parser.add_argument('--'+name, type=Path, required=True)
+    parser.add_argument('--command-seed', type=Path, required=True,
                         help='Resample an earlier command witness as an uncertified initializer')
     parser.add_argument('--shorten-packet', action='store_true',
                         help='Remove one source-selected packet instead of resampling all hidden history')
@@ -1584,23 +1531,18 @@ def main():
     selection = {'limited_memory_aug_solver': args.limited_memory_aug_solver} if augmentation else {}
     if args.intervals < 30 or args.iterations < 1 or args.cpu_seconds <= 0:
         parser.error('positive budgets and at least 30 intervals required')
-    if args.command_seed is None and not all((args.checkpoint, args.mesh, args.audit)):
-        parser.error('provide --command-seed or all of --checkpoint --mesh --audit')
-    if args.command_seed is not None and any((args.checkpoint, args.mesh, args.audit)):
-        parser.error('choose one initializer source, not both')
     if args.refine_clearance_passes < 0 or args.refine_clearance_passes > 10:
         parser.error('clearance refinement must be in [0,10]')
     if args.output.exists(): parser.error('output already exists')
     if args.time_predictor:
-        if args.command_seed is None or args.validate_only or args.shorten_packet:
-            parser.error('--time-predictor requires --command-seed and its own output')
+        if args.validate_only or args.shorten_packet:
+            parser.error('--time-predictor cannot be combined with --validate-only or --shorten-packet')
         solve_time_predictor(repo=args.repo_root.resolve(), command_seed=args.command_seed,
             map_path=args.map, output=args.output, workers=args.workers,
             iterations=args.iterations, resume_checkpoint=args.resume_predictor,
             margin=args.margin, rear_slip_limit=args.rear_slip_limit)
         return
     if args.validate_only:
-        if args.command_seed is None: parser.error('--validate-only requires --command-seed')
         certify_witness(args.repo_root.resolve(), args.command_seed, args.map, args.output,
                         margin=args.margin, rear_slip_limit=args.rear_slip_limit)
         return
@@ -1610,9 +1552,6 @@ def main():
                        else args.output)
         print(json.dumps(dict(clearance_refinement_pass=index, source_cuts=len(cuts))), flush=True)
         report = solve_witness(repo=args.repo_root.resolve(),
-            checkpoint=args.checkpoint if seed is None else None,
-            mesh=args.mesh if seed is None else None,
-            audit=args.audit if seed is None else None,
             map_path=args.map, output=destination,
             count=args.intervals, iterations=args.iterations, cpu_seconds=args.cpu_seconds,
             command_seed=seed, workers=args.workers, clearance_cuts=sorted(cuts),

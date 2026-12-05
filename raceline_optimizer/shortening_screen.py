@@ -16,7 +16,7 @@ import numpy as np
 from command_campaign import file_hash, unused_directory
 from command_ocp import (STATE_SCALES, certify_witness, mapped_transition, production_command_map,
                          save_command_checkpoint, validate_margin, validate_rear_slip_limit)
-from spatial_producer import (EXTRA_GATE_FILES, preflight_spatial_parent, _module_origins,
+from spatial_producer import (preflight_spatial_parent, _module_origins,
                               _require_exact_baseline_arrays)
 
 SCHEMA = 'sdu-practice-shortening-screen/v1'
@@ -250,9 +250,8 @@ def screen(*, repo_root, output, parent, margin=.05, rear_slip_limit=None, resum
             src=preflight_spatial_parent(repo=repo,witness=w,map_path=pgm,expected_contract=expected,
                                          margin=margin,rear_slip_limit=rear_slip_limit)
             sealed=read(b)
-            if (sealed.get('required_margin_m') != margin or sealed.get('rear_slip_limit') != rear_slip_limit
-                    or not EXTRA_GATE_FILES <= sealed['gate_file_sha256'].keys()):
-                raise ValueError('shortening screen requires a full current seal and exact same policy')
+            if sealed.get('required_margin_m') != margin or sealed.get('rear_slip_limit') != rear_slip_limit:
+                raise ValueError('shortening screen requires the exact sealed policy')
             candidate=(src,sealed['gate_file_sha256'])
             if gate is not None and gate!=candidate:
                 raise ValueError('screen parents have different exact physics')

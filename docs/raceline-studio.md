@@ -25,7 +25,8 @@ to check dependencies and the display without loading a solver.
 Closing Studio leaves an active worker running. To reopen its catalog, enable
 the optimizer for the same project again or launch with
 `./raceline-studio --state-dir /absolute/path/to/optimizer-v3`. Reopen the app
-to bind to a different project catalog.
+to bind to a different project catalog. After an optimizer upgrade, prepare a
+new revision. A saved command-witness NPZ can seed the new run.
 
 Use `./raceline-studio --preview` for maps, bags and trial tools without run controls,
 or `./raceline-studio --workspace-summary /path/to/project` to list files in a terminal.
