@@ -16,10 +16,9 @@ import stat
 import threading
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'raceline_optimizer'))
-from optimizer_preview_catalog import PreviewCatalog, PreviewOnlyError
 from optimizer_replay_tab import ReplayTab
 from optimizer_trial_tab import TrialTab
-from studio_workspace import discover, preview_map_pair
+from studio_workspace import discover, preview_routes
 from studio_workspace_tab import WorkspaceTab
 from studio_optimizer import ACTIONS, open_catalog, status_text
 
@@ -48,17 +47,6 @@ def map_bytes(paths):
     from optimizer_map_routes import MAX_PGM, MAX_YAML
     return (bounded_file(paths['Map image'], MAX_PGM),
             bounded_file(paths['Map metadata'], MAX_YAML))
-
-
-def preview_pair(pgm, yaml):
-    proposal = PreviewCatalog.preview(pgm, yaml)
-    if not proposal.get('routes'):
-        raise ValueError(proposal.get('route_error') or 'No supported closed route in this map.')
-    return proposal
-
-
-def prepare_preview(paths):
-    return preview_pair(*map_bytes(paths))
 
 
 def route_projection(routes, width, height, padding=18):
@@ -266,10 +254,10 @@ class Window:
             if workspace_map:
                 workspace, asset = workspace_map
                 pgm, yaml = workspace.map_payload(asset)
-                proposal = preview_map_pair(asset, pgm, yaml)
+                proposal = preview_routes(pgm, yaml, image_name=asset.members[0].name)
             else:
                 pgm, yaml = map_bytes(paths)
-                proposal = preview_pair(pgm, yaml)
+                proposal = preview_routes(pgm, yaml)
             seed = None
             if self.live and SEED_FIELD in paths:
                 from optimizer_input_campaign import MAX_SEED
@@ -527,7 +515,11 @@ def main(argv=None):
                           'incomplete_maps':workspace.incomplete_maps}, ensure_ascii=True))
         return 0
     if args.status:
-        print(json.dumps(PreviewCatalog.status(),sort_keys=True)); return 0
+        print(json.dumps({
+            'mode': 'read-only-preview', 'actions': [],
+            'catalog_open': False, 'solver_available': False,
+        }, sort_keys=True))
+        return 0
     if args.check:
         return check_installation()
     root=None

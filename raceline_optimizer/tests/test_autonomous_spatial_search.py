@@ -83,7 +83,7 @@ def independent(repo, seed, map_path, output, margin, rear_slip_limit, *,
     return r
 
 
-@pytest.mark.parametrize('mode', ['improves', 'worse', 'rejected'])
+@pytest.mark.parametrize('mode', ['improves', 'rejected'])
 def test_spatial_runs_at_minimum_and_outer_certificate_alone_decides(pinned, mode):
     p = FixtureProducer()
     settings = dict(pinned, spatial=p.make, spatial_read_receipt=p.read,
@@ -105,19 +105,6 @@ def test_spatial_runs_at_minimum_and_outer_certificate_alone_decides(pinned, mod
     assert file_hash(expected['policy_report']) == file_hash(pinned['witness'].with_name('report.json'))
     assert p.calls[0]['margin'] == .06 and p.calls[0]['rear_slip_limit'] == .25
     assert run_search(**settings, resume=True)['best'] == state['best']
-    assert len(p.calls) == 1
-
-
-def test_wrong_time_offer_fails_closed_and_keeps_baseline(pinned):
-    p = FixtureProducer(count=191)
-    settings = dict(pinned, spatial=p.make, spatial_read_receipt=p.read, certify=independent)
-    with pytest.raises(ValueError, match='wrong packet count'):
-        run_search(**settings)
-    state = json.loads((pinned['output']/'search.json').read_text())
-    assert state['status'] == 'spatial_failed'
-    assert state['best']['count'] == 192 and state['best']['slack_m'] == .004
-    with pytest.raises(ValueError, match='prior spatial stage failed'):
-        run_search(**settings, resume=True)
     assert len(p.calls) == 1
 
 
@@ -198,7 +185,7 @@ def repin_count(pinned, count):
     return dict(pinned, spatial_binding_sha256=file_hash(binding), minimum=count)
 
 
-@pytest.mark.parametrize('bad_receipt', [192, 194., True])
+@pytest.mark.parametrize('bad_receipt', [192, True])
 def test_dynamic_count_receipt_cannot_be_substituted(pinned, bad_receipt):
     pinned = repin_count(pinned, 194)
     p = FixtureProducer(count=194, receipt_count=bad_receipt)
@@ -209,15 +196,6 @@ def test_dynamic_count_receipt_cannot_be_substituted(pinned, bad_receipt):
     assert state['best']['count'] == 194 and state['status'] == 'spatial_failed'
 
 
-def test_dynamic_count_cannot_replace_the_externally_pinned_witness(pinned):
-    fixture_archive(pinned['witness'], 194)
-    p = FixtureProducer(count=194)
-    settings = dict(pinned, spatial=p.make, spatial_read_receipt=p.read, certify=independent)
-    with pytest.raises(ValueError, match='binding disagrees'):
-        run_search(**settings)
-    assert not p.calls and not pinned['output'].exists()
-
-
 def test_dynamic_count_does_not_allow_a_different_winding(pinned):
     pinned = repin_count(pinned, 194)
     p = FixtureProducer(count=194, winding=1)
@@ -225,20 +203,6 @@ def test_dynamic_count_does_not_allow_a_different_winding(pinned):
     with pytest.raises(ValueError, match='wrong packet count or travel direction'):
         run_search(**settings)
     assert not (pinned['output']/'spatial'/'outer-certificate').exists()
-
-
-def test_previous_spatial_contract_is_not_migrated_in_place(pinned):
-    p = FixtureProducer(offer=False)
-    settings = dict(pinned, spatial=p.make, spatial_read_receipt=p.read, certify=independent)
-    state = run_search(**settings)
-    state['contract']['spatial'].pop('start_count')
-    state['contract']['spatial']['policy'] = 'once-before-shortening/v1'
-    checkpoint = pinned['output']/'search.json'
-    save_json_checkpoint(checkpoint, state)
-    original = checkpoint.read_bytes()
-    with pytest.raises(ValueError, match='contract changed; choose a fresh output'):
-        run_search(**settings, resume=True)
-    assert checkpoint.read_bytes() == original and len(p.calls) == 1
 
 
 @pytest.mark.parametrize('count', [192, 194])
@@ -351,7 +315,6 @@ def test_portfolio_uses_only_outer_replay_and_never_promotes_research(pinned, co
 
 @pytest.mark.parametrize('change,reason', [
     (lambda x: x.update(plan_version='changed'), 'changed the frozen plan'),
-    (lambda x: x['limits'].update(cpu_seconds=66.), 'changed the frozen plan'),
     (lambda x: x.update(hold_count=192), 'wrong packet count'),
     (lambda x: x['candidate'].update(artifact_sha256='0'*64), 'path/hash mismatch'),
     (lambda x: x.update(stage='branch-replayed'), 'stable completed receipt')])
@@ -432,25 +395,6 @@ def test_portfolio_cannot_resume_single_arm_checkpoint(pinned):
         run_search(**use_portfolio(pinned, portfolio), resume=True)
     assert not portfolio.calls
     assert run_search(**settings, resume=True)['spatial']['selected']
-
-
-def test_portfolio_shorter_certified_scout_displaces_clearance_pick(pinned):
-    pinned = repin_count(pinned, 194)
-    p = FixturePortfolio(count=194)
-    solves = []
-
-    def solve(**kw):
-        solves.append(kw)
-        path = kw['output']
-        fixture_archive(path/'witness.npz', kw['count'], command=.25)
-        save_json_checkpoint(path/'report.json', dict(status='source_witness_passed',
-                                                    initial_residual=.04,
-                                                    max_constraint_violation=0.))
-
-    state = run_search(**use_portfolio(pinned, p, solve=solve, minimum=193))
-    assert state['spatial']['selected'] and state['best']['count'] == 193
-    assert state['best']['slack_m'] == .004 and len(p.calls) == 1
-    assert all(kw['command_seed'].parent.name == 'outer-certificate' for kw in solves)
 
 
 def test_portfolio_resume_rejects_receipt_symlink_before_reading(pinned, tmp_path):

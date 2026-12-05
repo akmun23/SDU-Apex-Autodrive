@@ -22,8 +22,4 @@ radians and normalized throttle in [0.001, 1]. The bridge executes its validated
 to the startup cost tolerance before it receives a bridge epoch. Racing solves
 use the 22 ms callback budget.
 
-```bash
-source /opt/ros/jazzy/setup.bash
-colcon build --merge-install --packages-up-to f1tenth_mpc
-ctest --test-dir build/f1tenth_mpc --output-on-failure
-```
+See [development](../docs/development.md#build-options) for the ROS 2 Humble build and test commands.

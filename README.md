@@ -14,7 +14,7 @@ offline optimizer generates minimum-time racelines using the source vehicle mode
 | Run a Practice or Competition trial | `tools/sim/run_trial.sh practice RUN_ID`. [Simulator setup, options and results](docs/trials.md) |
 | Build and run the competition stack | `tools/build_competition.sh`, then `tools/run_competition.sh`. [Competition runtime](docs/competition-runtime.md) |
 | Optimize from the terminal | `tools/raceline/run_raceline_campaign.sh MAP.yaml`. [Optimizer setup](raceline_optimizer/README.md) |
-| Tune the competition MPC in the graphical simulator | `tools/tuner/run_competition_tuner.sh`. [Tuner workflow](docs/competition-tuner.md) |
+| Tune the competition MPC in the graphical simulator | `tools/tuner/run_competition_tuner.sh`. [Tuner workflow](docs/gui-testing.md#launch-and-tune) |
 
 Studio runs the offline optimizer and reads local recordings. Use the trial
 runner for Unity execution and recording. The runtime and trial runner need
@@ -49,9 +49,8 @@ and [lap-time data](docs/data/lap_times.csv).
 
 ## Technical guides
 
-- [Architecture and runtime topic policy](docs/architecture.md)
-- [MPC design](docs/mpc.md) and [localization](docs/localization.md)
+- [Architecture, localization and runtime topic policy](docs/architecture.md)
+- [MPC design](docs/mpc.md)
 - [Mapping a track](docs/mapping.md) and [raceline optimization](docs/raceline-optimization.md)
-- [Advanced optimizer campaigns](docs/raceline-campaigns.md)
 - [Development, benchmarks and tests](docs/development.md)
-- [Graphical Unity player tests](docs/gui-testing.md) and [latency calibration](docs/latency-calibration.md)
+- [Graphical Unity tests, tuning and latency](docs/gui-testing.md)

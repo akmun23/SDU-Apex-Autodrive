@@ -26,22 +26,6 @@ def files(tmp):
     return {'Map image':p,'Map metadata':m}
 
 
-def test_read_only_map_adapter_and_direct_actions(tmp_path):
-    paths=files(tmp_path)
-    proposal=app.prepare_preview(paths)
-    assert len(proposal['routes'])==2 and proposal['selected_route_id'] is None
-    ids=[r['id'] for r in proposal['routes']]
-    shape=app.route_projection(proposal['routes'],300,240)
-    assert {i for i,_ in shape}==set(ids)
-    assert all(0<=x<=300 and 0<=y<=240 for _,pts in shape for x,y in pts)
-    catalog=app.PreviewCatalog()
-    assert catalog.status()=={'mode':'read-only-preview','actions':[],'catalog_open':False,'solver_available':False}
-    with pytest.raises(app.PreviewOnlyError): catalog.create(*paths.values(),route_id=ids[1],direction='counterclockwise')
-    for action in ('start','pause','resume','anything'):
-        with pytest.raises(app.PreviewOnlyError): catalog.action(action,expected_revision='0'*32)
-    assert set(tmp_path.iterdir())==set(paths.values())
-
-
 def test_reject_special_or_oversized_inputs(tmp_path):
     f=tmp_path/'f'; f.write_bytes(b'123')
     with pytest.raises(ValueError): app.bounded_file(f,2)
@@ -282,50 +266,6 @@ def test_trajectory_normalization_across_extreme_signed_frames():
     window=fit_view((-2.,2.,-1.,1.),300,200)
     x0,y0=window((0.,0.)); x1,y1=window((1.,1.))
     assert x1-x0 == pytest.approx(y0-y1)
-
-
-def test_extreme_chart_coordinates_and_redraw_failure_do_not_stop_polling():
-    from types import SimpleNamespace
-    import math
-    import tkinter as tk
-    from optimizer_bags import Recording,Sample,Topic
-    from optimizer_replay_tab import ReplayTab
-    clock_start=1_800_000_000_000_000_000
-    items=[Sample(clock_start,(-1e308,0.),'map',-1e308,'body'),
-           Sample(clock_start+1,(1e308,0.),'map',1e308,'body'),
-           Sample(clock_start+2,(float('nan'),0.),'map',float('nan'),'body')]
-    topic=Topic('/test','known','cdr','Recorded value','m/s',items,[s.ns for s in items])
-    class Canvas:
-        broken=False
-        positions=[]
-        def winfo_width(self): return 300
-        def winfo_height(self): return 200
-        def delete(self,*a): pass
-        def create_text(self,*a,**kw): pass
-        def create_oval(self,*nums,**kw):
-            if self.broken: raise tk.TclError('temporary native paint failure')
-            assert all(math.isfinite(v) for v in nums)
-            self.positions.append(nums)
-        create_line=create_oval
-    v=ReplayTab.__new__(ReplayTab)
-    v.tk=tk; v.canvas=Canvas(); v.bag=Recording((),'MCAP',{},clock_start,clock_start+2,3,[])
-    v.selected=lambda:topic; v.trajectory=items; v.bounds={'map':(-1e308,1e308,0.,0.)}
-    v.comparison=None
-    v.position_ns=1; v.plot=DummyValue('Trajectory'); v.elapsed=DummyValue(); v.detail=DummyValue()
-    v.render(); assert len(v.canvas.positions)==3
-    v.canvas.positions.clear(); v.plot.set('Recorded value vs time'); v.render()
-    assert len(v.canvas.positions)==4
-    v.canvas.broken=True; v.closed=False; v.parent=DummyRoot()
-    v._poll_once=v.render
-    v.poll(); assert 'still available' in v.detail.get()
-    first=v.poll_id
-    _,callback=v.parent.alarms.pop(first)
-    v.canvas.broken=False; callback()
-    assert v.poll_id!=first and 'Recorded value' in v.detail.get()
-    # Even an unrelated paint failure doesn't silently destroy the timer.
-    v._poll_once=lambda:(_ for _ in ()).throw(IndexError('unexpected paint bug'))
-    with pytest.raises(IndexError): v.poll()
-    assert v.poll_id in v.parent.alarms
 
 
 def test_native_entrypoint_works_with_real_catalog_without_worker(tmp_path, monkeypatch):

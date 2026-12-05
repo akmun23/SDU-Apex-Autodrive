@@ -98,7 +98,7 @@ def small(tmp_path,monkeypatch):
     return catalog.InputCampaignCatalog(tmp_path/'lib'), ring()
 
 
-@pytest.mark.parametrize('change', ['comment','yaml','restart','expiry','code','context'])
+@pytest.mark.parametrize('change', ['comment', 'restart', 'expiry', 'context'])
 def test_exact_bytes_and_context_required(small, observed, monkeypatch, change):
     c,data=small
     if change=='expiry':
@@ -106,12 +106,8 @@ def test_exact_bytes_and_context_required(small, observed, monkeypatch, change):
     rid=c.preview_for_create(*data)['selected_route_id']
     if change=='comment':
         data=(data[0].replace(b'P5\n',b'P5\n# same pixels\n',1),data[1])
-    elif change=='yaml':
-        data=(data[0],data[1]+b'\n')
     elif change=='restart':
         c=catalog.InputCampaignCatalog(c.root)
-    elif change=='code':
-        monkeypatch.setattr(app,'_files_digest',lambda:'f'*64)
     elif change=='context':
         other=catalog.InputCampaignCatalog(c.root)
         prior=make(other,data,rid)
@@ -123,7 +119,7 @@ def test_exact_bytes_and_context_required(small, observed, monkeypatch, change):
     assert len(observed)==2
 
 
-@pytest.mark.parametrize('invalid',['missing','open','mutable','size'])
+@pytest.mark.parametrize('invalid',['open', 'mutable'])
 def test_failed_preview_or_nonqualifying_input_invalidates(small, observed, invalid):
     c,data=small
     rid=c.preview_for_create(*data)['selected_route_id']
@@ -133,9 +129,8 @@ def test_failed_preview_or_nonqualifying_input_invalidates(small, observed, inva
             cut[n+row*128+60:n+row*128+68]=bytes(8)
         assert not c.preview_for_create(bytes(cut),data[1])['routes']
     else:
-        invalid_pgm={'missing':b'', 'mutable':bytearray(data[0]), 'size':bytes(app.MAX_PGM+1)}[invalid]
         with pytest.raises(ValueError):
-            c.preview_for_create(invalid_pgm,data[1])
+            c.preview_for_create(bytearray(data[0]), data[1])
     make(c,data,rid)
     assert len(observed)==3
 

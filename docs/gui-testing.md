@@ -1,71 +1,72 @@
-# Testing against the graphical Unity player
+# Graphical Unity testing and tuning
 
-The graphical player behaves differently from batchmode: it renders, so it competes with the
-controller for CPU and GPU, and its sensor delivery is jittery. This page describes the tools
-that run the real player without a human, and how to read their output.
+Graphical Unity can contend with the controller for CPU and GPU and deliver
+sensor packets unevenly. Keep its lap statistics separate from batchmode.
+Compare identical controller, AMCL, raceline and startup settings before
+attributing handling differences to transport.
 
-## What the GUI player does that batchmode does not
+## Launch and tune
 
-Recorded 1280×720 GUI trials show 46–51 ms request-to-recording sensor age,
-repeated IMU and encoder payloads, and gaps of 60–110 ms with a stall near
-0.35 s. At 640×480 the median is about 21 ms, versus 11 ms for the
-virtual-display batch controls. The first hairpin exposes sensitivity to the
-transport delay even in drives with few exact repeats. Check map-pose
-divergence at turn-in by removing the rigid map-to-odometry transform at 54 m
-and measuring its change through the bend. A scan can fit the occupancy grid
-as a rigid snapshot while its published pose has substantial along-track error.
-
-Use a rebuilt stack and the same competition configuration for GUI captures at
-both resolutions and for a virtual-display batch control. Compare hairpin
-clearance on the first two visits, laps, first nonlinear rejection, and the
-`/odom/bridge_request_command` trace during missed solves. The trace should
-follow the scheduled stages and
-select zero throttle after the executable prefix expires. Run the +12 ms sensor
-and actuator latency experiments separately to check delay sensitivity.
-
-## Running the player without clicking Connect
+Build the [competition image](competition-runtime.md), then start the tuner
+from a graphical Ubuntu session:
 
 ```bash
-SDU_APEX_GUI_VIRTUAL=1 SDU_APEX_GUI_AUTOCONNECT=1 tools/tuner/run_competition_gui.sh
+tools/tuner/run_competition_tuner.sh
 ```
 
-`SDU_APEX_GUI_VIRTUAL=1` starts the official player, without `-batchmode`, on a private Xvfb
-display. It renders on the GPU, but there is no desktop compositor and no vsync presentation, so
-it exercises the GUI code path and the render load, not the behaviour of a particular desktop.
-Your own desktop is not touched. `SDU_APEX_GUI_AUTOCONNECT=1` presses Connect in the player's
-left menu and retries until the bridge reports responses.
+Choose **Start Unity + MPC**, then press **Connect** in Unity. With the car
+stopped, edit the weights and select **Apply & Restart MPC**. The MPC reads
+parameters at startup, so the tuner restarts that container and keeps the
+Unity session. Reconnect Unity if the bridge drops, then use Unity's **Restart**
+to reset the car. **Stop Both** or closing the tuner stops its own containers.
 
-Without `SDU_APEX_GUI_VIRTUAL` the player opens on your desktop and the click is sent to your
-display; the pointer moves for a few seconds and keep-your-hands-off applies.
-[tools/tuner/unity_gui_click.sh](../tools/tuner/unity_gui_click.sh) can also press Reset. Reset
-drops the player's socket, so run `connect` again afterwards. A freshly started player already has
-the car at the start line and needs no reset.
+The active YAML and revision history live under
+`~/.local/share/sdu-apex/competition-tuner/`. The initial profile is
+[competition_gui.yaml](../tools/tuner/profiles/competition_gui.yaml).
+Use `--image IMAGE_TAG` to choose another controller image or `--smoke-test`
+to check container lifecycle without driving.
 
-## One experiment
+## Automate a graphical capture
 
 ```bash
 SDU_APEX_GUI_VIRTUAL=1 SDU_APEX_GUI_AUTOCONNECT=1 \
   tools/analysis/gui_transport_experiment.sh LABEL 60
 ```
 
-It starts the controller and the player, connects, records a full MCAP bag (with the MPC
-diagnostics, lap and collision topics), the bridge pipeline counters (`/odom/bridge_stats`, once a
-second), sensor timing, GPU load, CPU clocks and per-thread CPU use, and prints a summary. Output
-is written to `live_runs/gui_experiments/<time>_LABEL/`.
+The run starts the controller and graphical player, connects, and records
+a bag, bridge counters and host load under `live_runs/gui_experiments/`.
+The virtual display keeps the render workload and omits the desktop
+compositor. For the player alone, use the same environment variables with
+`tools/tuner/run_competition_gui.sh`. With a normal display, auto-connect
+moves the desktop pointer. After a Unity reset, reconnect the bridge.
 
-The bridge counters are: requests and responses per second, the number of requests still waiting
-for a response and the age of the oldest, the longest gap between responses, the time the request
-loop was late, the time spent in `emit` and in the official decoder.
-
-## Comparing settings
+For an interleaved comparison, describe the environment variables and AMCL
+particle count for each arm in a JSON spec, then run:
 
 ```bash
 tools/analysis/gui_load_study.py run SPEC.json
 tools/analysis/gui_load_study.py report SPEC.json
 ```
 
-A spec lists arms with environment variables (for example `OMP_WAIT_POLICY`) and an AMCL particle
-count; runs of different arms are interleaved. For each run
-[analyze_gui_run.py](../tools/analysis/analyze_gui_run.py) reports the driving time before the
-first failure, laps and collisions, accepted and rejected solver cycles, waits for budget,
-solve times and sensor age and gaps.
+Compare first failure, lap times, clearance at the same corner, and timing
+of scheduled or expired commands. [analyze_gui_run.py](../tools/analysis/analyze_gui_run.py)
+reports those trial and solver measurements.
+
+## Measure transport before injecting delay
+
+Capture both runs with the same
+[measure_transport_latency.py](../tools/analysis/measure_transport_latency.py)
+instrument in the sourced ROS workspace. Add `--wait-for-imu` when Unity
+requires a manual Connect.
+
+```bash
+python3 tools/analysis/measure_transport_latency.py --seconds 15 --json-output latency.json
+python3 tools/analysis/compare_transport_profiles.py --development dev.json --graphical gui.json
+```
+
+In a separate development trial, `SDU_APEX_DEV_SENSOR_DELAY_MS` and
+`SDU_APEX_DEV_ACTUATOR_DELAY_MS` accept 0–75 ms and default to zero. Sensor
+delay postpones publication, and actuator delay postpones plan availability
+at the same 40 Hz request clock. The trial records these settings in
+`latency_profile.json`. Comparable transport is one part of qualification.
+Use measured graphical laps to evaluate racing performance.

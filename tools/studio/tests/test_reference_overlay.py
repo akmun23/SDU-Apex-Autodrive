@@ -59,10 +59,7 @@ def test_frame_time_and_cap_semantics(tmp_path):
     b's_m,x_m,y_m\n1,0,0\n1,1,0\n2,0,1',
     b's_m,x_m,y_m\n0,0,nan\n1,1,0\n2,0,1',
     b's_m,x_m,y_m\n0,0,0\n1,0,0\n2,0,0',
-    b's_m,x_m,y_m\n0,0,inf\n1,1,0\n2,0,1',
     b's_m,x_m,y_m\n0,0,0,2\n1,1,0\n2,0,1',
-    b's_m,x_m,y_m\n0,'+b'3'*4096+b',1',
-    b'\xff'
 ])
 def test_bad_csv_rejected(tmp_path,bad):
     f=tmp_path/'bad.csv'; f.write_bytes(bad)

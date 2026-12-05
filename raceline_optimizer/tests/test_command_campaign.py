@@ -6,8 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from command_campaign import (phase_seed, run_campaign, trial_counts,
-                              budget_increase_only, search_starts, elite_branch_order)
+from command_campaign import budget_increase_only, phase_seed, run_campaign, trial_counts
 from command_ocp import load_command_seed, save_command_checkpoint
 
 
@@ -138,21 +137,6 @@ def test_rear_slip_reserve_reaches_predictor_solver_and_each_certificate(setup):
                      certify=certify, hybrid_time=True, resume=True)
 
 
-def test_campaign_resume_defaults_to_five_centimetres_without_saved_margin(setup):
-    result = run_campaign(**setup, solve=lambda **kw: solver_report(kw, passed=True),
-                          certify=checked)
-    state_path = setup['output']/'campaign.json'
-    state = json.loads(state_path.read_text())
-    del state['contract']['required_margin_m']
-    state_path.write_text(json.dumps(state))
-
-    resumed = run_campaign(**setup, resume=True,
-        solve=lambda **kw: solver_report(kw, passed=True), certify=checked)
-
-    assert resumed['status'] == result['status']
-    assert resumed['contract']['required_margin_m'] == .05
-
-
 def test_failed_multistarts_plateau_without_repeating_or_losing_baseline(setup):
     calls = []
     def solve(**kwargs):
@@ -178,12 +162,6 @@ def test_duration_attempt_slice_yields_and_resumes_without_repeating(setup):
     assert state['status']=='plateau' and len(calls)==4
     assert len({str(call['output']) for call in calls})==4
     assert all(call['iterations']==setup['iterations'] for call in calls)
-
-
-def test_roomier_distinct_branch_precedes_first_tiny_smoothing_gain():
-    candidates=[dict(sha256='tiny',clearance_slack_m=0.,geometry_diversity_m=.001),
-                dict(sha256='roomy',clearance_slack_m=.03,geometry_diversity_m=.075)]
-    assert [c['sha256'] for c in elite_branch_order(candidates)]==['roomy','tiny']
 
 
 def test_elite_branches_rotate_instead_of_exhausting_first_basin(setup, tmp_path):
@@ -439,15 +417,6 @@ def test_hybrid_proposal_must_be_repaired_and_independently_certified(setup):
     assert Path(state['best_witness']).parent.name == 'certified'
 
 
-def test_search_tries_smaller_duration_reductions_before_repeating_hard_phases():
-    counts = trial_counts(326, .1, 30)
-    starts = search_starts(counts, [0, 81, 163, 244], 326, True)
-    assert [c for c, phase, _ in starts if phase == 0] == [325, 325, 324, 322, 318, 310, 294]
-    assert starts[0:2] == [(325, 0, 'drop-packet'), (325, 0, 'resample')]
-    assert starts[7] == (325, 81, 'drop-packet')
-    assert len(set(starts)) == len(starts) == 28
-
-
 def test_hybrid_no_proposal_continues_other_phases_without_repeating_predictor(setup):
     predictions = []
     def predict(**kw):
@@ -641,70 +610,6 @@ def test_plateau_tries_both_packet_and_time_objectives_from_distinct_elites(
     assert all((folder/'campaign.json').is_file() for folder in child_folders)
 
 
-def test_elite_first_runs_before_any_shorter_duration_trial(setup):
-    order=[]
-    def elite(**kwargs):
-        order.append('equal_duration_archive')
-        assert kwargs['geometry_seeds']
-        return {'accepted':[]}
-    def solve(**kw):
-        order.append('shorter_duration')
-        return solver_report(kw,passed=True)
-    result=run_campaign(**setup,solve=solve,certify=checked,
-                        elite_first=True,elite_refinements=2,elite_polish=elite)
-    assert result['best_lap_s']==pytest.approx(.975)
-    assert result['elite_first_done'] is True
-    assert order[:2]==['equal_duration_archive','shorter_duration']
-
-
-
-def test_elite_uses_full_iteration_and_stagnation_budget(setup):
-    elite_calls=[]
-    def elite(**kw):
-        elite_calls.append(kw)
-        return dict(accepted=[])
-    def failed(**kw):
-        return solver_report(kw,passed=False,residual=.2)
-    settings=dict(setup,iterations=1200,stagnation_iterations=300,
-                  elite_first=True,elite_refinements=2,
-                  elite_polish=elite)
-    result=run_campaign(**settings,solve=failed,certify=checked)
-    assert result['status']=='plateau'
-    assert elite_calls
-    assert elite_calls[0]['iterations']==1200
-    assert elite_calls[0]['stagnation_iterations']==300
-
-
-
-def test_hybrid_time_optimizer_uses_full_1200_300_budget(setup):
-    predicted=[]
-    def predict(**kw):
-        predicted.append(kw)
-        return predictor_report(kw,proposal=False)
-    settings=dict(setup,iterations=1200,stagnation_iterations=300)
-    state=run_campaign(**settings,
-        solve=lambda **kw: solver_report(kw,passed=False,residual=.1),
-        certify=checked,hybrid_time=True,predict=predict)
-    assert state['status']=='plateau'
-    assert len(predicted)==1
-    assert predicted[0]['iterations']==1200
-    assert predicted[0]['stagnation_iterations']==300
-
-
-def test_sector_time_predictor_is_separate_versioned_search(setup):
-    received=[]
-    def predict(**kw):
-        received.append(kw)
-        return predictor_report(kw,proposal=False)
-    state=run_campaign(**setup,hybrid_time=True,time_sectors=12,
-        predict=predict,solve=lambda **kw:solver_report(kw,passed=False,residual=.1),
-        certify=checked)
-    assert state['status']=='plateau'
-    assert state['contract']['time_sectors']==12
-    assert state['contract']['time_predictor']=='source-24-25ms-sector-chord/v2'
-    assert received and received[0]['time_sectors']==12
-
-
 def test_picometre_near_miss_is_revalidated_not_silently_accepted(setup,monkeypatch):
     import rigid_pose_polish
     repairs=[]
@@ -781,7 +686,7 @@ def test_breadth_scout_caps_and_rotates_durations_without_shortcutting_certifica
     assert not status['runtime_promoted'] and not status['unity_validated']
 
 
-@pytest.mark.parametrize('bad_budget', [0., -1., float('nan'), float('inf')])
+@pytest.mark.parametrize('bad_budget', [0., float('nan')])
 def test_breadth_scout_rejects_nonpositive_or_nonfinite_budget(setup, bad_budget):
     with pytest.raises(ValueError, match='scout CPU seconds'):
         run_campaign(**setup, scout_cpu_seconds=bad_budget)

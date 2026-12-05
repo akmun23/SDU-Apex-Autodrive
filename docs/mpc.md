@@ -33,7 +33,7 @@ The iteration limit is a ceiling; deadlines can stop a solve earlier.
 The MPC projects the synchronized map pose onto the raceline to obtain
 progress and lateral and heading error. AMCL checks whether the scan supports
 a substantial along-track correction before delivering that pose to the
-controller. See [localization](localization.md).
+controller. See [localization](architecture.md#localization).
 
 ## Grip and slip cost
 
@@ -266,7 +266,7 @@ published steering by at most 0.51 mrad, and both plans predict roughly
 72–86 mm of clearance. One-stage yaw-rate RMS error is 0.272 rad/s for the
 applied plan and 0.0034 rad/s when the same source plant starts from measured
 motion. The approach contains varying sensor acquisition intervals at nearly
-fixed host request cadence. The [odometry pipeline](localization.md#source-derived-odometry)
+fixed host request cadence. The [odometry pipeline](architecture.md#source-derived-odometry)
 shares the bridge request epoch with the command-time predictor.
 
 The runtime has no hard timing guarantee. Reported simulator/bridge stalls of

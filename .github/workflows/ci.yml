@@ -43,14 +43,12 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: |
-            raceline_optimizer/requirements.txt
-            tools/raceline/requirements_mpc_qp_oracle.txt
+          cache-dependency-path: raceline_optimizer/requirements.txt
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends python3-tk
-          pip install -r raceline_optimizer/requirements.txt -r tools/raceline/requirements_mpc_qp_oracle.txt
+          pip install -r raceline_optimizer/requirements.txt
       - name: Run tests
         working-directory: raceline_optimizer
         run: python -m pytest -q

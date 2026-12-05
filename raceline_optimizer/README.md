@@ -22,9 +22,7 @@ tools/raceline/run_raceline_campaign.sh f1tenth_planning/maps/practice.yaml
 
 Use the same inputs and output directory to resume. Add `--watch` to follow the
 run or `--status` for a snapshot. See [Raceline optimization](../docs/raceline-optimization.md)
-for custom maps, direction, clearance, outputs and the replay check.
-[Advanced campaigns](../docs/raceline-campaigns.md) covers unattended search,
-specialized solver options and research tools.
+for custom maps, clearance, checkpointing, validation, and advanced search.
 
 ## Source and tests
 
