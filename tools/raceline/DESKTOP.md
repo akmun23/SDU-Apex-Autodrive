@@ -13,6 +13,10 @@ environment where this checkout's optimizer dependencies are installed. Ubuntu
 needs the matching `python3-tk` package; `./raceline-studio --check` checks
 the Tk display and map imports without loading a solver.
 
+## Default Practice screen
+
+Start the app normally without selecting a folder. **Start Practice** is deliberately disabled in this version: an isolated local Unity runtime and a trusted same-run result have not been connected. The 4.800 s accepted reference is a source-model figure, not a measured Unity lap. No simulator or recorder starts from the landing screen. **Avanceret** opens the existing offline optimizer, workspace, manual recording playback and offline trial previews.
+
 ## Optimize from one project folder
 
 1. **Workspace → Choose workspace…**: select an existing project directory

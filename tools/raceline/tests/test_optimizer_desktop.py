@@ -62,9 +62,11 @@ class DummyValue:
 class DummyWidget:
     """Headless widget boundary only: no controller, file, model or action logic here."""
     def __init__(self,*args,**kw):
-        self.parent=args[0] if args else None; self.kw=kw; self.disabled=False; self.value=kw.get('textvariable',DummyValue()); self.items=[]; self.selected=None; self.selection_item=()
+        self.parent=args[0] if args else None; self.kw=kw; self.disabled=False; self.value=kw.get('textvariable',DummyValue()); self.items=[]; self.selected=None; self.hidden_tabs=set(); self.selection_item=()
+    def pack(self,*a,**kw): self.packed=True
+    def pack_forget(self): self.packed=False
     def __getattr__(self,key):
-        if key in {'pack','bind','protocol','geometry','minsize','title','heading','column','create_line','create_text','create_oval','enable_traversal','yview'}:
+        if key in {'bind','protocol','geometry','minsize','title','heading','column','create_line','create_text','create_oval','enable_traversal','yview'}:
             return lambda *a,**kw: None
         if key in {'after','after_cancel'} and self.parent is not None:
             return getattr(self.parent,key)
@@ -86,9 +88,16 @@ class DummyWidget:
         else: return values.index(self.value.get()) if self.value.get() in values else -1
     def winfo_width(self): return 300
     def winfo_height(self): return 200
-    def add(self,tab,**kw): self.items.append((tab,kw['text']))
+    def add(self,tab,**kw):
+        if any(page is tab for page,_ in self.items):
+            self.hidden_tabs.discard(tab)
+        else:
+            self.items.append((tab,kw['text']))
+    def hide(self,tab): self.hidden_tabs.add(tab)
     def select(self,tab=None):
-        if tab is not None: self.selected=tab
+        if tab is not None:
+            self.hidden_tabs.discard(tab)  # Tk programmatic select unhides the target.
+            self.selected=tab
         return str(self.selected)
     def tabs(self): return [str(tab) for tab,_ in self.items]
     def tab(self,key,opt): return next(label for tab,label in self.items if str(tab)==key)
