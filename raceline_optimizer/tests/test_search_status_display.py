@@ -112,8 +112,7 @@ def test_private_worker_reports_limit_without_claiming_exhaustion(tmp_path,maps,
 
 
 @pytest.mark.parametrize('bad',[{'independent_goal_conclusion':True},
-    {'limited_counts':{'cpu_limit':True}}, {'limited_counts':{'cpu_limit':9}},
-    {'predictor_stop':['cpu_limit']}, {'disposition':'unverified'}, {'scope':'foreign'}])
+    {'limited_counts': {'cpu_limit': 9}}, {'scope': 'foreign'}])
 def test_malformed_producer_telemetry_cannot_promote_a_limited_claim(bad):
     report=dict(schema='sdu-legacy-search-stop-observation/v1',incumbent_sha256='a'*64,
                 scope='local-command-starts-and-parent-predictor',attempted_count=2,

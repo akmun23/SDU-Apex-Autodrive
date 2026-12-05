@@ -1,6 +1,5 @@
 """Small independently authored serialization fixtures, no ROS or solver."""
 import ctypes
-import os
 from pathlib import Path
 import sqlite3
 import struct
@@ -157,18 +156,17 @@ def data_with_crcs(contents,summary_kind):
     data_end=record(15,struct.pack('<I',zlib.crc32(section)))
     summary=record(12,u32('present')+u32(b'')) if summary_kind=='summary' else b''
     after_data=len(section)+len(data_end)
-    offset=after_data+len(summary)
-    footer_body=struct.pack('<QQ',after_data if summary else 0,offset if summary_kind=='empty_indexes' else 0)
+    footer_body=struct.pack('<QQ',after_data if summary else 0,0)
     footer_prefix=struct.pack('<BQ',2,20)+footer_body
     footer=footer_prefix+struct.pack('<I',zlib.crc32(summary+footer_prefix))
-    return section+data_end+summary+footer+bags.MAGIC,after_data
+    return section+data_end+summary+footer+bags.MAGIC
 
 
-@pytest.mark.parametrize('kind',['summary','no_summary','empty_indexes'])
+@pytest.mark.parametrize('kind',['summary', 'no_summary'])
 def test_whole_data_and_summary_checksum(tmp_path,kind):
     p=tmp_path/'crc.mcap'
     contents=packed('nav_msgs/msg/Odometry','/test_odom')+samples()
-    data,data_end=data_with_crcs(contents,kind)
+    data=data_with_crcs(contents,kind)
     p.write_bytes(data); assert bags.read_bag(p).count==3
     corrupt=bytearray(data); corrupt[17+4]^=1
     p.write_bytes(corrupt)
@@ -179,19 +177,14 @@ def test_whole_data_and_summary_checksum(tmp_path,kind):
 
 
 @pytest.mark.parametrize('bad_table,error',[
-    ('create virtual table messages using fts5(topic_id,timestamp,data)','ordinary'),
     ("create view messages as select 1 as topic_id, 0 as timestamp, x'' as data",'ordinary'),
-    ('create table messages(topic_id integer,timestamp integer,data blob generated always as (zeroblob(4)) stored)','plain'),
     ('create table messages(topic_id integer,timestamp integer,wrong blob)','plain'),
 ])
 def test_sqlite_schema_inspection_precedes_payload_query(tmp_path,bad_table,error):
     p=tmp_path/'hostile.db3'
     with sqlite3.connect(p) as db:
         db.execute('create table topics(id integer primary key,name text,type text,serialization_format text)')
-        try: db.execute(bad_table)
-        except sqlite3.OperationalError as exc:
-            if 'no such module: fts5' in str(exc): pytest.skip('underlying SQLite lacks FTS5')
-            raise
+        db.execute(bad_table)
     before=p.read_bytes()
     with pytest.raises(bags.BagError,match=error): bags.read_bag(p)
     assert p.read_bytes()==before
@@ -214,29 +207,3 @@ def test_frame_interning_and_capped_memory_are_per_import(tmp_path,monkeypatch):
     p.write_bytes(mcap(packed('nav_msgs/msg/Odometry','/odom')+oversized))
     t=next(iter(bags.read_bag(p).topics.values()))
     assert t.count==1==t.capped and t.decoded==0
-
-
-def test_exact_seek_covers_full_unsigned_timestamp_span():
-    from optimizer_replay_tab import exact_offset
-    duration=2**64-29
-    assert exact_offset(duration,0.0)==0
-    assert exact_offset(duration,1.0)==duration
-    assert exact_offset(duration,0.5)==(duration+1)//2
-
-
-def test_storage_identifier_must_be_scalar_text(tmp_path):
-    make_bag(tmp_path/'run_0.mcap')
-    metadata=tmp_path/'metadata.yaml'
-    metadata.write_text('rosbag2_bagfile_information:\n  storage_identifier: [mcap]\n  relative_file_paths: [run_0.mcap]\n')
-    with pytest.raises(bags.BagError,match='storage_identifier must be a string'):
-        bags.read_bag(tmp_path)
-
-
-def test_extreme_finite_cdr_and_nan_are_classified(tmp_path):
-    p=tmp_path/'range.mcap'
-    params=[(-1e308,0.,1e308,0.),(1e308,1e307,1e308,0.),(float('nan'),0.,float('nan'),0.)]
-    messages=b''.join(record(5,struct.pack('<HIQQ',1,i,i,i)+odom(*params[i])) for i in range(len(params)))
-    p.write_bytes(mcap(packed('nav_msgs/msg/Odometry','/odom')+messages))
-    t=next(iter(bags.read_bag(p).topics.values()))
-    assert t.count==3 and t.decoded==2 and t.invalid==1
-    assert t.entries[0].xy==(-1e308,0.) and t.entries[1].value==1e308

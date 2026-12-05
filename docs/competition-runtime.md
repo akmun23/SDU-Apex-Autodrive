@@ -66,5 +66,5 @@ definitions for every topic, so Foxglove opens it directly, including `DriveComm
 
 ## Graphical tuning
 
-[competition-tuner.md](competition-tuner.md) describes the desktop tool that edits the MPC
+[Graphical testing and tuning](gui-testing.md#launch-and-tune) describes the desktop tool that edits the MPC
 weights and restarts only the controller while the graphical Unity player stays open.

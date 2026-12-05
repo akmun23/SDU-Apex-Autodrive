@@ -182,16 +182,18 @@ observer/plant behavior, MPC state synchronization, trajectory parsing,
 control timing, QP/SQP and recovery from a gap, repeat and corridor excursion.
 The ROS tool and actuator tests require `rclpy` and the built workspace messages.
 On a host with the [optimizer Python environment](../raceline_optimizer/README.md),
-install OSQP for the QP checks and run the host suites from the checkout root:
+run the host suites from the checkout root:
 
 ```bash
-python3 -m pip install -r tools/raceline/requirements_mpc_qp_oracle.txt
 python3 -m pytest tools/studio/tests tools/tests --ignore=tools/tests/ros
 python3 -m pytest raceline_optimizer/tests
 ```
 
-With a graphical display, the Studio suite also exercises the native Tk window.
-The frozen QP comparison can be run separately with
+Use workflow tests for setup, execution and recovery. Add a case when it covers
+a distinct failure that the workflow can miss. Keep numerical parity checks for
+model and solver changes. With a graphical display, the Studio suite also
+exercises the native Tk window.
+For the optional frozen QP comparison, install `osqp==1.0.4` and run
 `python3 f1tenth_mpc/util/check_qp_reference.py --solver "$mpc_build/mpc_qp_check"`.
 
 [CI](../.github/workflows/ci.yml) runs the ROS 2 Humble C++ tests with CUDA AMCL

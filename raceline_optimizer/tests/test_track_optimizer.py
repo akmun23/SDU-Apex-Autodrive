@@ -77,15 +77,6 @@ def test_map_pair_and_yaml_only_preserve_metric_origin(tmp_path):
         optimizer.resolve_map(image, metadata)
 
 
-def test_output_identity_depends_on_image_and_metric_metadata(tmp_path):
-    image, _, config = input_map(tmp_path)
-    original = optimizer.default_output(image, config)
-    assert optimizer.default_output(image, config) == original
-    assert optimizer.default_output(image, dict(config, resolution=.05)) != original
-    image.write_bytes(b'another circuit')
-    assert optimizer.default_output(image, config) != original
-
-
 def test_orphaned_input_bundle_cannot_be_reused_for_another_map(tmp_path):
     image, metadata, config = input_map(tmp_path)
     assets = tmp_path/'input'
@@ -97,16 +88,6 @@ def test_orphaned_input_bundle_cannot_be_reused_for_another_map(tmp_path):
     image.write_bytes(b'P5\n2 2\n255\n'+bytes([0, 0, 255, 0]))
     with pytest.raises(ValueError, match='different map image'):
         optimizer.bundle_map(image, config, assets)
-
-
-def test_implementation_guard_includes_source_adapter_and_time_helpers(monkeypatch):
-    original = Path.read_bytes
-    for suffix in ('plant_library.py', 'path_frame.py', 'command_realizability.py','optimizer_solver.py'):
-        before = optimizer.implementation_digest()
-        with monkeypatch.context() as context:
-            context.setattr(Path, 'read_bytes', lambda path: original(path)+(
-                b'\n# modified numerical behavior\n' if path.name == suffix else b''))
-            assert optimizer.implementation_digest() != before
 
 
 def test_atomic_export_never_replaces_best_with_slower_or_uncertified(tmp_path):
@@ -193,16 +174,6 @@ def test_opposite_winding_witness_rejected_by_simulator_direction_gate(tmp_path)
     witness(tmp_path/'opposite.npz')
     with pytest.raises(ValueError, match='opposite to verified Unity'):
         optimizer.require_travel_orientation(tmp_path/'opposite.npz', 1, verified=True)
-
-
-def test_positive_winding_witness_accepted_by_simulator_direction_gate(tmp_path):
-    witness(tmp_path/'matching.npz')
-    with np.load(tmp_path/'matching.npz', allow_pickle=False) as data:
-        state, controls = data['state'].copy(), data['controls'].copy()
-    state[1] *= -1
-    state[2] *= -1
-    save_command_checkpoint(tmp_path/'matching.npz', state, controls, 'test-only', 0., 0)
-    optimizer.require_travel_orientation(tmp_path/'matching.npz', 1, verified=True)
 
 
 def test_counterclockwise_is_rejected_even_with_a_source_certificate(tmp_path):

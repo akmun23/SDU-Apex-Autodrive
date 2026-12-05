@@ -213,18 +213,19 @@ def replay_mcap(workspace, asset, cancel=None):
 def preview_map(workspace, asset):
     """Use exactly the two captured inputs; never follow the YAML's image path."""
     image, metadata = workspace.map_payload(asset)
-    return preview_map_pair(asset, image, metadata)
+    return preview_routes(image, metadata, image_name=asset.members[0].name)
 
 
-def preview_map_pair(asset, image, metadata):
-    import yaml
-    from optimizer_preview_catalog import PreviewCatalog
+def preview_routes(image, metadata, *, image_name=None):
+    """Reuse the optimizer's map parser without opening a catalog."""
+    from optimizer_map_routes import prepare_map
 
-    # The existing adapter rejects anchors, large YAML, aliases, dangerous tags and
-    # nonlocal image names before normalization. Check original image identity too.
-    proposal = PreviewCatalog.preview(image, metadata)
-    if yaml.safe_load(metadata)['image'] != asset.members[0].name:
-        raise WorkspaceError('The YAML image name does not match the catalogued PGM. No preview loaded.')
+    proposal = prepare_map(image, metadata).public()
+    if image_name is not None:
+        import yaml
+
+        if yaml.safe_load(metadata)['image'] != image_name:
+            raise WorkspaceError('The YAML image name does not match the catalogued PGM. No preview loaded.')
     if not proposal.get('routes'):
         raise WorkspaceError(proposal.get('route_error') or 'No supported closed route in this map.')
     return proposal

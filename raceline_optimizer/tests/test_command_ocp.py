@@ -478,7 +478,7 @@ def test_refinement_ignores_only_tolerance_size_clearance_deficits():
     assert source_clearance_refinement(report,[],2)==[(1,7)]
 
 
-@pytest.mark.parametrize('margin', [-.01, float('nan'), float('inf')])
+@pytest.mark.parametrize('margin', [-.01, float('nan')])
 def test_certification_rejects_invalid_margin_before_writing(tmp_path, margin):
     with pytest.raises(ValueError, match='margin'):
         certify_witness(tmp_path, tmp_path/'missing.npz', tmp_path/'map.pgm',

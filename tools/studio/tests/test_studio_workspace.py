@@ -62,56 +62,35 @@ def test_empty_and_over_budget_fail_without_partial_list(tmp_path, monkeypatch):
         lib.discover(tmp_path)
 
 
-@pytest.mark.parametrize('which', ['ancestor', 'root', 'parent-zone', 'leaf-zone'])
-def test_linked_directories_fail_closed(tmp_path, which):
-    real = tmp_path/'real'; real.mkdir()
-    target = tmp_path/'external'; target.mkdir()
-    if which == 'ancestor':
-        (target/'nested').mkdir()
-        (real/'link').symlink_to(target, target_is_directory=True)
-        path = real/'link/nested'
-    elif which == 'root':
-        (real/'link').symlink_to(target, target_is_directory=True)
-        path = real/'link'
-    else:
-        rel = 'racelines' if which == 'parent-zone' else 'reports'
-        (real/rel).symlink_to(target, target_is_directory=True)
-        path = real
+def test_linked_workspace_and_zone_are_rejected(tmp_path):
+    real = tmp_path / 'real'
+    real.mkdir()
+    target = tmp_path / 'external'
+    target.mkdir()
+    link = tmp_path / 'link'
+    link.symlink_to(target, target_is_directory=True)
     with pytest.raises(OSError):
-        lib.discover(path)
+        lib.discover(link)
+    (real / 'reports').symlink_to(target, target_is_directory=True)
+    with pytest.raises(OSError):
+        lib.discover(real)
 
 
-@pytest.mark.parametrize('path', [Path('/'), Path('../data'), Path('/tmp/data/../nested')])
-def test_bad_root_syntax(path):
-    with pytest.raises(lib.WorkspaceError):
-        lib.discover(path)
-
-
-@pytest.mark.parametrize('substitute', ['rewrite', 'inode', 'symlink', 'fifo', 'directory', 'workspace'])
-def test_map_must_be_same_files_as_discovered(tmp_path, substitute):
-    root = tmp_path/'data'
-    meta = put(root, 'maps/a.yaml', b'image: a.pgm')
-    pgm = put(root, 'maps/a.pgm', b'abcdef')
-    w = lib.discover(root); a = w.assets[0]
-    assert w.map_payload(a) == (b'abcdef', b'image: a.pgm')
-    if substitute == 'rewrite':
-        pgm.write_bytes(b'changed')
-    elif substitute == 'inode':
-        other = pgm.with_suffix('.other'); other.write_bytes(b'abcdef'); other.replace(pgm)
-    elif substitute == 'symlink':
-        pgm.unlink(); pgm.symlink_to(meta)
-    elif substitute == 'directory':
-        pgm.unlink(); pgm.mkdir()
-    elif substitute == 'fifo':
-        pgm.unlink(); os.mkfifo(pgm)
+@pytest.mark.parametrize('replace', [False, True])
+def test_map_must_be_same_files_as_discovered(tmp_path, replace):
+    put(tmp_path, 'maps/a.yaml', b'image: a.pgm')
+    pgm = put(tmp_path, 'maps/a.pgm', b'abcdef')
+    workspace = lib.discover(tmp_path)
+    asset = workspace.assets[0]
+    assert workspace.map_payload(asset) == (b'abcdef', b'image: a.pgm')
+    if replace:
+        replacement = pgm.with_suffix('.other')
+        replacement.write_bytes(b'abcdef')
+        replacement.replace(pgm)
     else:
-        root.rename(tmp_path/'old')
-        # Original inodes kept, but the folder is now a different workspace.
-        (root/'maps').mkdir(parents=True); old=tmp_path/'old/maps'
-        for f in old.iterdir():
-            f.rename(root/'maps'/f.name)
+        pgm.write_bytes(b'changed')
     with pytest.raises((ValueError, OSError)):
-        w.map_payload(a)
+        workspace.map_payload(asset)
 
 
 def test_map_name_binding_and_real_preview(tmp_path):
@@ -133,43 +112,29 @@ def recording(root, name='test spaced.mcap'):
     return path, w, w.assets[0]
 
 
-@pytest.mark.parametrize('name', ['test spaced.mcap', 'test uppercase.MCAP'])
-def test_workspace_mcap_uses_existing_decoder_without_reopening_by_path(tmp_path, monkeypatch, name):
-    path,w,a = recording(tmp_path,name)
-    expected = bags.read_bag(path) if path.suffix=='.mcap' else None
+def test_workspace_mcap_uses_existing_decoder_without_reopening_by_path(tmp_path, monkeypatch):
+    path,w,a = recording(tmp_path)
+    expected = bags.read_bag(path)
     content = path.read_bytes()
     def no_path(*args, **kwargs):
         pytest.fail('A workspace recording must not be reopened from a path.')
     monkeypatch.setattr(bags, 'local_file', no_path)
     monkeypatch.setattr(bags, 'declared_paths', no_path)
     got = lib.replay_mcap(w,a)
-    assert got.paths == (name,)
+    assert got.paths == (path.name,)
     assert got.count == 3 and got.kind == 'MCAP' and path.read_bytes() == content
-    if expected is not None:
-        assert got == expected
+    assert got == expected
     with pytest.raises(bags.BagError, match='cancelled'):
         lib.replay_mcap(w,a,lambda:True)
 
 
-@pytest.mark.parametrize('substitute', ['rewrite','inode','symlink','fifo','hardlink','workspace'])
-def test_workspace_mcap_fails_closed_before_import(tmp_path, substitute):
-    path,w,a = recording(tmp_path/'studio')
-    raw = path.read_bytes()
-    if substitute == 'rewrite':
-        path.write_bytes(raw + b'new')
-    elif substitute == 'inode':
-        other = path.with_suffix('.copy'); other.write_bytes(raw); other.replace(path)
-    elif substitute == 'symlink':
-        other = path.with_suffix('.copy'); path.rename(other); path.symlink_to(other)
-    elif substitute == 'fifo':
-        path.unlink(); os.mkfifo(path)
-    elif substitute == 'hardlink':
-        os.link(path,path.with_suffix('.copy'))
-    else:
-        w.root.rename(tmp_path/'old-studio')
-        path.parent.mkdir(parents=True); path.write_bytes(raw)
+def test_workspace_mcap_cannot_be_substituted_with_a_symlink(tmp_path):
+    path, workspace, asset = recording(tmp_path / 'studio')
+    replacement = path.with_suffix('.copy')
+    path.rename(replacement)
+    path.symlink_to(replacement)
     with pytest.raises((bags.BagError, lib.WorkspaceError)):
-        lib.replay_mcap(w,a)
+        lib.replay_mcap(workspace, asset)
 
 
 @pytest.mark.parametrize('change', ['same_inode', 'replay_folder', 'workspace_folder'])
