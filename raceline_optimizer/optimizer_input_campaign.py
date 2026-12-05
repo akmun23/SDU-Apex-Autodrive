@@ -547,6 +547,21 @@ class InputCampaignManager:
         # This process is detached and single-purpose; never mutate GUI globals.
         if m['direction'] not in DIRECTIONS or not m['selected_route_id']:
             raise ValueError('closed route and explicit direction are required')
+        # A slow map-only bootstrap needs a shortening attempt before
+        # spending solver time on extra clearance at its current duration.
+        # Retain the existing policy on resume; RunTrack checks its contract.
+        elite_first = True
+        if m['mode']=='cold':
+            checkpoint = self.work/'optimizer.json'
+            if checkpoint.exists() or checkpoint.is_symlink():
+                saved = read_json(checkpoint)
+                contract = saved.get('contract')
+                if (saved.get('schema')!='sdu-map-optimizer/v1' or type(contract) is not dict
+                        or type(contract.get('elite_first')) is not bool):
+                    raise ValueError('invalid saved equal-time search policy')
+                elite_first = contract['elite_first']
+            else:
+                elite_first = False
         import track_optimizer as driver
         from private_native_build import prepare_private_native
         if not (self.engine/'build_task').exists():
@@ -568,6 +583,7 @@ class InputCampaignManager:
                                 workers=min(8,os.cpu_count() or 1),driving_reference=None,
                                 command_seed=self.bundle/'seed.npz' if m['mode']=='seeded' else None,
                                 hybrid_time=True,time_sectors=12,margin=.05,cancel=cancel,
+                                elite_first=elite_first,
                                 approved_route=self.bundle/'selected_route.csv',
                                 route_sha256=m['files']['selected_route.csv'],route_direction=m['direction'],
                                 route_gates=m['route_gates'])
