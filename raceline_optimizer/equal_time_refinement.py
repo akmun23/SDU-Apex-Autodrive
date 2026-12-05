@@ -422,7 +422,7 @@ def polish_equal_time(*, repo, seed, map_path, output, iterations=300, workers=4
             print(json.dumps(dict(event='solve', output=str(directory),
                                   key=f'elite_{index:02d}_{strategy}',refinement=0,
                                   target_lap_s=count*.025,source_only=True)),flush=True)
-            report=solve(repo=repo,checkpoint=None,mesh=None,audit=None,
+            report=solve(repo=repo,
                 map_path=map_path,output=directory,count=count,
                 iterations=iterations,cpu_seconds=1.e20,margin=target,
                 command_seed=initializer,workers=workers,
@@ -462,7 +462,7 @@ def polish_equal_time(*, repo, seed, map_path, output, iterations=300, workers=4
             state['active_attempt']=dict(index=index,strategy=strategy,output=str(directory),
                 trial_lap_s=count*.025,margin=target,source_clearance_cuts=sorted(cuts))
             save_json_checkpoint(path,state)
-            report=solve(repo=repo,checkpoint=None,mesh=None,audit=None,
+            report=solve(repo=repo,
                 map_path=map_path,output=directory,count=count,
                 iterations=iterations,cpu_seconds=1.e20,margin=target,
                 command_seed=initializer,workers=workers,clearance_cuts=sorted(cuts),
@@ -499,7 +499,7 @@ def polish_equal_time(*, repo, seed, map_path, output, iterations=300, workers=4
                     trial_lap_s=count*.025,margin=margin,
                     source_clearance_cuts=sorted(restore_cuts))
                 save_json_checkpoint(path,state)
-                restore_report=solve(repo=repo,checkpoint=None,mesh=None,audit=None,
+                restore_report=solve(repo=repo,
                     map_path=map_path,output=restore_directory,count=count,
                     iterations=iterations,cpu_seconds=1.e20,margin=margin,
                     command_seed=restore_seed,workers=workers,
@@ -537,7 +537,7 @@ def polish_equal_time(*, repo, seed, map_path, output, iterations=300, workers=4
                     trial_lap_s=count*.025,margin=margin,
                     source_clearance_cuts=sorted(restore_cuts))
                 save_json_checkpoint(path,state)
-                restore_report=solve(repo=repo,checkpoint=None,mesh=None,audit=None,
+                restore_report=solve(repo=repo,
                     map_path=map_path,output=restore_directory,count=count,
                     iterations=iterations,cpu_seconds=1.e20,margin=margin,
                     command_seed=restore_seed,workers=workers,

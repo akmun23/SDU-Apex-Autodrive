@@ -21,7 +21,7 @@ from collections.abc import Mapping
 import numpy as np
 
 SCHEMA = 'sdu-spatial-same-time-proposal/v1'
-BINDING_SCHEMA = 'sdu-certified-parent-policy/v2'
+BINDING_SCHEMA = 'sdu-certified-parent-policy/v3'
 # Keep the existing source-solver floor, with a producer-specific upper bound
 # on full-state projection, recursive replay and the number of dense samples.
 # Neither end changes source certification or claims a feasible time floor.
@@ -36,21 +36,17 @@ PLANT_SOURCE_PATHS = ('f1tenth_mpc/src/unity_source_plant.cpp',
                       'f1tenth_mpc/include/unity_source_plant.hpp',
                       'f1tenth_mpc/include/unity_source_plant_c.h')
 COMMAND_KERNEL_PATH = 'raceline_optimizer/command_ocp_kernel.cpp'
-BASE_GATE_FILES = {
+GATE_SOURCE_FILES = {
     'raceline_optimizer/' + name for name in (
         'command_ocp.py', 'command_ocp_kernel.cpp', 'clearance_policy.json',
         'map_track.py', 'optimizer_solver.py', 'track_optimizer.py',
-        'plant_library.py', 'rigid_pose_polish.py', 'path_frame.py',
+        'plant_library.py', 'rigid_pose_polish.py', 'scout_dedup.py',
     )
 } | {
     'f1tenth_mpc/' + name for name in (
         'src/unity_source_plant.cpp', 'src/unity_source_plant_c.cpp',
         'include/unity_source_plant.hpp', 'include/unity_source_plant_c.h',
     )
-}
-EXTRA_GATE_FILES = {
-    'raceline_optimizer/command_realizability.py',
-    'raceline_optimizer/vehicle_model.py',
 }
 
 
@@ -95,7 +91,7 @@ def _source_keys(repo):
 
 
 def _module_origins(repo):
-    modules = [Path(p).stem for p in BASE_GATE_FILES | EXTRA_GATE_FILES if p.endswith('.py')]
+    modules = [Path(p).stem for p in GATE_SOURCE_FILES if p.endswith('.py')]
     modules.extend(('spatial_producer_geometry','spatial_producer_projection','placement_search'))
     for name in modules:
         loaded = sys.modules.get(name)
@@ -104,7 +100,7 @@ def _module_origins(repo):
 
 
 def _pin_gate(repo, binding):
-    """Accept the exact reviewed v2 gate set, with optional extended closure."""
+    """Verify every file in the current source and native gate."""
     gate = binding.get('gate_file_sha256')
     d = binding.get('source_plant_sha256')
     if not isinstance(gate, dict) or not isinstance(d, str) or not HEXDIGEST.fullmatch(d):
@@ -113,20 +109,19 @@ def _pin_gate(repo, binding):
         r'build_task/source_witness/lib_apex_source_[a-f0-9]{16}\.so', k)]
     if len(native) != 1:
         raise ValueError('spatial gate must pin one native recursive verifier')
-    exact = BASE_GATE_FILES | {native[0], f'build_task/command_ocp/command_ocp_{d[:20]}.so'}
-    if set(gate) not in (exact, exact | EXTRA_GATE_FILES):
+    exact = GATE_SOURCE_FILES | {native[0], f'build_task/command_ocp/command_ocp_{d[:20]}.so'}
+    if set(gate) != exact:
         raise ValueError('incomplete or unknown spatial gate file set')
-    for path in exact | EXTRA_GATE_FILES:
+    for path in exact:
         resolved = (repo/path).resolve(strict=True)
         if resolved != repo/path:
             raise ValueError('spatial gate files must not be symlinks')
-        if path in gate and _sha(resolved) != gate[path]:
+        if _sha(resolved) != gate[path]:
             raise ValueError(f'pinned spatial gate changed: {path}')
     source_key, recursive_key = _source_keys(repo)
     if d != source_key or native[0] != f'build_task/source_witness/lib_apex_source_{recursive_key[:16]}.so':
         raise ValueError('pinned gate does not match the libraries selected in this exact checkout')
-    # New bindings retain the transitive source hashes even on legacy-v2 input.
-    return {path: _sha(repo/path) for path in sorted(exact | EXTRA_GATE_FILES)}
+    return {path: gate[path] for path in sorted(exact)}
 
 
 def _inputs(witness, map_path, expected_contract):
@@ -521,7 +516,7 @@ def seal_spatial_parent(*,repo,witness,map_path,report,output,margin,rear_slip_l
     origin = {'witness.npz':Path(witness), 'track.pgm':Path(map_path), 'report.json':Path(report),
               'track.yaml':Path(map_path).with_suffix('.yaml')}
     digest, recursive = _source_keys(repo)
-    gateset = BASE_GATE_FILES | EXTRA_GATE_FILES | {
+    gateset = GATE_SOURCE_FILES | {
         f'build_task/command_ocp/command_ocp_{digest[:20]}.so',
         f'build_task/source_witness/lib_apex_source_{recursive[:16]}.so',
     }

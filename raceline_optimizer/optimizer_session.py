@@ -2,7 +2,7 @@
 
 Only the original local manifest selects files and code. Clients can request
 exactly start, pause or resume. An inherited process lock, not a stored PID,
-keeps one worker in charge even when the dashboard exits or is restarted.
+keeps one worker in charge across terminal invocations.
 """
 from __future__ import annotations
 
@@ -171,7 +171,7 @@ def _number(value):
 
 
 class OptimizerSession:
-    """A trusted local session. Safe to open from multiple dashboard instances."""
+    """A trusted local session with serialized operator actions."""
 
     def __init__(self, config_path: Path):
         self.config_path = _regular(Path(config_path).absolute())

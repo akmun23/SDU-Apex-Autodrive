@@ -30,11 +30,11 @@ import numpy as np
 
 if __package__:
     from . import optimizer_session as _session, optimizer_map_routes as _routes
-    from .search_status_observation import legacy_display
+    from .search_status_observation import display_track_stop
 else:
     import optimizer_session as _session
     import optimizer_map_routes as _routes
-    from search_status_observation import legacy_display
+    from search_status_observation import display_track_stop
 
 _canonical, _flock, _open_private, _private_dir = (_session._canonical, _session._flock,
                                                    _session._open_private, _session._private_dir)
@@ -166,7 +166,7 @@ def _files_digest():
 
 
 class InputCampaignManager:
-    """One local, owner-only, immutable selection. HTTP only passes bytes/verbs."""
+    """One local, owner-only, immutable map selection."""
     def __init__(self, root):
         p = Path(root).absolute()
         _canonical(p, exists=False)
@@ -348,14 +348,11 @@ class InputCampaignManager:
                    direction=m['direction'],gates=[[float(v) for v in g] for g in m['route_gates']])
         return route,_sha(json.dumps(route,sort_keys=True,allow_nan=False,separators=(',',':')).encode())
 
-    def _progress(self,m,*,include_search=False):
-        """Use bound source metrics; optionally read display telemetry from the same snapshot."""
-        def result(stage,lap,reserve,observation=None):
-            return ((stage,lap,reserve,observation) if include_search else (stage,lap,reserve))
-
+    def _progress(self,m):
+        """Read bound progress and display telemetry from the same snapshot."""
         p=self.work/'optimizer.json'
         if not p.exists():
-            return result(None,None,None)
+            return None,None,None,None
         info=read_json(p)
         c=info.get('contract',{})
         route_contract,route_sha=self._route_contract(m)
@@ -372,7 +369,7 @@ class InputCampaignManager:
         stage=info.get('stage') if info.get('stage') in STAGES else None
         lap=info.get('best_lap_s')
         if lap is None:
-            return result(stage,None,None,info.get('search_observation'))
+            return stage,None,None,info.get('search_observation')
         mp=Path(info['best_manifest'])
         if not mp.is_relative_to(self.work/'exports') or mp.name!='manifest.json':
             raise ValueError('foreign source evidence')
@@ -398,7 +395,7 @@ class InputCampaignManager:
                 or not lap==record.get('lap_s')==report.get('trial_lap_s')
                 or _sha(_regular(wp).read_bytes())!=record.get('witness_sha256')):
             raise ValueError('best is not bound to independently checked source evidence')
-        return result(stage,lap,slack,info.get('search_observation'))
+        return stage,lap,slack,info.get('search_observation')
 
     def _matches_trace(self,report,proof):
         trace=Path(report.get('rollout',{}).get('source_trace',''))
@@ -408,11 +405,6 @@ class InputCampaignManager:
         if not 0<file.stat().st_size<=64*1024**2: return False
         with file.open('rb') as f:
             return hashlib.file_digest(f,'sha256').hexdigest()==proof.get('trace_sha256')
-
-    @property
-    def workspace(self):
-        """For authorized local instrumentation; never accept an HTTP-selected path."""
-        return self.work
 
     @property
     def can_replace(self):
@@ -429,8 +421,8 @@ class InputCampaignManager:
     def _measure(self,m):
         # Called after durable, independently verified publication, in the only
         # solver process. The elapsed clock starts at the user's first Start,
-        # not at compile completion. It includes pauses / dashboard restarts.
-        _,lap,_=self._progress(m)
+        # not at compile completion. It includes pauses and Studio restarts.
+        _,lap,_,_=self._progress(m)
         if lap is None:
             return
         clock=read_json(self.job/'clock.json')
@@ -460,9 +452,9 @@ class InputCampaignManager:
             m=self._verify(st)
             out.update(mode=m['mode'],direction=m['direction'],selected_route_id=m['selected_route_id'],
                        routes=m['routes'],practice_reference=m['practice_reference'])
-            stage,lap,reserve,summary=self._progress(m,include_search=True)
+            stage,lap,reserve,summary=self._progress(m)
             out.update(best_lap_s=lap,best_reserve_m=reserve,
-                       search_outcome=legacy_display(st['phase'],st['stage'],summary))
+                       search_outcome=display_track_stop(st['phase'],st['stage'],summary))
             if lap is not None and (self.job/'clock.json').exists():
                 clock=read_json(self.job/'clock.json')
                 marks=clock.get('milestones_wall_s',{})
@@ -549,24 +541,8 @@ class InputCampaignManager:
             raise ValueError('closed route and explicit direction are required')
         # A slow map-only bootstrap needs a shortening attempt before
         # spending solver time on extra clearance at its current duration.
-        # Retain the existing policy on resume; RunTrack checks its contract.
-        elite_first = True
-        if m['mode']=='cold':
-            checkpoint = self.work/'optimizer.json'
-            if checkpoint.exists() or checkpoint.is_symlink():
-                saved = read_json(checkpoint)
-                contract = saved.get('contract')
-                if (saved.get('schema')!='sdu-map-optimizer/v1' or type(contract) is not dict
-                        or type(contract.get('elite_first')) is not bool):
-                    raise ValueError('invalid saved equal-time search policy')
-                elite_first = contract['elite_first']
-            else:
-                elite_first = False
         import track_optimizer as driver
-        from private_native_build import prepare_private_native
-        if not (self.engine/'build_task').exists():
-            report=prepare_private_native(self.engine)
-            write_json(self.job/'native_preparation.json',report,new=not (self.job/'native_preparation.json').exists())
+
         if cancel(): raise KeyboardInterrupt
         driver.REPO=self.engine
         image,metadata,config=driver.resolve_map(self.bundle/'map.pgm', self.bundle/'map.yaml')
@@ -583,7 +559,7 @@ class InputCampaignManager:
                                 workers=min(8,os.cpu_count() or 1),driving_reference=None,
                                 command_seed=self.bundle/'seed.npz' if m['mode']=='seeded' else None,
                                 hybrid_time=True,time_sectors=12,margin=.05,cancel=cancel,
-                                elite_first=elite_first,
+                                elite_first=m['mode']!='cold',
                                 approved_route=self.bundle/'selected_route.csv',
                                 route_sha256=m['files']['selected_route.csv'],route_direction=m['direction'],
                                 route_gates=m['route_gates'])
@@ -650,5 +626,5 @@ class InputCampaignManager:
 
 if __name__=='__main__':
     if len(sys.argv)!=5 or sys.argv[1]!='--worker':
-        raise SystemExit('Internal worker only. Start the dashboard to select inputs.')
+        raise SystemExit('Internal worker only. Open Raceline Studio to select inputs.')
     InputCampaignManager(sys.argv[2]).worker(int(sys.argv[3]),sys.argv[4])

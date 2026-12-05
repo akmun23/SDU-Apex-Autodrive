@@ -103,7 +103,7 @@ def test_real_ipopt_callback_stops_on_new_tick_and_recovers_durable_cut(
     monkeypatch.setattr(command_ocp.MapGrid,'load',lambda *_:object())
     monkeypatch.setattr(command_ocp,'command_problem',problem)
     monkeypatch.setattr(command_ocp,'check_full_witness',replay)
-    first=command_ocp.solve_witness(repo=tmp_path,checkpoint=None,mesh=None,audit=None,
+    first=command_ocp.solve_witness(repo=tmp_path,
         map_path=grid,output=tmp_path/'first',count=count,command_seed=seed,
         workers=1,iterations=20,objective_mode=objective)
     assert first['termination_reason']=='source_clearance_refinement'
@@ -112,7 +112,7 @@ def test_real_ipopt_callback_stops_on_new_tick_and_recovers_durable_cut(
     with np.load(tmp_path/'first/best_iterate.npz') as checkpoint:
         np.testing.assert_array_equal(checkpoint['state'],replays[0][0])
         np.testing.assert_array_equal(checkpoint['controls'],replays[0][1])
-    command_ocp.solve_witness(repo=tmp_path,checkpoint=None,mesh=None,audit=None,
+    command_ocp.solve_witness(repo=tmp_path,
         map_path=grid,output=tmp_path/'second',count=count,
         command_seed=tmp_path/'first/best_iterate.npz',workers=1,iterations=20,
         objective_mode=objective)

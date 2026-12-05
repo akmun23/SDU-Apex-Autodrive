@@ -23,11 +23,12 @@ from command_ocp import (certify_witness, production_command_map, reported_clear
                          save_json_checkpoint, solve_witness, validate_margin,
                          validate_rear_slip_limit)
 
+from spatial_producer import BINDING_SCHEMA
+
 DT = .025
 MIN_PACKETS = 30
 SCHEMA = 'sdu-apex-autonomous-search/v1'
 MIN_SPATIAL_PACKETS, MAX_SPATIAL_PACKETS = 30, 512
-SPATIAL_BINDING_SCHEMA = 'sdu-certified-parent-policy/v2'
 SPATIAL_PROPOSAL_SCHEMA = 'sdu-spatial-same-time-proposal/v1'
 PORTFOLIO_SCHEMA = 'sdu-spatial-portfolio/v1'
 PORTFOLIO_PLAN_VERSION = 'wall-spans-v1'
@@ -126,7 +127,7 @@ def pinned_spatial_parent(binding, sha256, policy_report, contract):
         raise ValueError('spatial parent binding SHA-256 mismatch')
     info = json.loads(content)
     policy_hash = file_hash(policy_report)
-    expected = dict(schema=SPATIAL_BINDING_SCHEMA,
+    expected = dict(schema=BINDING_SCHEMA,
                     witness_sha256=contract['seed_sha256'],
                     report_sha256=policy_hash,
                     map_sha256=contract['map_sha256'],
@@ -493,7 +494,7 @@ def run_search(*, repo, witness, map_path, output, margin=.05, rear_slip_limit=N
         # and prepare again. A new backend/affinity may invalidate an old skip.
         solved = recover_dir(current, 'solve_dir', directory/'solve', fresh=pending_omission)
         if not (solved/'report.json').exists():
-            solve(repo=repo, checkpoint=None, mesh=None, audit=None, map_path=frozen_map,
+            solve(repo=repo, map_path=frozen_map,
                   output=solved, count=job['count'], command_seed=seed_path, workers=workers,
                   iterations=extended_iterations if extend else scout_iterations,
                   cpu_seconds=extended_cpu_s if extend else scout_cpu_s,

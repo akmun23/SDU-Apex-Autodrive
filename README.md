@@ -42,7 +42,7 @@ and [lap-time data](docs/data/lap_times.csv).
 | [sdu_apex_autodrive](sdu_apex_autodrive/), [sdu_apex_msgs](sdu_apex_msgs/) | Simulator bridge, launch files and ROS messages |
 | [raceline_optimizer](raceline_optimizer/) | Offline trajectory search and source-model verification |
 | [tools/studio](tools/studio/) | Raceline Studio and its desktop tests |
-| [tools/raceline](tools/raceline/) | Optimizer shell tools and browser dashboard |
+| [tools/raceline](tools/raceline/) | Optimizer campaign and Unity validation tools |
 | [tools/sim](tools/sim/), [tools/analysis](tools/analysis/), [tools/tuner](tools/tuner/) | Simulator trials, diagnostics and tuning |
 | [docs](docs/) | Workflows, design notes, trial figures and data |
 | [third_party](third_party/) | AutoDRIVE Unity sources used as the model reference |

@@ -643,8 +643,7 @@ constexpr double kWheelAngleBlendSpeedMps = 5.0;
 // VehicleController.Steer() applies that rate once per Unity FixedUpdate.
 constexpr double kSteeringRateDegps = 183.345993;
 // The practice scene "RoboRacer - Sim Racing.unity" overrides the prefab's
-// 85.6 N m default with 428 N m. vehicle_model.py locks this value against
-// the scene override by prefab GUID + VehicleController file ID.
+// 85.6 N m default with 428 N m.
 // driveType=5 is CAWD and brakeType=0 is CAWB: q>0 divides q*428 N m across
 // four driven wheels (q=0.001 is 0.107 N m/wheel and clears the brakes);
 // exactly q=0 applies 428 N m brake torque to each wheel. Do not treat minimum

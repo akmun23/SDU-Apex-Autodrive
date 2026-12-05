@@ -44,17 +44,13 @@ the systemd preflight. Closing the viewer leaves the worker running.
 | `--hybrid-time-search` | Try a variable-time proposal after failed shortening, then repair on the 25 ms grid |
 | `--iterations N --stagnation-iterations N` | Raise these budgets on resume to retry saved budget-limited iterates |
 
-For the IROS track, supply the checked-in competition reference explicitly:
+For IROS, run the same command with `f1tenth_planning/maps/competition.yaml`.
+The bundled map uses the checked-in competition reference for its direction.
+Use `--driving-reference LINE.csv` to specify another reference.
 
-```bash
-tools/raceline/run_raceline_campaign.sh f1tenth_planning/maps/competition.yaml \
-  --driving-reference f1tenth_planning/trajectories/competition/raceline.csv
-```
-
-Keep the original map bytes, source model, settings and witness when resuming.
-For an audited optimizer-only update with compatible settings, use
-`--allow-search-code-update`. A changed map, model, margin or slip limit
-requires a fresh workspace.
+Resume with the same optimizer code, map, model, settings and witness.
+After an upgrade or policy change, choose a fresh workspace and pass the
+previous export's `witness.npz` with `--command-seed` for current validation.
 
 ## Results and evidence
 
@@ -72,27 +68,6 @@ These statuses describe the search performed. Use the
 [Unity trial runner](trials.md#automatic-export-validation) for driving evidence
 and set `SDU_APEX_TRIAL_TRAJECTORY_FILE` to the chosen repository-local export.
 
-## Dashboard
-
-Run `tools/raceline/watch_raceline_gui.sh "$workspace"` with the printed
-workspace path. With exactly one workspace available the argument can be omitted.
-The local dashboard shows IPOPT progress, saved attempts, and independently
-certified exports separately. Raw IPOPT residuals and source-model replay
-measure different quantities.
-
-To prepare and run a map or warm search from the browser, choose a private
-state directory outside the checkout:
-
-```bash
-python3 tools/raceline/optimizer_dashboard.py --serve \
-  --inputs-dir "$HOME/.sdu-apex-optimizer-v3"
-```
-
-Open [the local dashboard](http://127.0.0.1:8765/). Preview a compatible PGM and YAML,
-choose a route and direction, optionally select an NPZ seed, then **Prepare inputs**
-and **Start**. Resume from that same directory. The map-input workflow is for
-Practice and compatible user maps. Use the CLI example above for IROS.
-
 ## Search from an existing Practice witness
 
 For a standalone headless search:
@@ -106,7 +81,6 @@ python3 raceline_optimizer/autonomous_search.py \
 Set `work` to an external project directory and add `--resume` after an
 interruption. The runner tries shorter durations and same-time clearance gains.
 `search.json` records attempts and `best.json` identifies the verified incumbent.
-Point `optimizer_dashboard.py "$work/search" --serve` at that output to observe it.
 
 ### Validate and seal a Practice witness
 
@@ -129,20 +103,20 @@ python3 raceline_optimizer/spatial_producer.py seal \
   --output "$work/policy-binding.json"
 ```
 
-Retain the reported binding SHA-256 separately. For browser controls on this
-qualified parent, set `pin` to that value and run:
+Set `pin` to the reported binding SHA-256 to start a managed terminal session.
 
 ```bash
 python3 raceline_optimizer/optimizer_session.py make-config \
   --out "$work/session.json" --state-dir "$work/run" \
   --witness "$work/parent/witness.npz" --binding "$work/policy-binding.json" \
   --binding-sha256 "$pin" --minimum 180
-python3 tools/raceline/optimizer_dashboard.py --serve \
-  --optimizer-session-config "$work/session.json"
+python3 raceline_optimizer/optimizer_session.py start "$work/session.json"
+python3 raceline_optimizer/optimizer_session.py status "$work/session.json"
 ```
 
-The same `optimizer_session.py` offers `status`, `start`, `pause` and `resume`
-with the session JSON. Pause requests a checkpoint after the active turn.
+Use `pause` and `resume` with the same session JSON. Pausing requests a
+checkpoint after the active turn. After an optimizer upgrade, validate and
+seal the saved witness again before starting a new session.
 
 ### Research options
 
@@ -152,7 +126,6 @@ with the session JSON. Pause requests a checkpoint after the active turn.
 | `autonomous_search.py` | `--deduplicate-scouts` skips exactly matching, already replayed scout inputs. `--duplicate-scout-retries 1` permits one exact repeat after a limited solve |
 | `shortening_screen.py`, `spatial_chain.py` | Practice-only screen or bounded chain using sealed parents. Use `--help` for the required parent inputs |
 | `command_ocp.py` | `--limited-memory-aug-solver extended` chooses extended MUMPS for a direct witness solve |
-| `track_optimizer.py` | `--private-native-prebuild` can accelerate a first install in an owner-only checkout with no prior build on the qualified Debian GCC 14.2.0-19 toolchain. It verifies both libraries before publishing them and falls back to the standard build on other inputs |
 
 Advanced modes bind their options and exact source policy to the workspace.
 Use the same inputs on resume and a fresh workspace when changing modes.

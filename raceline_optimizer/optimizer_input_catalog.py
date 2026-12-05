@@ -1,8 +1,7 @@
 """Atomic active map revision for the local offline optimizer.
 
 Selecting a new revision never overwrites a previous run or starts a worker.
-The HTTP caller supplies upload bytes and the last observed opaque run ID,
-never a local path, process command, or run directory.
+Studio supplies map bytes and the last observed run ID.
 """
 from __future__ import annotations
 
@@ -164,7 +163,7 @@ class InputCampaignCatalog:
 
     @staticmethod
     def preview(pgm, yaml):
-        # Pure geometry: no state allocation, file path from HTTP, or worker.
+        # Preview geometry without allocating a run.
         return _campaign_module().InputCampaignManager.preview(pgm, yaml)
 
     def preview_for_create(self, pgm, yaml):

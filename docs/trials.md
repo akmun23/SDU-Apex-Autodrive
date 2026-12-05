@@ -204,7 +204,8 @@ python3 tools/raceline/optimizer_mpc_validation.py --workspace "$workspace" --wa
 python3 tools/raceline/optimizer_mpc_validation.py --workspace "$workspace" --retry "$witness_id"
 ```
 
-Here `witness_id` is the failed candidate's hash/prefix shown by the dashboard.
+Use the failed attempt's `witness_sha256` from
+`$workspace/mpc_validation/state.json` as `witness_id`.
 For a systemd-managed instance, set `validation_service` to its installed unit:
 
 ```bash
@@ -244,12 +245,9 @@ the metric is unavailable, not zero; metrics end at the first fault.
 
 A successful attempt requires the watcher to complete without abort, the
 process to return successfully, and the bag to contain ten completed scored lap
-events after warm-up. The report flags missing diagnostics or laps. The
-[dashboard](raceline-optimization.md#dashboard) shows lap progress and supervisor
-status. Its same-origin JSON retry endpoint queues only failed, source-certified
-candidates, deduplicates requests and cannot execute commands.
-Pausing its display does not stop IPOPT or Unity. Completion does not establish
-identity with Unity's private native solver.
+events after warm-up. The report flags missing diagnostics or laps.
+The supervisor writes its current status and attempt history to
+`mpc_validation/state.json`.
 
 ## Estimator hairpin gate
 
