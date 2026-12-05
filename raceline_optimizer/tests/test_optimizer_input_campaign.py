@@ -136,11 +136,23 @@ def test_failed_evidence_while_owner_alive_cannot_replace(tmp_path,maps):
         os.close(fd)
 
 
-def test_seeded_engine_only_takes_clean_normalized_inputs_no_unity(tmp_path,maps,monkeypatch):
+@pytest.mark.parametrize(
+    'seeded,saved_policy,expected_policy',
+    [(True,None,True),(False,None,False),(False,False,False),(False,True,True)],
+    ids=['seeded','fresh-cold','resume-speed-first','resume-elite-first'],
+)
+def test_engine_only_takes_clean_normalized_inputs_no_unity(
+        tmp_path,maps,monkeypatch,seeded,saved_policy,expected_policy):
     import track_optimizer
     import private_native_build
-    m=app.InputCampaignManager(tmp_path/'seeded')
-    m.create(*maps,actual_seed(),direction='clockwise')
+    job=tmp_path/'job'
+    m=app.InputCampaignManager(job)
+    m.create(*maps,actual_seed() if seeded else None,direction='clockwise')
+    checkpoint=m.work/'optimizer.json'
+    if saved_policy is not None:
+        app.write_json(checkpoint,dict(schema='sdu-map-optimizer/v1',contract={'elite_first':saved_policy}))
+        saved=checkpoint.read_bytes()
+        m=app.InputCampaignManager(job)  # Reopen an existing same-revision job.
     captured={}
     monkeypatch.setattr(track_optimizer,'REPO',track_optimizer.REPO)
     monkeypatch.setattr(track_optimizer,'save_json_checkpoint',track_optimizer.save_json_checkpoint)
@@ -149,12 +161,17 @@ def test_seeded_engine_only_takes_clean_normalized_inputs_no_unity(tmp_path,maps
         captured.update(kw)
         return {'status':'plateau'}
     monkeypatch.setattr(track_optimizer,'run_track',inspect)
-    m._run_engine(m._verify(m._load()),lambda:False)
+    m._run_engine(m._verify(m._load(),full=True),lambda:False)
     assert track_optimizer.REPO==m.engine
     assert captured['driving_reference'] is None
     assert captured['image']==m.bundle/'map.pgm'
     assert captured['metadata']==m.bundle/'map.yaml'
-    assert captured['command_seed']==m.bundle/'seed.npz'
+    assert captured['command_seed']==(m.bundle/'seed.npz' if seeded else None)
+    assert captured.get('elite_first',True) is expected_policy
+    if saved_policy is not None:
+        assert checkpoint.read_bytes()==saved
+    else:
+        assert not checkpoint.exists()
     assert captured['output']==m.workspace and captured['margin']==.05
     assert captured['hybrid_time'] and 'runtime' not in captured
     assert captured['approved_route']==m.bundle/'selected_route.csv'
