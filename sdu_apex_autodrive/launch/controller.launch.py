@@ -17,8 +17,11 @@ from launch.actions import (
 )
 from launch.event_handlers import OnProcessStart
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import ComposableNodeContainer, LifecycleNode, Node
-from launch_ros.descriptions import ComposableNode
+from launch_ros.actions import Node
+
+from sdu_apex_autodrive.runtime_launch import (
+    actuator_node, bridge_node, localization_nodes, mpc_container, odometry_node,
+)
 
 
 MAP_NAME = "practice.yaml"
@@ -135,39 +138,20 @@ def _setup(context):
         expected.add("csv_command_replay")
     _reject_existing_runtime_nodes(expected)
 
-    bridge = Node(
-        package="sdu_apex_autodrive", executable="autodrive_bridge_40hz",
-        name="autodrive_bridge", output="screen", emulate_tty=True,
+    bridge = bridge_node(
+        emulate_tty=True,
         additional_env={"SDU_APEX_DEV_PACKET_DIAGNOSTICS_ENABLED": "1",
                         "GEVENT_MONITOR_THREAD_ENABLE": "true",
                         "GEVENT_MAX_BLOCKING_TIME": "0.025"})
-    odometry = Node(
-        package="f1tenth_localization", executable="sensor_odometry_node",
-        name="sensor_odometry", output="screen",
-        parameters=[
-            os.path.join(localization, "config", "sensor_odometry.yaml"),
-            *([overlays["odom_parameter_overlay"]]
-              if overlays["odom_parameter_overlay"] else []),
-        ], remappings=[("/tf", "/sdu/tf"), ("/tf_static", "/sdu/tf_static")])
-    ekf = Node(
-        package="f1tenth_localization", executable="ekf_localization_node",
-        name="ekf_localization", output="screen",
-        parameters=[os.path.join(localization, "config", "ekf.yaml")])
-    map_server = LifecycleNode(
-        package="nav2_map_server", executable="map_server",
-        name="map_server", namespace="", output="screen",
-        parameters=[{"yaml_filename": map_path}])
-    map_lifecycle = Node(
-        package="nav2_lifecycle_manager", executable="lifecycle_manager",
-        name="lifecycle_manager_map", output="screen",
-        parameters=[{"autostart": True, "node_names": ["map_server"]}])
-    amcl = Node(
-        package="f1tenth_localization", executable="gpu_amcl_cpp_node",
-        name="gpu_amcl_cpp", output="screen",
-        parameters=[
+    tf_remaps = [("/tf", "/sdu/tf"), ("/tf_static", "/sdu/tf_static")]
+    odometry = odometry_node([
+        os.path.join(localization, "config", "sensor_odometry.yaml"),
+        *([overlays["odom_parameter_overlay"]] if overlays["odom_parameter_overlay"] else []),
+    ], remappings=tf_remaps)
+    ekf, map_server, map_lifecycle, amcl = localization_nodes(
+        map_path, [os.path.join(localization, "config", "ekf.yaml")], [
             os.path.join(localization, "config", "gpu_amcl_cpp_params.yaml"),
-            *([overlays["amcl_parameter_overlay"]]
-              if overlays["amcl_parameter_overlay"] else []),
+            *([overlays["amcl_parameter_overlay"]] if overlays["amcl_parameter_overlay"] else []),
             {
                 "global_heading_trajectory_file": trajectory,
                 "odom_topic": "/ekf_odom",
@@ -175,7 +159,7 @@ def _setup(context):
                 "global_pose_max_track_distance_m": 0.65,
                 "initial_pose_heading_offset_rad": 0.0,
             },
-        ], remappings=[("/tf", "/sdu/tf"), ("/tf_static", "/sdu/tf_static")])
+        ], amcl_remappings=tf_remaps)
 
     mpc_parameters = _mpc_parameter_files(mpc, map_path, overlays['mpc_parameter_overlay'])
     runtime_mpc_parameters = list(mpc_parameters)
@@ -191,28 +175,19 @@ def _setup(context):
         LaunchConfiguration("controller_max_speed").perform(context))
     diagnostics = _bool(
         LaunchConfiguration("mpc_publish_diagnostics").perform(context))
-    mpc_node = ComposableNode(
-        package="f1tenth_mpc", plugin="f1tenth_mpc::MpcControllerNode",
-        name="mpc_controller_node",
-        parameters=runtime_mpc_parameters + [{
-            "trajectory_file": trajectory,
-            **mpc_speed_override,
-            "publish_diagnostics": diagnostics,
-            "diagnostics_topic": "/mpc/diagnostics",
-        }], remappings=[
-            ("odom", "/odom"), ("pose", "/current_map_pose")])
+    runtime_mpc_parameters.append({
+        "trajectory_file": trajectory,
+        **mpc_speed_override,
+        "publish_diagnostics": diagnostics,
+        "diagnostics_topic": "/mpc/diagnostics",
+    })
     controller_prefix = []
     controller_cpus = os.environ.get("SDU_APEX_MPC_CPUSET_CPUS", "")
     if controller_cpus:
         if not re.fullmatch(r"[0-9]+(?:-[0-9]+)?(?:,[0-9]+(?:-[0-9]+)?)*", controller_cpus):
             raise RuntimeError("Invalid SDU_APEX_MPC_CPUSET_CPUS")
         controller_prefix = [f"taskset --cpu-list {controller_cpus}"]
-    controller = ComposableNodeContainer(
-        name="controller_container", namespace="",
-        package="rclcpp_components", executable="component_container_mt",
-        arguments=["--ros-args", "-p", "thread_num:=4"],
-        composable_node_descriptions=[mpc_node], output="screen",
-        prefix=controller_prefix)
+    controller = mpc_container(runtime_mpc_parameters, controller_prefix)
     actuator_parameters = [
         os.path.join(integration, "config", "actuator_interface.yaml")]
     actuator_parameters.append({
@@ -225,10 +200,7 @@ def _setup(context):
         actuator_parameters.append({"minimum_throttle_normalized": 0.0})
     if overlays["actuator_parameter_overlay"]:
         actuator_parameters.append(overlays["actuator_parameter_overlay"])
-    actuator = Node(
-        package="sdu_apex_autodrive", executable="actuator_interface",
-        name="autodrive_actuator_interface", output="screen",
-        parameters=actuator_parameters)
+    actuator = actuator_node(actuator_parameters)
 
     actions = [
         SetEnvironmentVariable("AUTODRIVE_BRIDGE_RATE_HZ", "40"),

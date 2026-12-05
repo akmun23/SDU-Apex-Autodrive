@@ -4,50 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
-#include <vector>
-#include "gpu_amcl_cpp/helpers/odom_history.hpp"
 
 namespace gpu_amcl_cpp::localization_math {
-
-struct PoseSample {
-    double stamp = 0.0;
-    double x = 0.0;
-    double y = 0.0;
-    double theta = 0.0;
-};
-
-struct PoseInterpolation {
-    PoseSample pose;
-    double bracket_before = 0.0;
-    double bracket_after = 0.0;
-};
-
-inline double angle_diff(double a, double b) {
-    return std::atan2(std::sin(a - b), std::cos(a - b));
-}
-
-// Interpolate only inside the source-time interval. A future query must wait
-// for a newer source sample; clamping it to the latest sample creates a
-// systematic one-packet-old localization state.
-inline bool interpolate_pose(const std::vector<PoseSample>& samples,
-                             double stamp,
-                             PoseInterpolation& result) {
-    const auto samples_at = odom_history::bracket(samples, stamp);
-    if (samples_at.first == nullptr) {
-        return false;
-    }
-    const auto& before = *samples_at.first;
-    const auto& after = *samples_at.second;
-    result.bracket_before = before.stamp;
-    result.bracket_after = after.stamp;
-    const double dt = after.stamp - before.stamp;
-    const double ratio = dt > 0.0 ? (stamp - before.stamp) / dt : 0.0;
-    result.pose.stamp = stamp;
-    result.pose.x = before.x + ratio * (after.x - before.x);
-    result.pose.y = before.y + ratio * (after.y - before.y);
-    result.pose.theta = before.theta + ratio * angle_diff(after.theta, before.theta);
-    return true;
-}
 
 inline Eigen::Matrix3d grow_pose_covariance(
     const Eigen::Matrix3d& covariance,

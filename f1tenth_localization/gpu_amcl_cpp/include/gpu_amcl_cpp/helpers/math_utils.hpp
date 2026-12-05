@@ -96,17 +96,5 @@ inline Eigen::Vector3d se2_relative(const Eigen::Vector3d& from,
     return se2_compose(se2_inverse(from), {to[0], to[1], to[2]});
 }
 
-/** Circular mean of `n` angles in radians; weights are normalized. */
-inline double weighted_circular_mean(const double* angles,
-                                     const double* weights,
-                                     int n) {
-    double s = 0.0, c = 0.0;
-    for (int i = 0; i < n; ++i) {
-        s += weights[i] * std::sin(angles[i]);
-        c += weights[i] * std::cos(angles[i]);
-    }
-    return std::atan2(s, c);
-}
-
 }  // namespace math_utils
 }  // namespace gpu_amcl_cpp

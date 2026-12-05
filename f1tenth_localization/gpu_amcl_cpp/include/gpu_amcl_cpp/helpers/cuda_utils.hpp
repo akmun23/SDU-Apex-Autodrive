@@ -137,15 +137,6 @@ public:
                                    cudaMemcpyHostToDevice, stream));
     }
 
-    /** Queue a device-to-host copy on `stream`; host data is valid after stream completion.
-     * Throw on CUDA failure. */
-    void download_async(T* host_data, size_t count,
-                        cudaStream_t stream) const {
-        CUDA_CHECK(cudaMemcpyAsync(host_data, ptr_,
-                                   count * sizeof(T),
-                                   cudaMemcpyDeviceToHost, stream));
-    }
-
     void zero() {
         if (ptr_)
             CUDA_CHECK(cudaMemset(ptr_, 0, count_ * sizeof(T)));
@@ -228,10 +219,5 @@ private:
     cudaStream_t s_ = nullptr;
 };
 
-
-
-inline int grid_size(int n, int block_size = 256) {
-    return (n + block_size - 1) / block_size;
-}
 
 }  // namespace gpu_amcl_cpp

@@ -6,11 +6,9 @@ and `source /workspace/install/setup.bash`. Not a production controller node.
 """
 import argparse
 import bisect
-from collections import deque
 import json
 import math
 from pathlib import Path
-import statistics
 import time
 
 import rclpy
