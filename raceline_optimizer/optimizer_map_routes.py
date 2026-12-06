@@ -27,11 +27,6 @@ MAX_LOOP_NODES = 4096
 PRACTICE_PARENT = '0c39e17b3ae88ca70067c76c830c6de542af08c149f0616c06c9de227d79d016'
 SCHEMA = 'sdu-map-route-proposals/v1'
 FIXED = {'mode':'trinary','negate':0,'occupied_thresh':.65,'free_thresh':.25}
-# Populated from the bundled competition occupancy raster, independent of names,
-# ROS origin/yaw, PGM header comments, and metadata supplied by the requester.
-IROS_RAW_D4 = '60b3b822f7412f47dd407ffbd485923a920098083dc96156b5cbdd30510a2f69'
-IROS_FREE_D4 = '0cc5734f57f83b8de613a29fb26b3873cdb67a4f7d57493a903201211627246e'
-IROS_FREE_REPEATS = '0911a4dd69f1dd326b3458e71607e20e7d7f7fde4b5b4fd4f0fcdb5579e99724'
 
 
 def _hash(data: bytes):
@@ -63,39 +58,6 @@ def parse_ros_yaml(raw, shape):
 def _mask(pixels):
     # Fixed .25 free threshold and negate=0 matches production ROS MapGrid.
     return pixels>=192
-
-
-def _si(array, *, trim=False, dedup=False):
-    a=np.asarray(array,dtype=np.uint8)
-    if trim:
-        # Keep the entire support, including disconnected traversable islands.
-        # Ignore only non-free framing; a renamed, translated or padded export
-        # of the same silhouette is still frozen IROS.
-        y,x=np.nonzero(a)
-        if len(y)==0:
-            raise ValueError('map has no free space')
-        a=a[y.min():y.max()+1,x.min():x.max()+1]
-    if dedup:
-        # Exact integer nearest-neighbor enlargement repeats rows/columns.
-        # Removing duplicate neighboring profiles is invariant to that
-        # operation and outdoor-only padding. Arbitrary image edits aren't
-        # guaranteed to be identifiable by this guard.
-        a=a[np.r_[True,np.any(a[1:]!=a[:-1],axis=1)],:]
-        a=a[:,np.r_[True,np.any(a[:,1:]!=a[:,:-1],axis=0)]]
-    shapes=[]
-    for i in range(4):
-        b=np.rot90(a,i)
-        for c in (b,np.fliplr(b)):
-            shapes.append(_hash(f'{c.shape[0]}:{c.shape[1]}:'.encode()+c.tobytes()))
-    return min(shapes)
-
-
-def _reject_held_map(pixels):
-    if (_si(pixels)==IROS_RAW_D4 or _si(255-pixels)==IROS_RAW_D4
-            or _si(_mask(pixels),trim=True)==IROS_FREE_D4
-            or _si(_mask(pixels),trim=True,dedup=True)==IROS_FREE_REPEATS
-            or (np.any(pixels<=63) and _si(_mask(255-pixels),trim=True,dedup=True)==IROS_FREE_REPEATS)):
-        raise ValueError('IROS/competition track is on hold regardless of file name or frame')
 
 
 def _metric_xy(cfg, shape, rc):
@@ -272,7 +234,6 @@ class InputMap:
 
 def prepare_map(map_pgm, map_yaml):
     pixels,image=decode_pgm(map_pgm)
-    _reject_held_map(pixels)
     cfg=parse_ros_yaml(map_yaml,pixels.shape)
     metadata=_encode(cfg)
     practice=(_hash(image)==PRACTICE_PARENT and cfg['resolution']==.05

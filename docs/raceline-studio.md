@@ -15,8 +15,8 @@ to check dependencies and the display without loading a solver.
 2. In **Map & setup**, select **Preview bundled Practice map**. For a custom map, use **Preview map** on a pair in Workspace or choose the
    PGM image and ROS YAML directly. Select the route and direction. If you have
    a native command-witness NPZ, you can select it as a seed. Raceline CSVs are
-   for playback comparison. Use the [terminal campaign](raceline-optimization.md)
-   for the checked-in IROS competition map.
+   for playback comparison. The bundled Practice and Competition maps work like
+   a custom map; choose the driving direction the reference raceline uses.
 3. Select **Prepare inputs** to save that revision. Studio opens **Run**, where
    **Start** launches the offline optimizer. **Pause** requests a checkpoint, and
    **Resume** uses the saved revision. A source-model lap shown here is separate
