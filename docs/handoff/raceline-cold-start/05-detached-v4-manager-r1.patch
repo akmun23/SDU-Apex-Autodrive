@@ -1,0 +1,235 @@
+diff --git a/raceline_optimizer/optimizer_input_campaign.py b/raceline_optimizer/optimizer_input_campaign.py
+--- a/raceline_optimizer/optimizer_input_campaign.py
++++ b/raceline_optimizer/optimizer_input_campaign.py
+@@ -215,7 +215,7 @@
+             or not re.fullmatch('[a-f0-9]{32}',str(st['id'])) or not re.fullmatch('[a-f0-9]{64}',str(st['manifest']))
+             or st['phase'] not in PHASES or (st['token'] is not None and not re.fullmatch('[a-f0-9]{32}',str(st['token'])))
+             or (st['token'] is not None) != (st['phase'] in ('running','pausing'))
+-            or st['stage'] not in STAGES|TERMINAL|{'input_ready','starting','interrupted','engine_failed','seed_rejected','paused_at_checkpoint','cold_evidence_pending'}):
++            or st['stage'] not in STAGES|TERMINAL|{'input_ready','starting','interrupted','engine_failed','seed_rejected','paused_at_checkpoint','cold_evidence_pending','cold_cap_resume_ready','cold_no_new_continuation'}):
+             raise ValueError('invalid input campaign state')
+         return st
+ 
+@@ -466,7 +466,7 @@
+             if stage and st['phase'] in ('running','pausing'):
+                 out['stage']=stage
+             out['actions']={'ready':['start'],'running':['pause'],'paused':['resume']}.get(st['phase'],[])
+-            if (st['stage']=='cold_evidence_pending' or
++            if (st['stage'] in {'cold_evidence_pending','cold_no_new_continuation'} or
+                     not (m['direction'] and m['selected_route_id'])): out['actions']=[]
+         except (OSError,ValueError,KeyError,TypeError,AttributeError):
+             out.update(phase='failed',stage='evidence_changed',actions=[],
+@@ -498,7 +498,7 @@
+             if not self.job.is_dir():
+                 raise RuntimeError('select approved inputs first')
+             st=self._recover(self._load())
+-            if name=='resume' and st['stage']=='cold_evidence_pending':
++            if name=='resume' and st['stage'] in {'cold_evidence_pending','cold_no_new_continuation'}:
+                 raise RuntimeError('cold bootstrap evidence unresolved; no solver was restarted')
+             if name not in self._snapshot(st)['actions']:
+                 raise RuntimeError('action is unavailable for this campaign')
+@@ -604,12 +604,21 @@
+                     raise ValueError('fresh cold source owner changed')
+                 return action()
+         cancellation.commit_cold_candidate=commit_cold_candidate
+-        m={}
++        m={}; cold_v4=None; role=None
+         try:
+             with self._control():
+                 st=checked()
+                 m=self._verify(st,full=True)
+                 manifest_pin=st['manifest']
++                if m.get('mode')=='cold':
++                    # This renderer is used only in separately selected v4 runtime.
++                    # Never install over the exact older/seeded worker.
++                    import command_campaign as role
++                    from bootstrap_support.cold_worker_generation import admit_generation
++                    cold_v4=admit_generation(job=self.job,work=self.work,manifest=m,
++                        manifest_sha256=manifest_pin,route_sha256=self._route_contract(m)[1],
++                        command_role=role,write_json=write_json)
++                    cancellation.cold_generation=cold_v4
+             if cancellation():
+                 raise KeyboardInterrupt
+             result=self._run_engine(m,cancellation)
+@@ -628,10 +637,19 @@
+                 self._progress(m)
+                 st.update(phase='finished',stage=result['status'],token=None)
+                 write_json(self.state,st)
+-        except KeyboardInterrupt:
++        except KeyboardInterrupt as error:
+             with self._control():
+                 st=checked()
+-                st.update(phase='paused',stage='paused_at_checkpoint',token=None)
++                stage='paused_at_checkpoint'
++                if cold_v4 is not None and type(error) is role.ColdSearchYield:
++                    from bootstrap_support.cold_worker_generation import consume_worker_cap
++                    try:
++                        stage=consume_worker_cap(self,error,role,cold_v4,m)['stage']
++                    except (OSError,ValueError,TypeError,KeyError):
++                        stage='cold_evidence_pending'
++                elif cold_v4 is not None and type(error) is not KeyboardInterrupt:
++                    stage='cold_evidence_pending'
++                st.update(phase='paused',stage=stage,token=None)
+                 write_json(self.state,st)
+         except Exception as exc:
+             reason='seed_rejected' if m.get('mode')=='seeded' and isinstance(exc,ValueError) and str(exc) in (
+diff --git a/raceline_optimizer/bootstrap_support/cold_worker_generation.py b/raceline_optimizer/bootstrap_support/cold_worker_generation.py
+new file mode 100644
+--- /dev/null
++++ b/raceline_optimizer/bootstrap_support/cold_worker_generation.py
+@@ -0,0 +1,155 @@
++"""Cold v4 generation guard, 1-reserve boundary, and owned yielded-cap adapter.
++
++This is not a Catalog dispatcher, solver or verifier. Existing stock versions
++remain untouched; the actual current worker/control lock calls these helpers.
++"""
++from dataclasses import dataclass
++from hashlib import sha256
++import json
++from pathlib import Path
++import re
++import sys
++
++ENGINE_SHA256='4a94fb28beee0070fc146f1ed6d4565faa2b08525dab85516dc570d558ced646'
++GENERATION='fresh-selected-cold-worker/v4'
++PENALTIES=(.05,.2)
++PLACEMENT='cold_generation.json'
++
++def exact_pin(s):
++    return type(s) is str and re.fullmatch(r'[0-9a-f]{64}',s) is not None
++
++def exact_file(p):
++    p=Path(p)
++    if p.resolve(strict=True)!=p or not p.is_file():
++        raise ValueError('not an owned literal artifact')
++    return p.read_bytes()
++
++def pin(p):
++    return sha256(exact_file(p)).hexdigest()
++
++def admit_generation(*,job,work,manifest,manifest_sha256,route_sha256,command_role,write_json):
++    """Called under actual current manager Control while retaining worker owner.
++
++    Old manifest verification is intentionally external (ordinary full stock
++    _verify). Only a differentiated side-by-side runtime may call this hook
++    for its own already verified fresh cold job. No selection, no silent repin.
++    """
++    if manifest.get('mode')!='cold' or 'seed.npz' in (manifest.get('files') or {}):
++        raise ValueError('cold v4 excludes seeded job')
++    if not (exact_pin(manifest_sha256) and exact_pin(route_sha256) and
++            manifest.get('direction') in ('clockwise','counterclockwise') and manifest.get('selected_route_id')):
++        raise ValueError('cold v4 needs exact selected cold input')
++    if (getattr(command_role,'__name__',None)!='command_campaign' or
++          sys.modules.get('command_campaign') is not command_role or
++          pin(Path(command_role.__file__))!=ENGINE_SHA256):
++        raise ValueError('different loaded cold command role')
++    if work.resolve(strict=True)!=work or work.parent!=job or work.name!='run':
++        raise ValueError('different owned cold run')
++    rid=work.stat()
++    expected=dict(schema=GENERATION,job_id=manifest['id'],manifest_sha256=manifest_sha256,
++                  route_sha256=route_sha256,source_role_sha256=ENGINE_SHA256,
++                  work_identity=[rid.st_dev,rid.st_ino])
++    p=job/PLACEMENT
++    if p.exists() or p.is_symlink():
++        if json.loads(exact_file(p))!=expected:
++            raise ValueError('cold worker generation changed; use original worker')
++    else:
++        if any(work.iterdir()):
++            raise ValueError('cannot add cold v4 identity to existing progress; use original worker')
++        write_json(p,expected,new=True)
++    return expected
++
++
++def owned_cap(error,*,role,owned_run,admission,manifest,active_contract,active_parent_sha256):
++    """Under Control/current worker token, after its exact typed catch."""
++    if sys.modules.get('command_campaign') is not role or type(error) is not role.ColdSearchYield:
++        raise ValueError('not same-module owned cold yield')
++    if (admission['schema']!=GENERATION or admission['source_role_sha256']!=ENGINE_SHA256
++            or pin(Path(role.__file__))!=ENGINE_SHA256 or manifest.get('mode')!='cold'
++            or 'seed.npz' in manifest.get('files',{})):
++        raise ValueError('wrong active cold generation')
++    work=Path(owned_run)
++    st=work.stat()
++    if ([st.st_dev,st.st_ino]!=admission['work_identity'] or
++            json.loads(exact_file(work.parent/PLACEMENT))!=admission or
++            active_contract.get('image_sha256')!=manifest['files']['map.pgm'] or
++            active_contract.get('map_route_sha256')!=admission['route_sha256']):
++        raise ValueError('typed yield does not belong to active root/route')
++    receipt=role.read_cold_search_yield(error,owned_run=work,route_sha256=admission['route_sha256'])
++    if (receipt['map_sha256']!=manifest['files']['map.pgm'] or
++            receipt['source_sha256']!=active_contract.get('source_sha256') or
++            receipt['parent_sha256']!=active_parent_sha256 or not exact_pin(active_parent_sha256)):
++        raise ValueError('cold yield does not describe the same actual source parent')
++    d=receipt['disposition']
++    mapping={
++        'resumable':(True,'solver_cap_checkpoint','cold_cap_resume_ready'),
++        'blocked_evidence':(False,'owned_evidence_incomplete_or_changed','cold_evidence_pending'),
++        'hold_no_progress':(False,'solver_cap_no_new_continuation','cold_no_new_continuation'),
++    }
++    allowed,reason,stage=mapping[d['status']]
++    if d.get('schema')!='sdu-cold-resume-disposition/v1' or d.get('can_resume') is not allowed or d.get('reason')!=reason:
++        raise ValueError('new/unverified cold disposition')
++    return dict(stage=stage,can_resume=allowed,receipt=receipt)
++
++
++@dataclass(frozen=True)
++class ReserveIntent:
++    generation:str
++    boot_scope_sha256:str   # admitted map/route/source/worker identity, not uploader id
++    parent_geometry_sha256:str
++    penalty:float
++
++
++def one_reserve_attempt(intent,*,admission_scope,folder,map_image,base_resolution,generate,seal):
++    """Only one exact stock penalty after successful independent durable intent.
++
++    'seal' is owned worker's one-use allow/receipt transition: invoked before
++    an effect, and on this exact role's output. No automatic next intent.
++    """
++    if (type(intent) is not ReserveIntent or intent.generation!=GENERATION or
++            intent.boot_scope_sha256!=admission_scope or not exact_pin(admission_scope) or
++            type(intent.penalty) is not float or intent.penalty not in PENALTIES
++            or not .0<base_resolution<=10.):
++        raise ValueError('not an exact owned reserve intent')
++    centre=folder/'centerline.csv'
++    if pin(centre)!=intent.parent_geometry_sha256:
++        raise ValueError('base geometry changed before reserve')
++    path=folder/f'length_{intent.penalty:g}.csv'
++    if path.exists() or path.is_symlink() or path.with_suffix('.json').exists():
++        raise ValueError('reserve output is occupied; retain exact old disposition')
++    if seal('intent',intent,{'candidate':str(path)}) is not True:
++        raise ValueError('reserve effect was not admitted')
++    try:
++        # Exact stock track_optimizer geometry_starts kwargs. This executes at
++        # most one attempt; it never consumes or even looks for the other arm.
++        generate(map_image,centre,path,spacing=min(.12,base_resolution*2.4),margin=.05,
++                 max_offset=2.5,offset_step=.025,harmonics=16,midline_smoothing_m=.24,
++                 length_penalty_per_m2=intent.penalty,preserve_source_geometry=True)
++        record=dict(candidate=str(path),candidate_sha256=pin(path),
++                    report_sha256=pin(path.with_suffix('.json')))
++    except (OSError,ValueError,TypeError,RuntimeError) as err:
++        # A stock numeric failure and transient I/O are not authority to
++        # open another penalty. Same intent cannot be reissued automatically.
++        seal('unresolved',intent,{'candidate':str(path),'error_class':type(err).__name__})
++        return dict(status='reserve_unresolved',candidate=str(path))
++    if pin(centre)!=intent.parent_geometry_sha256 or seal('built',intent,record) is not True:
++        raise ValueError('reserve result or old base changed')
++    return dict(status='reserve_geometry_built',**record)
++
++
++def consume_worker_cap(manager,error,role,admission,manifest):
++    """Call only under actual _control and verified active worker token."""
++    _,lap,_,_=manager._progress(manifest)  # existing independent exported proof
++    if type(lap) not in (int,float) or not lap>0:
++        raise ValueError('no checked current cold parent')
++    work=manager.work
++    s=json.loads(exact_file(work/'optimizer.json'))
++    parent=Path(s['best_manifest'])
++    if parent.name!='manifest.json' or not parent.is_relative_to(work/'exports'):
++        raise ValueError('different worker-first published parent')
++    p=json.loads(exact_file(parent))
++    witness=Path(p['files']['witness'])
++    if witness.parent!=parent.parent or witness.name!='witness.npz' or pin(witness)!=p['witness_sha256']:
++        raise ValueError('published parent artifact changed')
++    return owned_cap(error,role=role,owned_run=work,admission=admission,manifest=manifest,
++                     active_contract=s['contract'],active_parent_sha256=p['witness_sha256'])

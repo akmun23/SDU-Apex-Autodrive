@@ -1,0 +1,228 @@
+--- a/raceline_optimizer/command_campaign.py
++++ b/raceline_optimizer/command_campaign.py
+@@ -16,6 +16,7 @@
+ from pathlib import Path
+ import signal
+ import time
++import uuid
+ from zipfile import BadZipFile
+ 
+ import numpy as np
+@@ -105,7 +106,7 @@
+     return first + rest
+ 
+ 
+-_COLD_BREADTH = 'map-source-ranked-duration-breadth/v3'
++_COLD_BREADTH = 'map-source-ranked-duration-breadth/v4'
+ _PREDICT = 'cold-time-predictor'
+ 
+ 
+@@ -203,6 +204,53 @@
+             or not path.is_file() or file_hash(path) != digest):
+         raise ValueError('parked cold continuation evidence changed')
+     return path
++
++
++class ColdSearchYield(KeyboardInterrupt):
++    """Same-process-only controlled cold stop; not an ordinary user pause."""
++
++    def __init__(self, message, journal, generation, journal_sha256):
++        super().__init__(message)
++        self.journal = Path(journal)
++        self.generation = generation
++        self.journal_sha256 = journal_sha256
++
++
++def read_cold_search_yield(error, *, owned_run, route_sha256):
++    """Validate an explicit in-flight signal under the caller's worker lock."""
++    if type(error) is not ColdSearchYield:
++        raise ValueError('not an explicit owned cold search yield')
++    root = Path(owned_run)
++    path = error.journal
++    if root.resolve(strict=True) != root or path.resolve(strict=True) != path:
++        raise ValueError('cold search yield has noncanonical ownership')
++    relative = path.relative_to(root).parts
++    if (len(relative)!=4 or relative[0]!='starts' or
++            relative[2:]!=('campaign','campaign.json') or not path.is_file()):
++        raise ValueError('cold search yield is not in this worker run')
++    data = path.read_bytes()
++    if hashlib.sha256(data).hexdigest() != error.journal_sha256:
++        raise ValueError('cold search yield journal has changed')
++    state = json.loads(data)
++    contract = state['contract']
++    receipt = state['cold_resume_receipt']
++    disposition = state['cold_resume_disposition']
++    active = state.get('active') or {}
++    predictor = state.get('active_predictor') or {}
++    expected_parent = state['cold_best_files']['witness.npz']
++    reason = {'resumable':'solver_cap_checkpoint',
++              'hold_no_progress':'solver_cap_no_new_continuation',
++              'blocked_evidence':'owned_evidence_incomplete_or_changed'}[disposition['status']]
++    if (state['status']!='interrupted' or contract['start_order']!=_COLD_BREADTH
++            or disposition!=_cold_resume_state(disposition['status'], reason)
++            or receipt != dict(schema='sdu-owned-cold-yield/v1', generation=error.generation,
++                route_sha256=route_sha256, parent_sha256=expected_parent,
++                map_sha256=contract['map_sha256'], source_sha256=contract['source_sha256'],
++                active_key=active.get('key'), predictor_parent=predictor.get('incumbent_sha256'),
++                disposition=disposition)
++            or state['cold_route'][0]!=route_sha256):
++        raise ValueError('cold search yield differs from the current owned generation')
++    return dict(receipt, journal_sha256=error.journal_sha256)
+ 
+ 
+ class _ColdEvidencePending(KeyboardInterrupt):
+@@ -612,6 +660,56 @@
+         rx, ru, _ = _cold_npz(result_seed, count, digest)
+         return not np.array_equal(x,rx) or not np.array_equal(u,ru)
+ 
++    def cold_yield(disposition, message):
++        generation = uuid.uuid4().hex
++        active = state.get('active') or {}
++        predictor = state.get('active_predictor') or {}
++        receipt = dict(schema='sdu-owned-cold-yield/v1', generation=generation,
++                       route_sha256=state['cold_route'][0],
++                       parent_sha256=state['cold_best_files']['witness.npz'],
++                       map_sha256=contract['map_sha256'], source_sha256=digest,
++                       active_key=active.get('key'), predictor_parent=predictor.get('incumbent_sha256'),
++                       disposition=disposition)
++        state.update(status='interrupted', cold_resume_disposition=disposition,
++                     cold_resume_receipt=receipt)
++        save()
++        raw = state_path.read_bytes()
++        if json.loads(raw).get('cold_resume_receipt') != receipt:
++            raise RuntimeError('cold search journal did not seal the owned yield')
++        return ColdSearchYield(message, state_path, generation, hashlib.sha256(raw).hexdigest())
++
++    def cold_proposal(incumbent_sha, count, prediction, plan):
++        """Hash the actual physical fixed initializer, not NPZ metadata."""
++        try:
++            n = prediction['proposed_intervals']
++            if type(n) is not int or not 30 <= n < count or prediction['trial_lap_s'] != n*.025:
++                raise ValueError('invalid fixed duration on predictor proposal')
++            directory = Path(state['time_prediction_outputs'][incumbent_sha])
++            seed = directory/'proposed_seed.npz'
++            if (directory.parent != output/f'time_from{count:03d}' or directory.resolve() != directory
++                    or prediction['proposed_seed'] != str(seed)):
++                raise ValueError('cold fixed initializer is outside its predictor visit')
++            raw = directory/'report.json'
++            _cold_exact(raw, directory)
++            if json.loads(raw.read_text()) != prediction:
++                raise ValueError('cold fixed initializer report changed')
++            seed_sha = _cold_checkpoint(seed, n, digest)
++            x, u, _ = _cold_npz(seed, n, digest)
++            identity = hashlib.sha256()
++            for array in (x,u):
++                values = np.array(array, dtype='<f8', order='C', copy=True)
++                values[values==0.] = 0.  # equal physical zero does not create another attempt
++                identity.update(values.tobytes(order='C'))
++            trial = (n, 0, 'time-predictor-'+identity.hexdigest())
++            key = _start_key(count, trial)
++            proposals = plan.setdefault('predictor_proposals', {})
++            if key not in proposals:
++                proposals[key] = dict(trial=list(trial), seed=str(seed), seed_sha256=seed_sha)
++                save()
++            return trial
++        except (OSError, KeyError, TypeError, ValueError, OverflowError, EOFError, BadZipFile) as error:
++            raise _ColdEvidencePending(str(error)) from error
++
+     def record_cold_predictor(incumbent, count, ident, owner, report):
+         """Own one completed capped predictor and its exact re-entry vector."""
+         records = state.setdefault('cold_predictor_limits', {})
+@@ -643,10 +741,7 @@
+             else:
+                 x, u, _ = _cold_npz(incumbent, count, digest)
+                 before = (x, u, np.ones(time_sectors))
+-            # A capped predictor with a usable exact-grid proposal may still run
+-            # that proposal, but replaying the capped predictor cannot consume a
+-            # previously dispatched duration identity as if it were new work.
+-            if report['status'] == 'no_time_proposal':
++            if report['status'] in ('no_time_proposal', 'uncertified_time_proposal'):
+                 for name in ('best_predictor.npz', 'best_time_candidate.npz'):
+                     candidate = folder/name
+                     if candidate.exists():
+@@ -920,6 +1015,8 @@
+                 event('already_finished', status=state['status'], best_lap_s=state['best_lap_s'])
+                 return state
+             state['status'] = 'running' if state['status'] != 'initializing' else 'initializing'
++            if cold_breadth:
++                state.pop('cold_resume_receipt', None)
+         else:
+             # Baseline is rechecked by current code; a saved label is not a
+             # certificate. No search starts from an unvalidated incumbent.
+@@ -1050,17 +1147,19 @@
+                 if not cold_breadth:
+                     yield from enumerate(starts)
+                     return
++                last_prediction, proposal = None, None
+                 while True:
+                     if cancel_requested is not None and cancel_requested():
+                         raise KeyboardInterrupt
+-                    proposal = None
+-                    if prediction and prediction.get('status') == 'uncertified_time_proposal':
+-                        suggested = max(minimum, prediction['proposed_intervals'])
+-                        if suggested < old_count:
+-                            proposal = (suggested, 0, 'time-predictor')
++                    if prediction is not last_prediction:
++                        last_prediction = prediction
++                        proposal = (cold_proposal(incumbent_sha256, old_count, prediction, plan)
++                            if prediction and prediction.get('status') == 'uncertified_time_proposal' else None)
++                    earlier = [tuple(row['trial']) for row in plan.get('predictor_proposals', {}).values()
++                               if tuple(row['trial']) != proposal]
+                     done = {a['key'] for a in state['attempts']
+                             if a.get('parent_sha256') == incumbent_sha256}
+-                    job = cold_next_job(starts, old_count, plan, done,
++                    job = cold_next_job(starts+earlier, old_count, plan, done,
+                         (state.get('active') or {}).get('key'), proposal, prediction is None)
+                     if job == _PREDICT:
+                         prediction = time_prediction(incumbent, old_count)
+@@ -1127,8 +1226,14 @@
+                     cuts = {tuple(c) for c in retry['cuts']}
+                     report, refinement = None, 0
+                 else:
+-                    start = (Path(prediction['proposed_seed'])
+-                             if strategy == 'time-predictor' else incumbent)
++                    fresh_proposal = (plan.get('predictor_proposals', {}).get(key)
++                                      if cold_breadth else None)
++                    if fresh_proposal:
++                        start = Path(fresh_proposal['seed'])
++                        _cold_checkpoint(start, count, digest, fresh_proposal['seed_sha256'])
++                    else:
++                        start = (Path(prediction['proposed_seed'])
++                                 if strategy == 'time-predictor' else incumbent)
+                     if rotation:
+                         options = {'source_digest': digest} if cold_breadth else {}
+                         start = phase_seed(incumbent, rotation, directory/'phase_seed.npz', **options)
+@@ -1377,13 +1482,13 @@
+                         disposition = _cold_resume_state(
+                             'resumable' if ready else 'hold_no_progress',
+                             'solver_cap_checkpoint' if ready else 'solver_cap_no_new_continuation')
+-                        state.update(status='interrupted', active=None, cold_limit_parent=incumbent_sha256,
+-                                     cold_resume_disposition=disposition, completion_observation=observation)
+-                        save()
++                        state.update(active=None, cold_limit_parent=incumbent_sha256,
++                                     completion_observation=observation)
++                        signal = cold_yield(disposition, 'owned capped candidates remain resumable'
++                                            if ready else 'owned cap applied; no new continuation')
+                         event('cold_search_unresolved_cap', disposition=disposition,
+                               completion_observation=observation)
+-                        raise KeyboardInterrupt('owned capped candidates remain resumable' if ready
+-                                                else 'owned cap applied; no new continuation')
++                        raise signal
+                 state.update(status='plateau', active=None, completion_observation=observation)
+                 save()
+                 event('plateau', best_lap_s=state['best_lap_s'],
+@@ -1394,10 +1499,11 @@
+         return state
+     except BaseException as error:
+         if state is not None and state['status'] == 'running':
++            if (cold_breadth and isinstance(error, _ColdEvidencePending)
++                    and state.get('cold_best_files') and state.get('cold_route')):
++                disposition = _cold_resume_state('blocked_evidence', 'owned_evidence_incomplete_or_changed')
++                raise cold_yield(disposition, str(error)) from error
+             state['status'] = 'interrupted'
+-            if cold_breadth and isinstance(error, _ColdEvidencePending):
+-                state['cold_resume_disposition'] = _cold_resume_state(
+-                    'blocked_evidence', 'owned_evidence_incomplete_or_changed')
+             save()
+         raise
+     finally:

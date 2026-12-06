@@ -1,0 +1,141 @@
+"""Read-only stdlib checks on exact stock route/geometry source plus test tapes."""
+from argparse import Namespace
+import ast,copy,hashlib,io,json,math,struct,sys,types,unittest
+from contextlib import nullcontext
+from pathlib import Path,PurePosixPath
+from unittest.mock import patch
+from zipfile import ZipFile
+
+import os
+ROOT=Path(os.environ['SDU_HANDOFF_STOCK_PYTHON']).resolve(strict=True)
+COUNT=30;TICKS=25*COUNT+1
+def npy(shape):
+    body=repr(dict(descr='<f8',fortran_order=False,shape=shape)).encode()+b'\n'
+    return b'\x93NUMPY\x01\x00'+len(body).to_bytes(2,'little')+body+bytes(math.prod(shape)*8)
+def tape(members):
+    buf=io.BytesIO()
+    with ZipFile(buf,'w') as z:
+        for name,shape in members.items():z.writestr(name+'.npy',npy(shape))
+    return buf.getvalue()
+def digest(b):return hashlib.sha256(b).hexdigest()
+
+class Array:
+    def __init__(self,shape,bit=b'match'):
+        self.shape=shape;self.dtype=types.SimpleNamespace(str='<f8');self.bit=bit
+    def __getitem__(self,index):
+        if isinstance(index,tuple) and index[1]==-1:return -2*math.pi
+        if isinstance(index,tuple) and index[0]==2 and index[1]==0:return 0.
+        return self
+    def tobytes(self,order='C'):return self.bit
+    @property
+    def T(self):return self
+
+class Route(unittest.TestCase):
+    def setUp(self):
+        self.route=types.SimpleNamespace(direction='clockwise',winding=-1,sha256='a'*64,
+                gates=tuple((0.,float(i),1.,float(i)) for i in range(4)))
+        self.events=[dict(gate_index=i,lower_tick=2*i,upper_tick=2*i+1) for i in range(4)]
+        self.raw=tape(dict(state=(21,TICKS),commands=(2,COUNT),dt_s=(),command_dt_s=()))
+        self.w=tape(dict(state=(21,COUNT+1),controls=(2,COUNT)))
+        self.loads=0;self.crosses=0;self.fail=None
+        self.command_bit=b'match';self.trace_start=b'match'
+        self.report=dict(status='source_witness_passed',rollout=dict(recursive_start_only=True,
+              reset_count=0,clearance_measurement={'source_tick_s':.001}),map_route_validation=dict(
+              schema='sdu-native-map-route-proof/v1',route_sha256=self.route.sha256,direction='clockwise',
+              trace_sha256=digest(self.raw),crossing_ticks=self.events,unity_validated=False,status='passed'))
+    def load(self,io,*,allow_pickle):
+        self.loads+=1;self.assertFalse(allow_pickle)
+        if io.getvalue()==self.w:return nullcontext(dict(state=Array((21,COUNT+1)),controls=Array((2,COUNT))))
+        return nullcontext(dict(state=Array((21,TICKS),self.trace_start),commands=Array((2,COUNT),self.command_bit),
+                                dt_s=.001,command_dt_s=.025))
+    def crossing(self,x,gates):
+        self.crosses+=1
+        self.assertEqual(gates,self.route.gates)
+        if self.fail:raise self.fail
+        return self.events
+    def classify(self,raw=None):
+        np=types.SimpleNamespace(load=self.load,asarray=lambda x:x,isfinite=lambda a:types.SimpleNamespace(all=lambda:True))
+        return TRACE.reconcile_stock_route(trace_raw=self.raw if raw is None else raw,witness_raw=self.w,
+             count=COUNT,route=self.route,wrapped=self.report,expected_witness_sha256=digest(self.w),
+             np=np,stock_crossings=self.crossing)
+    def test_pass_requires_full_exact_tape_and_official_events(self):
+        r=self.classify()
+        self.assertEqual((r.status,r.trace_sha256,r.witness_sha256),('matched_route',digest(self.raw),digest(self.w)))
+        self.report['map_route_validation']['crossing_ticks']=[]
+        self.assertEqual(self.classify().status,'evidence_pending')
+    def test_partial_or_malformed_trace_or_commands_does_not_publish(self):
+        self.assertEqual(self.classify(self.raw[:-24]).status,'evidence_pending')
+        self.assertEqual(self.classify(tape(dict(state=(21,TICKS-1),commands=(2,COUNT),
+                                                 dt_s=(),command_dt_s=()))).status,'evidence_pending')
+        self.assertEqual(self.loads,0)
+        self.command_bit=b'wrong'
+        self.assertEqual(self.classify().status,'evidence_pending')
+        self.command_bit=b'match';self.trace_start=b'wrong start'
+        self.assertEqual(self.classify().status,'evidence_pending')
+        self.assertEqual(self.crosses,0)
+    def test_only_exact_independent_domain_failure_can_reopen(self):
+        self.report['status']='no_validated_witness'
+        p=self.report['map_route_validation'];p['status']='rejected'
+        p['reason']='A physical trace must cross every selected route gate exactly once.'
+        self.fail=ValueError(p['reason'])
+        self.assertEqual(self.classify().status,'matched_route_rejection')
+        self.fail=OSError(p['reason'])
+        self.assertEqual(self.classify().status,'evidence_pending')
+        self.fail=ValueError('Invalid physical trace for route crossings.')
+        self.assertEqual(self.classify().status,'evidence_pending')
+        self.fail=None
+        self.assertEqual(self.classify().status,'evidence_pending')
+    def test_route_errors_exactly_match_actual_frozen_stock_function(self):
+        b=(ROOT/'optimizer_route_contract.py').read_bytes()
+        self.assertEqual(digest(b),TRACE.ROUTE_SOURCE_SHA256)
+        f=next(n for n in ast.parse(b).body if getattr(n,'name',None)=='ordered_crossings')
+        errors={n.exc.args[0].value for n in ast.walk(f) if isinstance(n,ast.Raise)}
+        self.assertEqual(errors-{'Invalid physical trace for route crossings.'},TRACE._GATE_ERRORS)
+
+class MemoryPath(PurePosixPath):
+    files={}
+    def exists(self):return str(self) in self.files
+    def read_text(self):return self.files[str(self)]
+    def write_text(self,data):self.files[str(self)]=data
+
+class Reserve(unittest.TestCase):
+    def test_stock_base_lookup_is_lazy_and_bound_to_local_bootstrap_need(self):
+        p=MemoryPath('/cold');marks=[];MemoryPath.files={}
+        def build(args):
+            marks.append('base')
+            d=args.output_dir
+            (d/'report.json').write_text('{"map_resolution_m":0.05}')
+            (d/'centerline.csv').write_text('same base')
+            (d/'initial_raceline.csv').write_text('same start')
+        def alt(im,center,out,**kw):
+            marks.append((out.name,kw['length_penalty_per_m2']))
+            self.assertEqual(center.read_text(),'same base');out.write_text('different reserve')
+        def load(m):m.build=build
+        fake_util=types.SimpleNamespace(spec_from_file_location=lambda *args:types.SimpleNamespace(
+                    loader=types.SimpleNamespace(exec_module=load)),module_from_spec=lambda *args:types.SimpleNamespace())
+        ns=dict(argparse=types.SimpleNamespace(Namespace=Namespace),REPO=p,json=json,
+                importlib=types.SimpleNamespace(util=fake_util),unused_directory=lambda x:x)
+        exec(GEOM.cold_stock_candidates((ROOT/'track_optimizer.py').read_bytes()),ns)
+        g=ns['cold_stock_geometry_candidates'](p/'map.yaml',p/'geometry',('clockwise',),lambda:False,
+              map_route=types.SimpleNamespace(xy=[1,2]))
+        with patch.dict(sys.modules,{'min_curvature_seed':types.SimpleNamespace(generate=alt)}):
+            self.assertEqual(next(g)[0],'clockwise')
+            self.assertEqual(marks,['base'])
+            done=dict(scope_sha256='s',disposition='base_stock_locally_completed_without_candidate',
+                      attempts=['speed_1','speed_1.5','speed_0.75'])
+            self.assertFalse(GEOM.next_bootstrap_reserve('s',dict(witness='certified'),done))
+            self.assertFalse(GEOM.next_bootstrap_reserve('s',dict(active='unresolved_cap'),done))
+            self.assertFalse(GEOM.next_bootstrap_reserve('other',dict(attempts=done['attempts']),done))
+            self.assertTrue(GEOM.next_bootstrap_reserve('s',dict(attempts=done['attempts']),done))
+            self.assertEqual(next(g)[0],'clockwise_length_0.05')
+            self.assertEqual(next(g)[0],'clockwise_length_0.2')
+            self.assertEqual(marks,['base',('length_0.05.csv',.05),('length_0.2.csv',.2)])
+
+def run(trace_src,geom_src):
+    global TRACE,GEOM
+    TRACE=types.ModuleType('test_cold_trace');GEOM=types.ModuleType('test_cold_geometry')
+    sys.modules[TRACE.__name__]=TRACE;sys.modules[GEOM.__name__]=GEOM
+    exec(compile(trace_src,'cold_route_trace.py','exec'),TRACE.__dict__)
+    exec(compile(geom_src,'cold_lazy_geometry.py','exec'),GEOM.__dict__)
+    s=unittest.TestSuite([unittest.defaultTestLoader.loadTestsFromTestCase(c) for c in (Route,Reserve)])
+    if not unittest.TextTestRunner(verbosity=2).run(s).wasSuccessful():raise SystemExit(1)

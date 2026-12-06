@@ -1,0 +1,110 @@
+"""Render exact detached two-file cold first-attempt R1. Never imports stock."""
+import difflib
+from hashlib import sha256
+from pathlib import Path
+import sys
+
+HERE=Path(__file__).resolve().parent
+TRACK='d06833cafd714566cc3aa1a8e5910f2abece0fd9318020bf451700decf78ee60'
+WORKER='d357b0ea32a3110f9274427023995b8706067b52244dfd814ad93735f03b5279'
+
+def raw(root,n,h):
+    b=(root/n).read_bytes()
+    if sha256(b).hexdigest()!=h:raise ValueError('bad original '+n)
+    return b.decode()
+
+def splice(s,old,new):
+    if s.count(old)!=1:raise ValueError('original source anchor drift '+old)
+    return s.replace(old,new,1)
+
+def track(stock,helper):
+    s=splice(stock,"def geometry_starts(map_yaml, output, directions, cancel, margin=.05, map_route=None):",
+        helper.rstrip()+"\n\n\ndef geometry_starts(map_yaml, output, directions, cancel, margin=.05, map_route=None):")
+    s=splice(s,"    cancel = cancel or (lambda: False)\n    output = Path(output).resolve()",
+       "    cancel = cancel or (lambda: False)\n"
+       "    cold_commit = getattr(cancel, 'commit_cold_candidate', None)\n"
+       "    cold = command_seed is None and map_route is not None and not prepare_only and callable(cold_commit)\n"
+       "    output = Path(output).resolve()")
+    s=splice(s,"    state = json.loads(status_path.read_text()) if status_path.exists() else dict(",
+       "    if cold:\n        contract['cold_bootstrap_policy'] = 'selected-map-first-source-v2'\n"
+       "    state = json.loads(status_path.read_text()) if status_path.exists() else dict(")
+    s=splice(s,"    def promote(path, lap):\n        extra = {} if map_route is None else {'map_route': map_route}\n"
+               "        publish_best(output, path, lap, state, source_digest=digest,\n"
+               "                     verified_direction=verified, **extra)\n        save()",
+        "    def promote(path, lap, *, finalize_first=None):\n"
+        "        extra = {} if map_route is None else {'map_route': map_route}\n"
+        "        publish_best(output, path, lap, state, source_digest=digest,\n"
+        "                     verified_direction=verified, **extra)\n"
+        "        if finalize_first is not None:\n            finalize_first()\n        save()")
+    s=splice(s,"            if current['witness'] is None:\n                for scale in (1., 1.5, .75):",
+       "            if cold and (current['witness'] is None or current.get('active') is not None):\n"
+       "                _cold_bootstrap(current, base, reference, bundled_image, contract,\n"
+       "                                source_check, cold_commit, promote, event, save, cancel,\n"
+       "                                workers, iterations, stagnation_iterations, refinements, name)\n"
+       "            if not cold and current['witness'] is None:\n                for scale in (1., 1.5, .75):")
+    s=splice(s,"    except KeyboardInterrupt:\n        event('interrupted', status='interrupted')",
+       "    except _ColdBootstrapPending as reason:\n"
+       "        event('cold_evidence_pending', status='cold_bootstrap_pending', cold_pending_reason=str(reason))\n"
+       "        return state\n"
+       "    except KeyboardInterrupt:\n        event('interrupted', status='interrupted')")
+    return s
+
+def worker(stock):
+    s=splice(stock,"        m={}\n        try:\n            with self._control():",
+       "        # Exact first-source publish is linearized with Pause; never run IPOPT in this lock.\n"
+       "        def commit_cold_candidate(action):\n"
+       "            with self._control():\n"
+       "                st=checked()\n"
+       "                if st['phase']!='running':\n"
+       "                    raise KeyboardInterrupt\n"
+       "                if m.get('mode')!='cold' or st['manifest']!=manifest_pin:\n"
+       "                    raise ValueError('fresh cold source owner changed')\n"
+       "                return action()\n"
+       "        cancellation.commit_cold_candidate=commit_cold_candidate\n"
+       "        m={}\n        try:\n            with self._control():")
+    s=splice(s,"                m=self._verify(st,full=True)\n            if cancellation():",
+       "                m=self._verify(st,full=True)\n                manifest_pin=st['manifest']\n"
+       "            if cancellation():")
+    s=splice(s,"            if result.get('status') not in TERMINAL:\n                raise ValueError('unrecognized engine result')",
+       "            if (result.get('status')=='cold_bootstrap_pending' and m['mode']=='cold' and\n"
+       "                    result.get('contract',{}).get('cold_bootstrap_policy')=='selected-map-first-source-v2'):\n"
+       "                with self._control():\n"
+       "                    st=checked()\n"
+       "                    self._progress(m)\n"
+       "                    st.update(phase='paused',stage='paused_at_checkpoint',token=None)\n"
+       "                    write_json(self.state,st)\n"
+       "                return\n"
+       "            if result.get('status') not in TERMINAL:\n                raise ValueError('unrecognized engine result')")
+    s=splice(s,"'engine_failed','seed_rejected','paused_at_checkpoint'}):",
+               "'engine_failed','seed_rejected','paused_at_checkpoint','cold_evidence_pending'}):")
+    s=splice(s,"            if not (m['direction'] and m['selected_route_id']): out['actions']=[]",
+        "            if (st['stage']=='cold_evidence_pending' or\n"
+        "                    not (m['direction'] and m['selected_route_id'])): out['actions']=[]")
+    s=splice(s,"            if name not in self._snapshot(st)['actions']:",
+        "            if name=='resume' and st['stage']=='cold_evidence_pending':\n"
+        "                raise RuntimeError('cold bootstrap evidence unresolved; no solver was restarted')\n"
+        "            if name not in self._snapshot(st)['actions']:")
+    s=splice(s,"                st=checked()\n                self._progress(m)\n                st.update(phase='finished'",
+               "                st=checked()\n                self._progress(m)\n                st.update(phase='finished'")
+    s=splice(s,"                    st.update(phase='paused',stage='paused_at_checkpoint',token=None)\n"
+               "                    write_json(self.state,st)\n                return",
+        "                    st.update(phase='paused',stage='cold_evidence_pending',token=None)\n"
+        "                    write_json(self.state,st)\n                return")
+    return s
+
+def build(source_root, target):
+    patch=[]
+    target.mkdir(mode=0o700)
+    for n,h,f in (('track_optimizer.py',TRACK,lambda s:track(s,(HERE/'track_helpers.txt').read_text())),
+                  ('optimizer_input_campaign.py',WORKER,worker)):
+        before=raw(source_root,n,h);after=f(before)
+        compile(after,n,'exec')
+        (target/n).write_text(after)
+        a,b=f'a/raceline_optimizer/{n}',f'b/raceline_optimizer/{n}'
+        patch.append(f'diff --git {a} {b}\n')
+        patch.extend(difflib.unified_diff(before.splitlines(keepends=True),after.splitlines(keepends=True),a,b))
+    (target/'cold-bootstrap-r2.patch').write_text(''.join(patch))
+
+if __name__=='__main__':
+    if len(sys.argv)!=3:raise SystemExit('render_r2.py ORIGINAL_STOCK_DIR NEW_OUTPUT_DIR')
+    build(Path(sys.argv[1]),Path(sys.argv[2]))

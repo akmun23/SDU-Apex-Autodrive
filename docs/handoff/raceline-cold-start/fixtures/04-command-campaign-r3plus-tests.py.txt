@@ -1,0 +1,461 @@
+"""Exercise production scheduler and orchestration with injected physics."""
+import hashlib
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import command_campaign as camp
+
+
+def test_front_orders_viable_tiers_without_deleting_stock_choices():
+    n = 1034  # archived map-only first-certificate shape, not a lap target
+    starts = camp.search_starts(camp.trial_counts(n, .1, 30), [0, 258, 517, 775], n, True)
+    candidates, _ = camp.cold_breadth_front(starts, n, lambda _: (0., .1))
+    assert candidates == [(931, 0, 'resample'), (983, 0, 'resample'), (1033, 0, 'drop-packet')]
+    risky, _ = camp.cold_breadth_front(starts, n, lambda r: (0., -.1 if r[0] == 931 else .1))
+    missing, _ = camp.cold_breadth_front(starts, n, lambda r: None if r[0] == 931 else (0., .1))
+    assert risky[-1] == candidates[0]
+    assert candidates[0] not in missing
+    for front in (candidates, risky, missing):
+        plan = dict(front=[camp._start_key(n, row) for row in front], pending={}, prefer_pending=False)
+        seen = set()
+        order = []
+        predicted = False
+        while (job := camp.cold_next_job(starts, n, plan, seen, None, None, not predicted)) is not None:
+            if job == camp._PREDICT:
+                assert order == front
+                predicted = True
+            else:
+                order.append(job)
+                seen.add(camp._start_key(n, job))
+        assert len(order) == len(starts) == 32
+        assert order[len(front):] == [row for row in starts if row not in front]
+
+
+def _write_npz(path, n, residual=0.):
+    np.savez(path, controls=np.zeros((2, n)), state=np.zeros((21, n+1)),
+             schema='production-command-ocp/v1', dt_s=.025, lap_time_s=n*.025,
+             source_sha256='fixture-source', max_constraint_violation=residual)
+
+
+def _report(path, n, seed, *, status='no_validated_witness', improving=False,
+            wall=False, limit=False, independent=False, route=True):
+    path.mkdir()
+    residual = (.0001 if wall else .002) if improving else 0.
+    p = path/'witness.npz'
+    _write_npz(p, n, residual)
+    trace = path/'source_trace.npz'
+    np.savez(trace, state=np.zeros((21, 25*n+1)), commands=np.zeros((2, n)),
+             dt_s=.001, command_dt_s=.025)
+    seed_key = 'original_witness' if independent else 'initializer'
+    report = dict(schema=1, status=status, trial_lap_s=n*.025, source_plant_sha256='fixture-source',
+                  map_sha256=hashlib.sha256(b'fixture only').hexdigest(),
+                  required_margin_m=.05, rear_slip_limit=None, max_constraint_violation=residual,
+                  initial_residual=.01,
+                  ipopt_status='Maximum_Iterations_Exceeded' if improving or limit else 'Solve_Succeeded',
+                  rollout=dict(full_lap_xy_max_m=.001, source_trace=str(trace),
+                    recursive_start_only=True, reset_count=0, source_tick_perimeter_validated=True,
+                    violating_source_ticks=[dict(interval=1, tick=7)] if wall else []))
+    report.update({seed_key:str(seed), seed_key+'_sha256':hashlib.sha256(seed.read_bytes()).hexdigest()})
+    if independent and route:
+        report['map_route_validation'] = dict(schema='sdu-native-map-route-proof/v1',
+            status='passed' if status=='source_witness_passed' else 'rejected',
+            route_sha256='a'*64, direction='clockwise',
+            trace_sha256=hashlib.sha256(trace.read_bytes()).hexdigest())
+    (path/'report.json').write_text(json.dumps(report))
+    return report
+
+@pytest.fixture
+def cold(tmp_path, monkeypatch):
+    seed = tmp_path/'seed.npz'
+    _write_npz(seed, 100)
+    grid = tmp_path/'map.pgm'
+    grid.write_bytes(b'fixture only')
+    events = []
+    def check(_repo, p, _map, output, **_kw):
+        n = camp.source_count(p)
+        events.append(('check', n))
+        return _report(output, n, p, status='source_witness_passed', independent=True)
+    def predict(**kw):
+        events.append(('predict', kw['time_sectors']))
+        return dict(status='no_time_proposal')
+    monkeypatch.setattr(camp, '_cold_start_score', lambda *_: (lambda _: (0., .1)))
+    opts = dict(repo=tmp_path, seed=seed, map_path=grid, output=tmp_path/'campaign',
+                target_seconds=None, phases=2, workers=1, iterations=110,
+                stagnation_iterations=20, digest='fixture-source',
+                hybrid_time=True, time_sectors=12, cold_breadth=True,
+                coarse_fraction=.1, certify=check, predict=predict)
+    return opts, events
+
+
+@pytest.mark.parametrize('wall', [False, True])
+def test_checkpoint_ownership_and_independent_promotion(cold, wall):
+    opts, events = cold
+    state_path = opts['output']/'campaign.json'
+    roots = {}
+    def before_interrupt(**kw):
+        count, path = kw['count'], kw['output']
+        events.append(('solve', count))
+        roots[count] = path
+        if count == 95:
+            path.mkdir()
+            _write_npz(path/'best_iterate.npz', count)
+            raise KeyboardInterrupt
+        assert count == 90
+        return _report(path, count, kw['command_seed'], improving=True, wall=wall)
+    with pytest.raises(KeyboardInterrupt):
+        camp.run_campaign(**opts, solve=before_interrupt)
+    prior = json.loads(state_path.read_text())
+    parent, plan = next(iter(prior['cold_duration_routes'].items()))
+    parked = next(iter(plan['pending'].values()))
+    assert parked['seed'] == str(roots[90]/'witness.npz')
+    assert parked['reason'] == ('wall-refinement' if wall else 'improving-primal')
+    assert prior['active']['parent_sha256'] == parent
+    assert prior['active']['key'].startswith('from100_095_')
+    assert prior['attempts'] == []
+
+    def resume(**kw):
+        n = kw['count']
+        events.append(('solve', n))
+        assert (kw['iterations'], kw['cpu_seconds'], kw['stagnation_iterations']) == (110, 1.e20, 20)
+        if n == 95:
+            assert kw['command_seed'] == roots[95]/'best_iterate.npz'
+        if n == 90:
+            assert kw['command_seed'] == roots[90]/'witness.npz'
+            assert kw['clearance_cuts'] == ([(1, 7)] if wall else [])
+        return _report(kw['output'], n, kw['command_seed'], status=('source_witness_passed' if n == 90
+                                                  else 'no_validated_witness'))
+    def promote(_p, lap_s):
+        if lap_s < 100*.025:
+            disk = json.loads(state_path.read_text())
+            assert disk['active'] is None
+            assert disk['attempts'][-1]['certified'] is True
+            assert disk['best_lap_s'] == lap_s
+    state = camp.run_campaign(**opts, solve=resume, resume=True, attempt_slice=3,
+                              on_improvement=promote)
+    assert state['best_lap_s'] == 90*.025
+    assert events == [('check', 100), ('solve', 90), ('solve', 95), ('solve', 95),
+                      ('solve', 99), ('predict', 12), ('solve', 90), ('check', 90)]
+    assert not state['cold_duration_routes'][parent]['pending']
+
+
+def test_nonprogress_checkpoint_dormant_and_rejected_source_not_promoted(cold):
+    opts, events = cold
+    original = opts['certify']
+    def check(repo, p, map_path, out, **kw):
+        n = camp.source_count(p)
+        if n == 95:
+            events.append(('independent-reject', n))
+            return _report(out, n, p, independent=True)
+        return original(repo, p, map_path, out, **kw)
+    opts['certify'] = check
+    def solve(**kw):
+        n = kw['count']
+        events.append(('solve', n))
+        return _report(kw['output'], n, kw['command_seed'], improving=n == 90,
+                       status='source_witness_passed' if n == 95 else 'no_validated_witness')
+    state = camp.run_campaign(**opts, solve=solve, attempt_slice=3)
+    assert events == [('check', 100), ('solve', 90), ('solve', 95),
+                      ('independent-reject', 95), ('solve', 99), ('predict', 12), ('solve', 90)]
+    assert state['best_lap_s'] == 100*.025
+    assert state['attempts'][0]['independent']['status'] == 'no_validated_witness'
+    assert all(not a['certified'] for a in state['attempts'])
+    dormant = state['attempts'][-1]['dormant_continuation']
+    assert dormant['residual'] == .002 and Path(dormant['seed']).is_file()
+    assert state['attempts'][-1]['producer_stop'] == 'iteration_limit'
+
+
+def test_seeded_default_keeps_adjacent_and_predictor_before_second_start(cold):
+    opts, events = cold
+    opts.pop('cold_breadth')
+    def solve(**kw):
+        events.append(('solve', kw['count']))
+        return _report(kw['output'], kw['count'], kw['command_seed'])
+    state = camp.run_campaign(**opts, solve=solve, attempt_slice=2)
+    assert events == [('check', 100), ('solve', 99), ('predict', 12), ('solve', 99)]
+    assert 'cold_duration_routes' not in state
+    with pytest.raises(ValueError, match='settings changed'):
+        camp.run_campaign(**opts, cold_breadth=True, solve=solve, resume=True)
+
+
+@pytest.mark.parametrize('route_complete', [False, True])
+def test_completed_replay_consumed_once_partial_never_repeated(cold, route_complete):
+    opts, events = cold
+    original = opts['certify']
+    def interrupt(repo, p, mp, output, **kwargs):
+        n = camp.source_count(p)
+        if n == 100:
+            return original(repo, p, mp, output, **kwargs)
+        events.append(('independent-start', n))
+        _report(output, n, p, status='source_witness_passed',
+                independent=True, route=route_complete)
+        raise KeyboardInterrupt
+    opts['certify'] = interrupt
+    def solve(**kw):
+        n = kw['count']
+        events.append(('solve', n))
+        return _report(kw['output'], n, kw['command_seed'],
+                       status='source_witness_passed', limit=True)
+    with pytest.raises(KeyboardInterrupt):
+        camp.run_campaign(**opts, solve=solve)
+    journal = opts['output']/'campaign.json'
+    prior = json.loads(journal.read_text())
+    assert prior['active']['producer_files']
+    assert prior['active']['independent']['output'].endswith('/certified')
+    assert not prior['attempts']
+    if route_complete:
+        state = camp.run_campaign(**opts, solve=solve, resume=True, attempt_slice=1)
+        assert state['attempts'][0]['certified'] is True
+        assert state['attempts'][0]['producer_stop'] == 'iteration_limit'
+        assert state['attempts'][0]['independent']['files']
+    else:
+        with pytest.raises(KeyboardInterrupt, match='disposition'):
+            camp.run_campaign(**opts, solve=solve, resume=True, attempt_slice=1)
+        state = json.loads(journal.read_text())
+        assert state['best_lap_s'] == 100*.025 and state['active'] and not state['attempts']
+    assert events == [('check', 100), ('solve', 90), ('independent-start', 90)]
+
+
+def test_changed_active_seed_paused_without_any_producer_relaunch(cold):
+    opts, events = cold
+    def interrupt(**kw):
+        kw['output'].mkdir()
+        _write_npz(kw['output']/'best_iterate.npz', kw['count'])
+        events.append(('solver-start', kw['count']))
+        raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        camp.run_campaign(**opts, solve=interrupt)
+    p = opts['output']/'campaign.json'
+    state = json.loads(p.read_text())
+    seed = Path(state['active']['seed'])
+    _write_npz(seed, 100, residual=.01)
+    with pytest.raises(KeyboardInterrupt, match='changed'):
+        camp.run_campaign(**opts, solve=interrupt, resume=True)
+    assert events == [('check', 100), ('solver-start', 90)]
+
+
+def test_direct_cap_pauses_not_plateau_and_resume_preserves_exact_candidate(cold):
+    opts, _ = cold
+    _write_npz(opts['seed'], 32)
+    opts.update(phases=1, time_sectors=12)
+    stopped = []
+    def initial(**kw):
+        if not stopped and kw['count'] == 31:
+            stopped.append(kw['output']/'witness.npz')
+            return _report(kw['output'], 31, kw['command_seed'], limit=True)
+        return _report(kw['output'], kw['count'], kw['command_seed'])
+    with pytest.raises(KeyboardInterrupt, match='remain resumable'):
+        camp.run_campaign(**opts, solve=initial)
+    p = opts['output']/'campaign.json'
+    prior = json.loads(p.read_text())
+    assert prior['status'] == 'interrupted' and prior['cold_limit_parent']
+    def retry(**kw):
+        assert kw['count'] == 31 and kw['command_seed'] == stopped[0]
+        return _report(kw['output'], 31, kw['command_seed'],
+                       status='source_witness_passed', limit=True)
+    state = camp.run_campaign(**opts, solve=retry, resume=True, attempt_slice=1)
+    assert state['best_lap_s'] == 31*.025
+    assert state['attempts'][-1]['certified'] is True
+    assert state['cold_limit_history'][0]['cap_resume']['seed'] == str(stopped[0])
+
+
+def test_stock_elite_child_updates_cold_best_custody_before_interrupt(cold):
+    opts, events = cold
+    _write_npz(opts['seed'], 31)
+    opts.update(phases=1, elite_refinements=2, adaptive_regions=8)
+    journal = opts['output']/'campaign.json'
+    outer = opts['output']
+    alt = opts['repo']/'same-duration-elite.npz'
+    _write_npz(alt, 31)
+    def polish(**_kw):
+        events.append(('elite-polish', 31))
+        return dict(accepted=[dict(witness=str(alt), sha256=hashlib.sha256(alt.read_bytes()).hexdigest(),
+                                   clearance_slack_m=.1, lap_s=31*.025)])
+    def solve(**kw):
+        output = kw['output']
+        child = 'elite_campaigns' in str(output)
+        events.append(('child-solve' if child else 'outer-solve', kw['count']))
+        return _report(output, kw['count'], kw['command_seed'],
+                       status='source_witness_passed' if child else 'no_validated_witness')
+    def publish(path, lap_s):
+        if lap_s == 30*.025:
+            disk = json.loads(journal.read_text())
+            assert disk['best_witness'] == str(path)
+            assert all(hashlib.sha256(path.with_name(name).read_bytes()).hexdigest() == digest
+                       for name,digest in disk['cold_best_files'].items())
+            raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        camp.run_campaign(**opts, solve=solve, elite_polish=polish, on_improvement=publish)
+    before = len(events)
+    state = camp.run_campaign(**opts, solve=solve, elite_polish=polish, resume=True)
+    assert state['status']=='search_domain_reached' and state['best_lap_s']==30*.025
+    assert ('child-solve',30) in events and ('elite-polish',31) in events
+    assert len(events)==before
+
+
+def test_unchanged_direct_cap_is_held_without_automatic_repeated_relaunch(cold):
+    opts, _ = cold
+    _write_npz(opts['seed'], 32)
+    opts.update(phases=1)
+    launched = []
+    def solve(**kw):
+        n = kw['count']
+        key = str(kw['output'])
+        capped = n==31 and 'phase000_drop-packet' in key
+        if capped:
+            launched.append(kw['command_seed'])
+        return _report(kw['output'], n, kw['command_seed'], limit=capped)
+    p = opts['output']/'campaign.json'
+    with pytest.raises(KeyboardInterrupt, match='remain resumable'):
+        camp.run_campaign(**opts, solve=solve)
+    assert json.loads(p.read_text())['cold_resume_disposition']['can_resume']
+    with pytest.raises(KeyboardInterrupt, match='no new continuation'):
+        camp.run_campaign(**opts, solve=solve, resume=True)
+    paused = json.loads(p.read_text())
+    assert paused['status']=='interrupted'
+    assert paused['cold_resume_disposition']['status']=='hold_no_progress'
+    with pytest.raises(KeyboardInterrupt, match='no new continuation'):
+        camp.run_campaign(**opts, solve=solve, resume=True)
+    assert len(launched)==2
+    # Valid, explicitly raised matching budget reopens the exact hold once.
+    opts['iterations'] += 10
+    with pytest.raises(KeyboardInterrupt, match='no new continuation'):
+        camp.run_campaign(**opts, solve=solve, resume=True)
+    assert len(launched)==3
+
+
+@pytest.mark.parametrize('mutate', [False, True])
+def test_predictor_only_cap_pauses_with_exact_checkpoint_ownership(cold, mutate):
+    opts, _ = cold
+    _write_npz(opts['seed'], 32)
+    opts.update(phases=1)
+    calls = []
+    def predict(**kw):
+        output, seed = kw['output'], kw['command_seed']
+        output.mkdir(parents=True)
+        n = camp.source_count(seed)
+        fraction = 0.75
+        checkpoint = output/'best_predictor.npz'
+        np.savez(checkpoint, schema='source-time-predictor/v1',
+                  state=np.zeros((21,n+1)), controls=np.zeros((2,n)),
+                  fraction=np.full(kw['time_sectors'], fraction), time_sectors=kw['time_sectors'],
+                  source_sha256='fixture-source', seed_sha256=hashlib.sha256(seed.read_bytes()).hexdigest(),
+                  map_sha256=hashlib.sha256(b'fixture only').hexdigest(),
+                  map_metadata_sha256='')
+        if calls:
+            assert kw['resume_checkpoint']==calls[-1]
+        else:
+            assert kw['resume_checkpoint'] is None
+        calls.append(checkpoint)
+        report = dict(status='no_time_proposal', mode='source-24-25ms-sector-chord/v2',
+                      time_sectors=kw['time_sectors'], source_certified=False,
+                      required_margin_m=.05, rear_slip_limit=None, source_plant_sha256='fixture-source',
+                      initializer=str(seed), source_lap_s=n*.025, ipopt_status='Maximum_Iterations_Exceeded')
+        (output/'report.json').write_text(json.dumps(report))
+        return report
+    opts['predict'] = predict
+    def solve(**kw):
+        return _report(kw['output'], kw['count'], kw['command_seed'])
+    p = opts['output']/'campaign.json'
+    with pytest.raises(KeyboardInterrupt, match='remain resumable'):
+        camp.run_campaign(**opts, solve=solve)
+    assert json.loads(p.read_text())['cold_resume_disposition']['can_resume']
+    if mutate:
+        calls[0].write_bytes(b'changed checkpoint')
+        with pytest.raises(KeyboardInterrupt, match='changed'):
+            camp.run_campaign(**opts, solve=solve, resume=True)
+        assert json.loads(p.read_text())['cold_resume_disposition']['status']=='blocked_evidence'
+        assert len(calls)==1
+    else:
+        with pytest.raises(KeyboardInterrupt, match='no new continuation'):
+            camp.run_campaign(**opts, solve=solve, resume=True)
+        state = json.loads(p.read_text())
+        assert state['status']=='interrupted' and state['cold_resume_disposition']['status']=='hold_no_progress'
+        assert len(calls)==2
+        with pytest.raises(KeyboardInterrupt, match='no new continuation'):
+            camp.run_campaign(**opts, solve=solve, resume=True)
+        assert len(calls)==2
+
+
+def test_typed_yield_requires_exact_worker_run_and_live_journal_generation(cold):
+    opts, _ = cold
+    root = opts['repo']/'run'
+    opts.update(output=root/'starts'/'clockwise'/'campaign', phases=1)
+    _write_npz(opts['seed'],32)
+    def solve(**kw):
+        n = kw['count']
+        return _report(kw['output'], n, kw['command_seed'], limit=n==31)
+    with pytest.raises(camp.ColdSearchYield) as yielded:
+        camp.run_campaign(**opts, solve=solve)
+    signal = yielded.value
+    record = camp.read_cold_search_yield(signal, owned_run=root, route_sha256='a'*64)
+    assert record['disposition']['can_resume']
+    assert record['generation']==signal.generation
+    with pytest.raises(ValueError):
+        camp.read_cold_search_yield(signal, owned_run=root, route_sha256='b'*64)
+    with pytest.raises(ValueError):
+        camp.read_cold_search_yield(signal, owned_run=opts['repo'], route_sha256='a'*64)
+    with pytest.raises(ValueError):
+        camp.read_cold_search_yield(KeyboardInterrupt(), owned_run=root, route_sha256='a'*64)
+    signal.journal.write_bytes(signal.journal.read_bytes()+b'\n')
+    with pytest.raises(ValueError, match='changed'):
+        camp.read_cold_search_yield(signal, owned_run=root, route_sha256='a'*64)
+
+
+@pytest.mark.parametrize('kind', ['identical','distinct','budget'])
+def test_proposing_capped_predictor_resumes_without_repeating_fixed_frame(cold, kind):
+    opts, _ = cold
+    _write_npz(opts['seed'], 32)
+    opts.update(phases=1, time_sectors=12)
+    calls, fixed = [], []
+    def predict(**kw):
+        path, seed = kw['output'], kw['command_seed']
+        path.mkdir(parents=True)
+        n = camp.source_count(seed)
+        if calls:
+            assert kw['resume_checkpoint']==calls[-1]
+        else:
+            assert kw['resume_checkpoint'] is None
+        fraction = 1. if kind=='budget' else .7 if calls and kind=='distinct' else .75
+        checkpoint = path/'best_predictor.npz'
+        np.savez(checkpoint, schema='source-time-predictor/v1',
+                  state=np.zeros((21,n+1)), controls=np.zeros((2,n)),
+                  fraction=np.full(kw['time_sectors'],fraction),time_sectors=kw['time_sectors'],
+                  source_sha256='fixture-source',seed_sha256=hashlib.sha256(seed.read_bytes()).hexdigest(),
+                  map_sha256=hashlib.sha256(b'fixture only').hexdigest(),map_metadata_sha256='')
+        proposed = path/'proposed_seed.npz'
+        x,u = np.zeros((21,32)),np.zeros((2,31))
+        if calls and kind=='distinct':
+            x[0,1] = .01
+        np.savez(proposed, schema='production-command-ocp/v1', dt_s=.025, lap_time_s=31*.025,
+                  state=x, controls=u, source_sha256='fixture-source',
+                  max_constraint_violation=0., iteration=len(calls))
+        calls.append(checkpoint)
+        report = dict(status='uncertified_time_proposal', mode='source-24-25ms-sector-chord/v2',
+                      time_sectors=kw['time_sectors'], source_certified=False,
+                      required_margin_m=.05, rear_slip_limit=None, source_plant_sha256='fixture-source',
+                      initializer=str(seed), source_lap_s=n*.025,ipopt_status='Maximum_Iterations_Exceeded',
+                      proposed_intervals=31, trial_lap_s=31*.025, proposed_seed=str(proposed))
+        (path/'report.json').write_text(json.dumps(report))
+        return report
+    opts['predict'] = predict
+    def solve(**kw):
+        if 'time-predictor-' in str(kw['output']):
+            fixed.append(kw['command_seed'])
+        return _report(kw['output'], kw['count'], kw['command_seed'])
+    with pytest.raises(camp.ColdSearchYield):
+        camp.run_campaign(**opts, solve=solve)
+    journal=opts['output']/'campaign.json'
+    held=json.loads(journal.read_text())['cold_resume_disposition']
+    assert held['can_resume'] is (kind!='budget')
+    assert len(calls)==len(fixed)==1
+    if kind=='budget':
+        opts['iterations'] += 10
+    with pytest.raises(camp.ColdSearchYield):
+        camp.run_campaign(**opts, solve=solve, resume=True)
+    assert len(calls)==2
+    assert len(fixed)==(2 if kind=='distinct' else 1)
+    if kind!='distinct':
+        assert not json.loads(journal.read_text())['cold_resume_disposition']['can_resume']

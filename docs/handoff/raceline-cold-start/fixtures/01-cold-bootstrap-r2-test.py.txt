@@ -1,0 +1,242 @@
+"""Read-only stdlib tests of exact patched functions; no stock/native imports."""
+import ast,copy,hashlib,json,math,re,sys,types,unittest
+from contextlib import nullcontext
+from pathlib import Path as DiskPath
+from pathlib import PurePosixPath
+from unittest.mock import patch
+
+class Memory:
+    files={};dirs={'/'}
+class Path(PurePosixPath):
+    def is_file(self):return str(self) in Memory.files
+    def exists(self):return str(self) in Memory.files or str(self) in Memory.dirs
+    def resolve(self, strict=False):
+        if strict and not self.exists():raise FileNotFoundError(self)
+        return self
+    def mkdir(self,exist_ok=False):
+        if self.exists() and not exist_ok:raise FileExistsError(self)
+        Memory.dirs.add(str(self))
+    def read_text(self):
+        try:return Memory.files[str(self)].decode()
+        except KeyError:raise FileNotFoundError(str(self)) from None
+    def write_text(self,data):Memory.files[str(self)]=data.encode()
+def sha(path):
+    return hashlib.sha256(Memory.files[str(path)]).hexdigest()
+def saved(path,data):
+    path.write_text(json.dumps(data,sort_keys=True,allow_nan=False))
+    return data
+def archive(path, parts):
+    path.write_text(json.dumps({k:v.hex() for k,v in parts.items()}))
+
+def defs(text,names,namespace,cls=None):
+    nodes=ast.parse(text).body
+    if cls:
+        nodes=next(n for n in nodes if isinstance(n,ast.ClassDef) and n.name==cls).body
+    functions=[n for n in nodes if isinstance(n,(ast.FunctionDef,ast.ClassDef)) and n.name in names]
+    assert {q.name for q in functions}==set(names)
+    exec(compile(ast.Module(body=functions,type_ignores=[]),'<mocked actual production methods>','exec'),namespace)
+
+class TestCold(unittest.TestCase):
+    def setUp(self):
+        Memory.files={}; Memory.dirs={'/','/work','/work/branch','/repo'}
+        self.ns=dict(Path=Path,DT=.025,REPO=Path('/repo'),file_hash=sha,json=json,re=re,math=math,
+            np=types.SimpleNamespace(load=lambda *args,**kw:nullcontext({'controls':types.SimpleNamespace(shape=(2,31))})),
+            geometric_seed=self.seed,unused_directory=self.unused,reported_clearance_cuts=STOCK_CUTS,
+            solve_witness=self.solve)
+        defs(RENDERED_TRACK,['_ColdBootstrapPending','_cold_regular','_cold_candidate','_cold_checked','_cold_bootstrap','_cold_different_primal','_cold_receipt_ready_for_route_continuation'],self.ns)
+        self.manager=types.SimpleNamespace(_producer_stop=STOCK_STOP)
+        self.zip=types.SimpleNamespace(ZipFile=lambda p:nullcontext(types.SimpleNamespace(
+            read=lambda n:bytes.fromhex(json.loads(p.read_text())[n]))))
+        self.current=dict(attempts=[],witness=None); self.base=Path('/work/branch')
+        self.image=Path('/work/map.pgm'); self.image.write_text('fixture map')
+        self.frame=dict(source_sha256='1'*64,image_sha256=sha(self.image),required_margin_m=.05,
+                        direction='clockwise',map_route_sha256='2'*64)
+        self.calls={'solve':0,'certify':0,'publish':0};self.report_status='source_witness_passed'
+        self.ipopt='Maximum_CpuTime_Exceeded'; self.route_status='passed';self.cancel_commit=False
+        self.mutate_cert=False;self.lose_after_native=False;self.lose_after_cert=False
+        self.early_first=False;self.route_early_reject=False;self.native_missing=False
+        self.natural_first_distinct=False;self.logical_crash_after_save=False
+        self.starts=[];self.parent_checkpoint=None
+        self.source_parts={'state.npy':b'exact mock shooting state','controls.npy':b'exact held control'}
+    @staticmethod
+    def unused(path):
+        i=0;d=path
+        while d.exists():
+            i+=1;d=path.with_name(path.name+f'_{i:03d}')
+        return d
+    def seed(self,reference,out,repo,scale):
+        archive(out,self.source_parts)
+    def solve(self,**kw):
+        self.calls['solve']+=1
+        self.assertEqual((kw['margin'],kw['count']),(.05,31))
+        self.starts.append((str(kw['command_seed']),kw['early_clearance_target_m'],kw['clearance_cuts']))
+        d=kw['output'];d.mkdir()
+        parts=dict(self.source_parts)
+        if self.natural_first_distinct:
+            parts['controls.npy']=b'distinct retained natural result'
+        archive(d/'witness.npz',parts)
+        early=self.early_first and self.calls['solve']==1
+        status=(self.report_status if not self.natural_first_distinct or self.calls['solve']>1 else 'no_validated_witness')
+        reason='early_source_checkpoint' if early else self.ipopt
+        p=saved(d/'report.json',dict(status=status,ipopt_status='User_Requested_Stop' if early else self.ipopt,
+            termination_reason=reason,controlled_stop_reason=reason if early else None,initializer=str(kw['command_seed']),
+            stop_iteration=0 if early else None,early_source_checkpoint={'iteration':0} if early else None,
+            initializer_sha256=sha(kw['command_seed']),source_plant_sha256=self.frame['source_sha256'],
+            map_sha256=self.frame['image_sha256'],trial_lap_s=31*.025,required_margin_m=.05,rear_slip_limit=None,
+            source_clearance_cuts=[list(x) for x in kw['clearance_cuts']],requested_source_clearance_cuts=[],
+            max_constraint_violation=1.e-8))
+        if self.lose_after_native:raise KeyboardInterrupt
+        return p
+    def certify(self,repo,candidate,image,d,**kw):
+        self.calls['certify']+=1
+        self.assertEqual((image,kw['margin'],kw['rear_slip_limit']),(self.image,.05,None))
+        d.mkdir()
+        parts={k:bytes.fromhex(v) for k,v in json.loads(candidate.read_text()).items()}
+        if self.mutate_cert:parts['controls.npy']=b'not the retained commands'
+        archive(d/'witness.npz',parts)
+        trace=d/'source_trace.npz'; trace.write_text('exact mock trace')
+        route_status='rejected' if self.route_early_reject and self.calls['certify']==1 else self.route_status
+        pk=dict(schema='sdu-native-map-route-proof/v1',status=route_status,
+                direction='clockwise',route_sha256=self.frame['map_route_sha256'],trace_sha256=sha(trace))
+        x=saved(d/'report.json',dict(status=('source_witness_passed' if route_status=='passed' else
+                   'no_validated_witness'),original_witness=str(candidate),original_witness_sha256=sha(candidate),
+            map_sha256=self.frame['image_sha256'],source_plant_sha256=self.frame['source_sha256'],
+            source_clearance_cuts=[],required_margin_m=.05,rear_slip_limit=None,trial_lap_s=31*.025,
+            map_route_validation=pk,rollout={'source_trace':str(trace)}))
+        if not self.native_missing:
+            native=dict(x,status='source_witness_passed')
+            native.pop('map_route_validation')
+            saved(d/'native_report.json',native)
+        if self.lose_after_cert:raise KeyboardInterrupt
+        return x
+    def commit(self,action):
+        if self.cancel_commit:raise KeyboardInterrupt
+        action()
+    def promote(self,path,lap,*,finalize_first=None):
+        self.calls['publish']+=1
+        self.assertTrue(path.is_file())
+        self.assertEqual(lap,31*.025)
+        if finalize_first is not None:finalize_first()
+        self.parent_checkpoint=copy.deepcopy(self.current)
+        if self.logical_crash_after_save:raise KeyboardInterrupt
+    def run_case(self):
+        with patch.dict(sys.modules,{'command_campaign':self.manager,'zipfile':self.zip}):
+            self.ns['_cold_bootstrap'](self.current,self.base,Path('/fake-base.csv'),self.image,
+                self.frame,self.certify,self.commit,self.promote,lambda *a,**kw:None,lambda:None,
+                lambda:False,8,1500,250,6,'clockwise')
+    def restore(self):
+        self.current=json.loads(json.dumps(self.current))
+    def test_exact_cap_candidate_checked_and_published_once(self):
+        self.run_case()
+        self.assertEqual(self.calls,dict(solve=1,certify=1,publish=1))
+        self.assertEqual(self.current['cold_producer_stop'],'cpu_limit')
+        self.assertEqual(self.current['attempts'],['speed_1'])
+    def test_capped_rejected_candidate_does_not_rerun_or_consume(self):
+        self.route_status='rejected'
+        for i in range(2):
+            with self.assertRaisesRegex(self.ns['_ColdBootstrapPending'],'cpu_limit'):self.run_case()
+            self.restore()
+        self.assertEqual(self.calls,dict(solve=1,certify=1,publish=0))
+        self.assertFalse(self.current['attempts'])
+        self.assertIsNone(self.current['witness'])
+    def test_pause_between_cert_and_publish_resumes_without_duplicate(self):
+        self.cancel_commit=True
+        with self.assertRaises(KeyboardInterrupt):self.run_case()
+        self.restore()
+        self.cancel_commit=False
+        self.run_case()
+        self.assertEqual(self.calls,dict(solve=1,certify=1,publish=1))
+    def test_unsealed_producer_or_cert_window_does_not_start_twice(self):
+        self.lose_after_native=True
+        with self.assertRaises(KeyboardInterrupt):self.run_case()
+        self.restore()
+        self.lose_after_native=False
+        with self.assertRaisesRegex(self.ns['_ColdBootstrapPending'],'producer_outcome_not_committed'):self.run_case()
+        self.assertEqual(self.calls,dict(solve=1,certify=0,publish=0))
+        self.setUp()
+        self.lose_after_cert=True
+        with self.assertRaises(KeyboardInterrupt):self.run_case()
+        self.restore()
+        self.lose_after_cert=False
+        with self.assertRaisesRegex(self.ns['_ColdBootstrapPending'],'replay_outcome_not_committed'):self.run_case()
+        self.assertEqual(self.calls,dict(solve=1,certify=1,publish=0))
+    def test_physical_mutation_does_not_publish(self):
+        self.mutate_cert=True
+        with self.assertRaisesRegex(ValueError,'returned physical arrays'):self.run_case()
+        self.assertEqual(self.calls['publish'],0)
+    def test_detached_worker_and_actual_entry_source_shape(self):
+        self.assertIn("cancellation.commit_cold_candidate=commit_cold_candidate",RENDERED_WORKER)
+        self.assertIn("if (result.get('status')=='cold_bootstrap_pending' and m['mode']=='cold'",RENDERED_WORKER)
+        self.assertIn("not prepare_only and callable(cold_commit)",RENDERED_TRACK)
+        self.assertEqual(ast.dump(next(i for i in ast.parse(RENDERED_TRACK).body if getattr(i,'name','')=='geometry_starts')),
+                         ast.dump(next(i for i in ast.parse(ORIGINAL_TRACK).body if getattr(i,'name','')=='geometry_starts')))
+
+    def test_route_only_early_rejection_reconciles_exact_candidate(self):
+        self.early_first=True;self.route_early_reject=True;self.ipopt='Solve_Succeeded'
+        self.run_case()
+        self.assertEqual(self.calls,dict(solve=2,certify=2,publish=1))
+        self.assertEqual(self.current['attempts'],['speed_1'])
+        self.assertEqual(self.starts,[
+            ('/work/branch/speed_1/initializer.npz',0.,()),
+            ('/work/branch/speed_1/solve/witness.npz',None,()),
+        ])
+    def test_unproven_route_only_failure_keeps_same_scale_pending(self):
+        self.early_first=True;self.route_early_reject=True;self.native_missing=True
+        for i in range(2):
+            with self.assertRaisesRegex(self.ns['_ColdBootstrapPending'],'early_checkpoint_requires_route'):
+                self.run_case()
+            self.restore()
+        self.assertEqual(self.calls,dict(solve=1,certify=1,publish=0))
+        self.assertEqual(self.current['attempts'],[])
+    def test_stock_natural_rejected_different_primal_retains_same_scale_refinement(self):
+        self.natural_first_distinct=True;self.ipopt='Solve_Succeeded'
+        self.run_case()
+        self.assertEqual(self.calls,dict(solve=2,certify=1,publish=1))
+        self.assertEqual(self.current['attempts'],['speed_1'])
+        self.assertEqual(self.starts[-1],('/work/branch/speed_1/solve/witness.npz',0.,()))
+    def test_coherent_first_parent_checkpoint_even_at_save_boundary(self):
+        self.logical_crash_after_save=True
+        with self.assertRaises(KeyboardInterrupt):self.run_case()
+        self.assertTrue(self.parent_checkpoint['witness'])
+        self.assertEqual(self.parent_checkpoint['attempts'],['speed_1'])
+        self.assertNotIn('active',self.parent_checkpoint)
+        self.assertIn('if cold and (current[\'witness\'] is None or current.get(\'active\') is not None)',RENDERED_TRACK)
+    def test_exact_worker_pending_is_not_resume(self):
+        class MockWorker:
+            job=types.SimpleNamespace(is_dir=lambda:True)
+            def _control(self):return nullcontext()
+            def _load(self):return dict(phase='paused',stage='cold_evidence_pending')
+            def _recover(self,seen):return seen
+            def _snapshot(self,*a):raise AssertionError('must stop before workers')
+        ns={}
+        defs(RENDERED_WORKER,['action'],ns,cls='InputCampaignManager')
+        with self.assertRaisesRegex(RuntimeError,'no solver was restarted'):
+            ns['action'](MockWorker(),'resume')
+        self.assertIn("st['stage']=='cold_evidence_pending' or",RENDERED_WORKER)
+
+def main(root,render,helper):
+    # All source/archives are live exact input bytes or in-memory test doubles.
+    global ORIGINAL_TRACK,RENDERED_TRACK,RENDERED_WORKER,STOCK_STOP,STOCK_CUTS
+    env={}
+    exec(compile(render,'render_r1.py','exec'),dict(env,__name__='cold_renderer',__file__='/render_r1.py'))
+    renderer={'__name__':'cold_renderer','__file__':'/render_r1.py'}
+    exec(compile(render,'render_r1.py','exec'),renderer)
+    p=DiskPath(root)
+    ORIGINAL_TRACK=renderer['raw'](p,'track_optimizer.py',renderer['TRACK'])
+    RENDERED_TRACK=renderer['track'](ORIGINAL_TRACK,helper)
+    work=renderer['raw'](p,'optimizer_input_campaign.py',renderer['WORKER'])
+    RENDERED_WORKER=renderer['worker'](work)
+    for n,s in (('track',RENDERED_TRACK),('worker',RENDERED_WORKER)):compile(s,n,'exec')
+    campaign=(p/'command_campaign.py').read_text()
+    assert hashlib.sha256(campaign.encode()).hexdigest()=='094a525596a99381d6a2b239f76778e8af372aacada481992fc2ba1a0b401506'
+    stop_ns={}
+    for n in ast.parse(campaign).body:
+        if isinstance(n,ast.Assign) and ast.unparse(n.targets[0])=='_LIMIT_REASONS':
+            stop_ns['_LIMIT_REASONS']=ast.literal_eval(n.value)
+    defs(campaign,['_producer_stop'],stop_ns)
+    STOCK_STOP=stop_ns['_producer_stop']
+    cc=(p/'command_ocp.py').read_text()
+    assert hashlib.sha256(cc.encode()).hexdigest()=='e694d0a15f110c7263c36904a56dcd4015c4737b4a5cdba97b12f9d81eff5be9'
+    d={};defs(cc,['reported_clearance_cuts'],d);STOCK_CUTS=d['reported_clearance_cuts']
+    result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(TestCold))
+    if not result.wasSuccessful():raise SystemExit(1)
