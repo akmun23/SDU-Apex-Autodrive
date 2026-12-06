@@ -6,8 +6,9 @@ import { field, segmented, textInput } from '../ui/form.js';
 import { modal } from '../ui/modal.js';
 import { UPLOAD_LIMIT, importName, toBase64 } from './maps-model.js';
 
-const picker = (accept, onPick) => h('input', {
-  class: 'input', type: 'file', accept, onchange: (event) => onPick(event.currentTarget.files[0] ?? null),
+// No `accept` filter: the native chooser maps it to MIME types, which hides PGM files; the server checks every file.
+const picker = (onPick) => h('input', {
+  class: 'input', type: 'file', onchange: (event) => onPick(event.currentTarget.files[0] ?? null),
 });
 
 function readable(file, label) {
@@ -58,9 +59,9 @@ export function addMap({ root, onDone }) {
     intro: 'Choose the map image and the YAML file that came with it. Both are copied into the workspace.',
     controls: [
       field({ label: 'Map image', hint: 'PNG or binary PGM, eight-bit, at most 1,048,576 pixels.',
-        input: picker('.png,.pgm,image/png', (file) => { image = file; name.suggest(file); }) }),
+        input: picker((file) => { image = file; name.suggest(file); }) }),
       field({ label: 'Map YAML', hint: 'Needs resolution, origin, negate, occupied_thresh and free_thresh.',
-        input: picker('.yaml,.yml', (file) => { metadata = file; }) }),
+        input: picker((file) => { metadata = file; }) }),
       name.control,
     ],
     action: { label: 'Add map', icon: 'plus', variant: 'primary' },
@@ -79,7 +80,7 @@ export function addRaceline({ root, onDone }) {
     root, title: 'Add a raceline',
     intro: 'Choose a raceline CSV with s_m, x_m and y_m columns. It is copied into the workspace and matched to the map it fits.',
     controls: [
-      field({ label: 'Raceline CSV', input: picker('.csv,text/csv', (picked) => { file = picked; name.suggest(picked); }) }),
+      field({ label: 'Raceline CSV', input: picker((picked) => { file = picked; name.suggest(picked); }) }),
       name.control,
       h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Kind'),
         segmented({ label: 'Kind', value: kind, onChange: (value) => { kind = value; },
