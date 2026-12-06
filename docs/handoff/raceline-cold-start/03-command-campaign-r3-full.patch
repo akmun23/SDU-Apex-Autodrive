@@ -1,0 +1,907 @@
+--- a/raceline_optimizer/command_campaign.py
++++ b/raceline_optimizer/command_campaign.py
+@@ -38,7 +38,7 @@
+     return hashlib.sha256(path.read_bytes()).hexdigest()
+ 
+ 
+-def phase_seed(path, phase, destination):
++def phase_seed(path, phase, destination, *, source_digest='uncertified-phase-initializer'):
+     """Rotate complete packets, preserving physical history and yaw winding.
+ 
+     No dynamics are changed or certified here. The unchanged closing state is
+@@ -52,7 +52,7 @@
+     state = x[:, indices % count].copy()
+     state[2] += indices//count*(winding*2*math.pi)
+     controls = np.roll(u, -phase, axis=1)
+-    save_command_checkpoint(destination, state, controls, 'uncertified-phase-initializer',
++    save_command_checkpoint(destination, state, controls, source_digest,
+                             0., -1)
+     return destination
+ 
+@@ -103,6 +103,233 @@
+             seen.add(count)
+             first.append(start)
+     return first + rest
++
++
++_COLD_BREADTH = 'map-source-ranked-duration-breadth/v3'
++_PREDICT = 'cold-time-predictor'
++
++
++def _start_key(source_count, item):
++    count, rotation, strategy = item
++    return f'from{source_count:03d}_{count:03d}_phase{rotation:03d}_{strategy}'
++
++
++def cold_breadth_front(starts, old_count, score):
++    """Choose one representative per relative duration tier; no pruning."""
++    neutral = {}
++    for trial in starts:
++        if trial[1] == 0:
++            neutral.setdefault(trial[0], trial)
++    counts = sorted(neutral)
++    if len(counts) < 3:
++        return list(neutral.values()), []
++    winners, measured = [], []
++    midpoint = (counts[0]+counts[-1])/2
++    middle = min(counts[1:-1], key=lambda n: (abs(n-midpoint), n))
++    for tier in ((counts[0],), (middle,), (counts[-1],)):
++        candidates = []
++        for n in tier:
++            trial = neutral[n]
++            data = score(trial)
++            if data is None:
++                continue
++            defect, slack = data
++            if not (math.isfinite(defect) and defect >= 0. and math.isfinite(slack)):
++                continue
++            reduction = (old_count-n)/old_count
++            rank = (max(0., -slack), defect/reduction, n)
++            candidates.append((rank, trial))
++            measured.append(dict(trial=list(trial), scaled_defect=defect, sampled_slack_m=slack))
++        if candidates:
++            winners.append(min(candidates))
++    return ([trial for _, trial in sorted(winners)] or starts[:1]), measured
++
++
++def _cold_start_score(repo, map_path, incumbent, workers, margin):
++    """One exact hold and sparse guessed footprint; not trajectory feasibility."""
++    from command_ocp import MapGrid, seed_dynamic_defect, shorten_seed_by_packet
++    function, _ = production_command_map(repo, repo/'build_task/command_ocp')
++    grid = MapGrid.load(map_path)
++
++    def score(trial):
++        count, _, strategy = trial
++        try:
++            if strategy == 'drop-packet':
++                x, u, _, _ = shorten_seed_by_packet(incumbent, count, function, workers)
++            else:
++                x, u, _, _ = load_command_seed(incumbent, count)
++            d = seed_dynamic_defect(function, x, u, workers)
++            slack = min(grid.footprint_clearance(*pose, margin=margin)
++                        for pose in x[:3, ::max(1, count//32)].T)
++        except (RuntimeError, FloatingPointError):
++            return None
++        return float(d), float(slack)
++
++    return score
++
++
++def cold_next_job(starts, n, plan, done, active, suggestion, needs_prediction):
++    """Choose from the durable, independently scoped parent plan."""
++    by_key = {_start_key(n, row): row for row in starts}
++    suggested_key = _start_key(n, suggestion) if suggestion is not None else None
++    if suggested_key is not None:
++        by_key[suggested_key] = suggestion
++    pending = plan['pending']
++    if (len(plan['front']) != len(set(plan['front']))
++            or not set(plan['front']).issubset(by_key)
++            or not set(pending).issubset(by_key) or done.intersection(pending)):
++        raise ValueError('inconsistent cold duration plan')
++    if active is not None:
++        if active not in by_key or active in done:
++            raise ValueError('active cold search work has no matching duration')
++        return by_key[active]
++    seen = done | set(pending)
++    for head in plan['front']:
++        if head not in seen:
++            return by_key[head]
++    if needs_prediction:
++        return _PREDICT
++    if suggested_key is not None and suggested_key not in seen:
++        return suggestion
++    fresh = next((row for row in starts if _start_key(n, row) not in seen), None)
++    if pending and (fresh is None or plan['prefer_pending']):
++        return by_key[min(pending, key=lambda key: pending[key]['ordinal'])]
++    return fresh
++
++
++def _cold_pending_file(path, digest, branch):
++    path = Path(path)
++    if (path.parent.parent != branch or path.resolve(strict=True) != path
++            or not path.is_file() or file_hash(path) != digest):
++        raise ValueError('parked cold continuation evidence changed')
++    return path
++
++
++class _ColdEvidencePending(KeyboardInterrupt):
++    """The owned visit is resumable but must not repeat ambiguous work."""
++
++
++_COLD_CAPS = frozenset(('iteration_limit', 'stagnation_limit', 'cpu_limit', 'wall_limit'))
++
++
++def _cold_exact(path, parent, expected=None):
++    path = Path(path)
++    if path.parent != parent or path.resolve(strict=True) != path or not path.is_file():
++        raise ValueError('cold evidence is not an owned regular file')
++    sha = file_hash(path)
++    if expected is not None and sha != expected:
++        raise ValueError('cold evidence bytes changed')
++    return sha
++
++
++def _cold_npz(path, count, source):
++    with np.load(path, allow_pickle=False) as data:
++        x, u = np.asarray(data['state']), np.asarray(data['controls'])
++        residual = float(data['max_constraint_violation'])
++        if (str(data['schema'].item()) != 'production-command-ocp/v1'
++                or str(data['source_sha256'].item()) != source
++                or float(data['dt_s']) != .025 or float(data['lap_time_s']) != count*.025
++                or x.shape != (21, count+1) or u.shape != (2, count)
++                or not np.isfinite(x).all() or not np.isfinite(u).all()
++                or not math.isfinite(residual) or residual < 0.):
++            raise ValueError('cold primal has invalid source, shape or values')
++        return x, u, residual
++
++
++def _cold_result(directory, seed, seed_sha, count, contract, *, independent=False, route=None):
++    """Read an existing stock result without calling its solver/replay again."""
++    try:
++        witness, report, trace = (directory/name for name in (
++            'witness.npz', 'report.json', 'source_trace.npz'))
++        files = {p.name: _cold_exact(p, directory) for p in (witness, report, trace)}
++        row = json.loads(report.read_text())
++        x, u, residual = _cold_npz(witness, count, contract['source_sha256'])
++        roll = row['rollout']
++        seed_field = 'original_witness' if independent else 'initializer'
++        if (row['schema'] != 1 or row['source_plant_sha256'] != contract['source_sha256']
++                or row['map_sha256'] != contract['map_sha256']
++                or row['required_margin_m'] != contract['required_margin_m']
++                or row['rear_slip_limit'] != contract.get('rear_slip_limit')
++                or row['trial_lap_s'] != count*.025
++                or row[seed_field] != str(seed) or row[seed_field+'_sha256'] != seed_sha
++                or roll['source_trace'] != str(trace)
++                or roll['recursive_start_only'] is not True or roll['reset_count'] != 0
++                or row['status'] not in ('source_witness_passed', 'no_validated_witness')):
++            raise ValueError('cold result does not bind to its owned visit')
++        with np.load(trace, allow_pickle=False) as sampled:
++            states = np.asarray(sampled['state'])
++            if (float(sampled['dt_s']) != .001 or float(sampled['command_dt_s']) != .025
++                    or states.shape != (21, 25*count+1) or not np.isfinite(states).all()
++                    or not np.array_equal(sampled['commands'], u)
++                    or not np.array_equal(states[:,0], x[:,0])):
++                raise ValueError('cold dense trace does not bind to its witness')
++        if not independent:
++            if row['max_constraint_violation'] != residual:
++                raise ValueError('cold producer primal differs from its final defect')
++        else:
++            original_x, original_u, _ = _cold_npz(seed, count, contract['source_sha256'])
++            if not np.array_equal(x, original_x) or not np.array_equal(u, original_u):
++                raise ValueError('cold replay changed the producer primal')
++            proof = row.get('map_route_validation')
++            if row['status'] == 'source_witness_passed' and (proof is None or
++                    roll.get('source_tick_perimeter_validated') is not True or
++                    (contract.get('rear_slip_limit') is not None and
++                     roll.get('source_tick_rear_slip_validated') is not True)):
++                # The native report can land before selected-route verification.
++                raise ValueError('cold route disposition has not committed')
++            if proof is not None:
++                if (proof['schema'] != 'sdu-native-map-route-proof/v1'
++                        or [proof['route_sha256'], proof['direction']] != route
++                        or proof['status'] != ('passed' if row['status']=='source_witness_passed'
++                                               else 'rejected')
++                        or (proof['status']=='passed' and proof.get('trace_sha256') != files[trace.name])):
++                    raise ValueError('wrong or incomplete cold route disposition')
++        return witness, row, files
++    except (OSError, KeyError, TypeError, ValueError, OverflowError, EOFError, BadZipFile) as error:
++        raise _ColdEvidencePending(str(error)) from error
++
++
++def _cold_checkpoint(path, count, source, expected=None):
++    try:
++        sha = _cold_exact(path, path.parent, expected)
++        _cold_npz(path, count, source)
++        return sha
++    except (OSError, KeyError, TypeError, ValueError, OverflowError, EOFError, BadZipFile) as error:
++        raise _ColdEvidencePending(str(error)) from error
++
++
++def _cold_route(report):
++    proof = report.get('map_route_validation') or {}
++    route, direction = proof.get('route_sha256'), proof.get('direction')
++    if (proof.get('schema') != 'sdu-native-map-route-proof/v1' or proof.get('status') != 'passed'
++            or type(route) is not str or len(route) != 64 or any(c not in '0123456789abcdef' for c in route)
++            or direction not in ('clockwise', 'counterclockwise')):
++        raise ValueError('cold breadth requires an independently checked selected map route')
++    return [route, direction]
++
++
++def _cold_resume_state(status, reason):
++    return dict(schema='sdu-cold-resume-disposition/v1', status=status,
++                can_resume=status=='resumable', reason=reason)
++
++
++def _cold_budget(contract):
++    return {name: contract[name] for name in ('iterations', 'stagnation_iterations')}
++
++
++def _cold_budget_rose(record, contract):
++    key = _RETRY_CAP.get(record['reason'])
++    return key is not None and contract[key] > record['budget'][key]
++
++
++def _cold_predictor_vector(path, count, contract, parent):
++    try:
++        if not predictor_resume_checkpoint(path, contract, parent, count):
++            raise ValueError('cold predictor checkpoint does not match its parent')
++        with np.load(path, allow_pickle=False) as data:
++            return tuple(np.asarray(data[k]).copy() for k in ('state','controls','fraction'))
++    except (OSError, KeyError, TypeError, ValueError, OverflowError, EOFError, BadZipFile) as error:
++        raise _ColdEvidencePending(str(error)) from error
+ 
+ 
+ def elite_branch_order(candidates):
+@@ -288,7 +515,8 @@
+                  hybrid_time=False, predict=solve_time_predictor,
+                  elite_refinements=0, elite_polish=None, elite_first=False,
+                  margin=.05, time_sectors=1, adaptive_regions=0,
+-                 attempt_slice=None, rear_slip_limit=None, scout_cpu_seconds=None):
++                 attempt_slice=None, rear_slip_limit=None, scout_cpu_seconds=None,
++                 cold_breadth=False):
+     repo, seed, map_path, output = [Path(p).resolve() for p in (repo, seed, map_path, output)]
+     margin = validate_margin(margin)
+     rear_slip_limit = validate_rear_slip_limit(rear_slip_limit)
+@@ -299,6 +527,9 @@
+         raise ValueError('scout CPU seconds must be positive and finite')
+     if scout_cpu_seconds is not None and (hybrid_time or elite_refinements):
+         raise ValueError('breadth scouting excludes predictor and elite refinement passes')
++    if (type(cold_breadth) is not bool or (cold_breadth and
++            (not hybrid_time or elite_first or scout_cpu_seconds is not None or target_seconds is not None))):
++        raise ValueError('cold breadth requires an open speed-first map campaign')
+     completed_this_visit = 0
+     if not isinstance(time_sectors,int) or not 1 <= time_sectors <= 32:
+         raise ValueError('invalid time predictor sector count')
+@@ -329,6 +560,8 @@
+                                else 'near-time-before-coarse/drop-first-v2')
+     if scout_cpu_seconds is not None:
+         contract['scout_cpu_seconds'] = scout_cpu_seconds
++    if cold_breadth:
++        contract['start_order'] = _COLD_BREADTH
+     contract['command_objective_scaling'] = 'periodic-regularizer-v2'
+     contract['equal_time_search'] = ('adaptive-regions-v5' if adaptive_regions else 'causal-control-basin-v4')
+     if hybrid_time:
+@@ -371,6 +604,63 @@
+         if rear_slip_limit is not None:
+             kwargs['rear_slip_limit'] = rear_slip_limit
+         return solve(**kwargs)
++
++    def changed_cold_frame(owner, result_seed, count, cuts):
++        if owner['seed_count'] != count or sorted(map(tuple, owner['cuts'])) != sorted(cuts):
++            return True
++        x, u, _ = _cold_npz(Path(owner['seed']), count, digest)
++        rx, ru, _ = _cold_npz(result_seed, count, digest)
++        return not np.array_equal(x,rx) or not np.array_equal(u,ru)
++
++    def record_cold_predictor(incumbent, count, ident, owner, report):
++        """Own one completed capped predictor and its exact re-entry vector."""
++        records = state.setdefault('cold_predictor_limits', {})
++        reason = _producer_stop(report)
++        if reason not in _COLD_CAPS:
++            records.pop(ident, None)
++            return
++        try:
++            parent = output/f'time_from{count:03d}'
++            folder = Path(owner['output'])
++            raw = folder/'report.json'
++            if (folder.parent != parent or folder.resolve(strict=True) != folder
++                    or owner['seed'] != str(incumbent) or owner['incumbent_sha256'] != ident):
++                raise ValueError('cold predictor report is outside its incumbent')
++            sha = _cold_exact(raw, folder)
++            if (json.loads(raw.read_text()) != report or report['initializer'] != str(incumbent)
++                    or report['source_plant_sha256'] != digest or report['source_lap_s'] != count*.025
++                    or report['required_margin_m'] != margin or report['rear_slip_limit'] != rear_slip_limit
++                    or report['time_sectors'] != time_sectors or report['mode'] != contract['time_predictor']
++                    or report['source_certified'] is not False):
++                raise ValueError('cold predictor report does not bind to its owned visit')
++            result = dict(report=str(raw), report_sha256=sha, reason=reason,
++                          budget=owner['budget'], advanced=False)
++            prior = owner.get('resume_checkpoint')
++            if prior:
++                previous = Path(prior)
++                _cold_exact(previous, previous.parent, owner['resume_sha256'])
++                before = _cold_predictor_vector(previous, count, contract, ident)
++            else:
++                x, u, _ = _cold_npz(incumbent, count, digest)
++                before = (x, u, np.ones(time_sectors))
++            # A capped predictor with a usable exact-grid proposal may still run
++            # that proposal, but replaying the capped predictor cannot consume a
++            # previously dispatched duration identity as if it were new work.
++            if report['status'] == 'no_time_proposal':
++                for name in ('best_predictor.npz', 'best_time_candidate.npz'):
++                    candidate = folder/name
++                    if candidate.exists():
++                        candidate_sha = _cold_exact(candidate, folder)
++                        after = _cold_predictor_vector(candidate, count, contract, ident)
++                        advanced = any(not np.array_equal(a,b) for a,b in zip(before, after))
++                        if advanced or 'checkpoint' not in result:
++                            result.update(checkpoint=str(candidate), checkpoint_sha256=candidate_sha,
++                                          advanced=advanced)
++                        if advanced:
++                            break
++            records[ident] = result
++        except (OSError, KeyError, TypeError, ValueError, OverflowError, EOFError, BadZipFile) as error:
++            raise _ColdEvidencePending(str(error)) from error
+ 
+     def time_prediction(incumbent, old_count):
+         """Cache proposals per incumbent; warm retry only after an eligible budget increase."""
+@@ -387,8 +677,21 @@
+         outputs = state.setdefault('time_prediction_outputs', {})
+         if active and active['incumbent_sha256'] == ident:
+             previous = Path(active['output'])
++            if cold_breadth:
++                if (previous.parent != parent or previous.resolve() != previous or
++                        active['seed'] != str(incumbent)):
++                    raise _ColdEvidencePending('active predictor is outside its incumbent')
++                if active.get('resume_checkpoint'):
++                    p = Path(active['resume_checkpoint'])
++                    try:
++                        _cold_exact(p, p.parent, active['resume_sha256'])
++                    except (OSError, ValueError) as error:
++                        raise _ColdEvidencePending(str(error)) from error
+             if (previous/'report.json').exists():
+-                stored[ident] = json.loads((previous/'report.json').read_text())
++                raw = json.loads((previous/'report.json').read_text())
++                if cold_breadth:
++                    record_cold_predictor(incumbent, old_count, ident, active, raw)
++                stored[ident] = raw
+                 outputs[ident] = str(previous)
+                 state.pop('active_predictor', None)
+                 save()
+@@ -401,8 +704,18 @@
+                     break
+         state['active_predictor'] = dict(incumbent_sha256=ident,
+             output=str(destination), seed=str(incumbent))
++        if cold_breadth:
++            state['active_predictor']['budget'] = _cold_budget(contract)
+         if resume_checkpoint is not None:
+             state['active_predictor']['resume_checkpoint'] = str(resume_checkpoint)
++            if cold_breadth:
++                try:
++                    exp = retry.get('resume_sha256') if not active else None
++                    sha = _cold_exact(resume_checkpoint, resume_checkpoint.parent, exp)
++                    _cold_predictor_vector(resume_checkpoint, old_count, contract, ident)
++                    state['active_predictor']['resume_sha256'] = sha
++                except (OSError, ValueError) as error:
++                    raise _ColdEvidencePending(str(error)) from error
+         if retry.get('incumbent_sha256') == ident:
+             state.pop('predictor_retry')
+         save()
+@@ -415,6 +728,8 @@
+             stagnation_iterations=stagnation_iterations,
+             cancel_requested=cancel_requested, resume_checkpoint=resume_checkpoint,
+             time_sectors=time_sectors, **margin_kwargs)
++        if cold_breadth:
++            record_cold_predictor(incumbent, old_count, ident, state['active_predictor'], report)
+         stored[ident] = report
+         outputs[ident] = str(destination)
+         state.pop('active_predictor', None)
+@@ -504,12 +819,34 @@
+                       lap_s=candidate['lap_s'], output=str(child_dir),
+                       clearance_slack_m=candidate['clearance_slack_m'])
+ 
++                def commit_child_best(path, lap_s):
++                    path = Path(path)
++                    update = dict(best_lap_s=lap_s, best_witness=str(path))
++                    if cold_breadth:
++                        try:
++                            if not path.is_relative_to(child_dir) or path.resolve(strict=True) != path:
++                                raise ValueError('independent elite witness is outside its owned child')
++                            raw = json.loads(path.with_name('report.json').read_text())
++                            source = Path(raw['original_witness'])
++                            if not source.is_relative_to(child_dir):
++                                raise ValueError('elite producer is outside its owned child')
++                            n = source_count(path)
++                            sha = _cold_checkpoint(source, n, digest, raw['original_witness_sha256'])
++                            witness, report, proof = _cold_result(path.parent, source, sha, n, contract,
++                                independent=True, route=state['cold_route'])
++                            if witness != path or report['status']!='source_witness_passed' or report['trial_lap_s']!=lap_s:
++                                raise ValueError('elite incumbent lacks its independent route certificate')
++                        except (OSError, KeyError, TypeError, ValueError) as error:
++                            raise _ColdEvidencePending(str(error)) from error
++                        update['cold_best_files'] = proof
++                    state.update(update)
++                    save()
++
+                 def child_improvement(path, lap_s):
+                     # Persist the actual incumbent immediately, even if this
+                     # child is interrupted or explores for many more hours.
+                     if lap_s < state['best_lap_s']-1.e-9:
+-                        state.update(best_lap_s=lap_s, best_witness=str(path))
+-                        save()
++                        commit_child_best(path, lap_s)
+                     if on_improvement is not None:
+                         on_improvement(path, lap_s)
+ 
+@@ -534,10 +871,9 @@
+                     time_sectors=time_sectors, adaptive_regions=0,
+                     attempt_slice=2)
+                 if child['best_lap_s'] < prior_best-1.e-9:
+-                    state['best_lap_s'] = child['best_lap_s']
+-                    state['best_witness'] = child['best_witness']
++                    if child['best_lap_s'] < state['best_lap_s']-1.e-9:
++                        commit_child_best(child['best_witness'], child['best_lap_s'])
+                     improved = True
+-                    save()
+                     event('elite_faster_source_witness',
+                           lap_s=state['best_lap_s'],
+                           seed=candidate['witness'],
+@@ -563,8 +899,9 @@
+                 state.setdefault('budget_updates', []).append(dict(
+                     previous=state['contract'], requested=contract, epoch_s=time.time()))
+                 state['contract'] = contract
+-                reopen_budget_limited_attempts(state, previous_contract, contract)
+-                predictor_reopened = (hybrid_time and reopen_budget_limited_predictor(
++                if not cold_breadth:
++                    reopen_budget_limited_attempts(state, previous_contract, contract)
++                predictor_reopened = (hybrid_time and not cold_breadth and reopen_budget_limited_predictor(
+                     state, previous_contract, contract, output))
+                 if (state.get('retry_starts') or predictor_reopened) and state['status'] == 'plateau':
+                     state['status'] = 'running'
+@@ -596,9 +933,25 @@
+             baseline = certify(repo, seed, map_path, baseline_dir, **margin_kwargs)
+             if baseline['status'] != 'source_witness_passed':
+                 raise ValueError('initial witness fails current source gates')
++            if cold_breadth:
++                state['cold_route'] = _cold_route(baseline)
++                n = source_count(seed)
++                seed_sha = _cold_checkpoint(seed, n, digest)
++                _, _, proof = _cold_result(baseline_dir, seed, seed_sha, n, contract,
++                                           independent=True, route=state['cold_route'])
++                state['cold_best_files'] = proof
+             state.update(status='running', best_witness=str(baseline_dir/'witness.npz'),
+                          best_lap_s=baseline['trial_lap_s'])
+         save()
++        if cold_breadth:
++            best = Path(state['best_witness'])
++            try:
++                for name in ('witness.npz', 'report.json', 'source_trace.npz'):
++                    _cold_exact(best.parent/name, best.parent, state['cold_best_files'][name])
++            except (OSError, KeyError, TypeError, ValueError) as error:
++                raise _ColdEvidencePending(str(error)) from error
++            if (not state.get('cold_limit_parent') and state.pop('cold_resume_disposition', None)):
++                save()
+         if on_improvement is not None:
+             on_improvement(Path(state['best_witness']), state['best_lap_s'])
+         if elite_first and elite_refinements and not state.get('elite_first_done'):
+@@ -626,39 +979,148 @@
+             starts = search_starts(counts, rotations, old_count, include_packet_starts)
+             if scout_cpu_seconds is not None:
+                 starts = breadth_scout_starts(starts)
++            plan = None
++            if cold_breadth:
++                plans = state.setdefault('cold_duration_routes', {})
++                if incumbent_sha256 not in plans:
++                    begin = time.monotonic()
++                    score = _cold_start_score(repo, map_path, incumbent, workers, margin)
++                    front, scores = cold_breadth_front(starts, old_count, score)
++                    plans[incumbent_sha256] = dict(
++                        front=[_start_key(old_count, row) for row in front], scores=scores,
++                        preflight_elapsed_s=time.monotonic()-begin,
++                        pending={}, ordinal=0, prefer_pending=False)
++                    save()
++                plan = plans[incumbent_sha256]
++                if state.get('cold_limit_parent') == incumbent_sha256:
++                    retained = []
++                    for attempt in state['attempts']:
++                        held = attempt.get('cap_hold')
++                        ready = attempt.get('cap_resume') or (
++                            held if held and _cold_budget_rose(held, contract) else None)
++                        if ready and attempt.get('parent_sha256') == incumbent_sha256:
++                            state.setdefault('cold_limit_history', []).append(attempt)
++                            plan['pending'][attempt['key']] = dict(ready, ordinal=plan['ordinal'])
++                            plan['ordinal'] += 1
++                        else:
++                            retained.append(attempt)
++                    state['attempts'] = retained
++                    pred_limit = state.get('cold_predictor_limits', {}).get(incumbent_sha256)
++                    if (pred_limit and pred_limit.get('checkpoint') and (pred_limit['advanced'] or
++                            _cold_budget_rose(pred_limit, contract))):
++                        raw, saved = (Path(pred_limit[k]) for k in ('report','checkpoint'))
++                        try:
++                            if raw.parent != saved.parent or raw.parent.parent != output/f'time_from{old_count:03d}':
++                                raise ValueError('wrong owned cold predictor continuation directory')
++                            _cold_exact(raw, raw.parent, pred_limit['report_sha256'])
++                            _cold_exact(saved, saved.parent, pred_limit['checkpoint_sha256'])
++                            _cold_predictor_vector(saved, old_count, contract, incumbent_sha256)
++                        except (OSError, ValueError) as error:
++                            raise _ColdEvidencePending(str(error)) from error
++                        state.setdefault('cold_predictor_history', []).append(dict(pred_limit,
++                            parent_sha256=incumbent_sha256))
++                        state['predictor_retry'] = dict(incumbent_sha256=incumbent_sha256,
++                            resume_checkpoint=str(saved), resume_sha256=pred_limit['checkpoint_sha256'])
++                        state['time_predictions'].pop(incumbent_sha256, None)
++                    del state['cold_limit_parent']
++                    state.pop('cold_resume_disposition', None)
++                    save()
++                if state.get('active') and state['active'].get('parent_sha256') != incumbent_sha256:
++                    raise _ColdEvidencePending('active cold solve does not belong to this incumbent')
++                if (state.get('active_predictor') and (state.get('active') or
++                        state['active_predictor'].get('incumbent_sha256') != incumbent_sha256)):
++                    raise _ColdEvidencePending('active cold predictor has no valid owner')
+             prediction = state.get('time_predictions', {}).get(incumbent_sha256)
+             pending_retry = state.get('predictor_retry') or {}
+-            if hybrid_time and (state.get('active_predictor') or
+-                                pending_retry.get('incumbent_sha256') == incumbent_sha256):
++            if (hybrid_time and (state.get('active_predictor') or
++                    (not cold_breadth and pending_retry.get('incumbent_sha256') == incumbent_sha256))):
+                 prediction = time_prediction(incumbent, old_count)
+-            if prediction and prediction.get('status') == 'uncertified_time_proposal':
++            if not cold_breadth and prediction and prediction.get('status') == 'uncertified_time_proposal':
+                 suggested = max(minimum, prediction['proposed_intervals'])
+                 if suggested < old_count:
+                     starts.insert(0, (suggested, 0, 'time-predictor'))
+             active_key = (state.get('active') or {}).get('key')
+-            if active_key:
++            if active_key and not cold_breadth:
+                 # Increasing budgets can reopen an EARLIER phase. Finish the
+                 # interrupted phase first, rather than overwrite its context.
+                 starts.sort(key=lambda item:
+                     f'from{old_count:03d}_{item[0]:03d}_phase{item[1]:03d}_{item[2]}' != active_key)
+-            for start_index, (count, rotation, strategy) in enumerate(starts):
+-                key = f'from{old_count:03d}_{count:03d}_phase{rotation:03d}_{strategy}'
+-                if any(a['key'] == key for a in state['attempts']): continue
++            def visit_jobs():
++                nonlocal prediction
++                if not cold_breadth:
++                    yield from enumerate(starts)
++                    return
++                while True:
++                    if cancel_requested is not None and cancel_requested():
++                        raise KeyboardInterrupt
++                    proposal = None
++                    if prediction and prediction.get('status') == 'uncertified_time_proposal':
++                        suggested = max(minimum, prediction['proposed_intervals'])
++                        if suggested < old_count:
++                            proposal = (suggested, 0, 'time-predictor')
++                    done = {a['key'] for a in state['attempts']
++                            if a.get('parent_sha256') == incumbent_sha256}
++                    job = cold_next_job(starts, old_count, plan, done,
++                        (state.get('active') or {}).get('key'), proposal, prediction is None)
++                    if job == _PREDICT:
++                        prediction = time_prediction(incumbent, old_count)
++                    elif job is None:
++                        return
++                    else:
++                        yield 0, job
++
++            for start_index, (count, rotation, strategy) in visit_jobs():
++                key = _start_key(old_count, (count, rotation, strategy))
++                if not cold_breadth and any(a['key'] == key for a in state['attempts']): continue
+                 directory = output/key
+                 directory.mkdir(exist_ok=True)
+                 active = state.get('active')
++                parked = plan['pending'].get(key) if cold_breadth else None
++                if parked:
++                    try:
++                        parked_seed = _cold_pending_file(parked['seed'], parked['seed_sha256'], directory)
++                        parked_report = _cold_pending_file(parked['report'], parked['report_sha256'], directory)
++                        if parked_report != parked_seed.with_name('report.json'):
++                            raise ValueError('parked cold report and primal are from different visits')
++                        _cold_checkpoint(parked_seed, count, digest, parked['seed_sha256'])
++                    except (OSError, ValueError) as error:
++                        raise _ColdEvidencePending(str(error)) from error
+                 if active is not None and active['key'] == key:
+                     cuts = {tuple(c) for c in active['cuts']}
+                     previous = Path(active['output'])
++                    original = Path(active['seed'])
++                    if cold_breadth:
++                        if previous.parent != directory or previous.resolve() != previous:
++                            raise _ColdEvidencePending('active solve escaped its branch')
++                        _cold_checkpoint(original, active['seed_count'], digest, active['seed_sha256'])
+                     if (previous/'report.json').exists():
+-                        report = json.loads((previous/'report.json').read_text())
+-                        start = previous/'witness.npz'
++                        if cold_breadth:
++                            start, report, proof = _cold_result(previous, original, active['seed_sha256'],
++                                                                count, contract)
++                            if active.get('producer_files', proof) != proof:
++                                raise _ColdEvidencePending('sealed producer result changed')
++                            active['producer_files'] = proof
++                            save()
++                        else:
++                            report = json.loads((previous/'report.json').read_text())
++                            start = previous/'witness.npz'
+                     elif (previous/'best_iterate.npz').exists():
++                        if cold_breadth and active.get('producer_files'):
++                            raise _ColdEvidencePending('sealed producer report is missing')
+                         report = None
+                         start = previous/'best_iterate.npz'
++                        if cold_breadth:
++                            _cold_checkpoint(start, count, digest)
+                     else:
+-                        report, start = None, Path(active['seed'])
++                        if cold_breadth and (active.get('producer_files') or
++                                (previous/'witness.npz').exists() or (previous/'source_trace.npz').exists()):
++                            raise _ColdEvidencePending('partial producer output without a compatible primal')
++                        report, start = None, original
+                     refinement = active['refinement']
++                elif parked:
++                    start = parked_seed
++                    cuts = {tuple(c) for c in parked['cuts']}
++                    report, refinement = None, parked['refinement']
+                 elif key in state.get('retry_starts', {}):
+                     retry = state['retry_starts'][key]
+                     start = Path(retry['seed'])
+@@ -668,9 +1130,10 @@
+                     start = (Path(prediction['proposed_seed'])
+                              if strategy == 'time-predictor' else incumbent)
+                     if rotation:
+-                        start = phase_seed(incumbent, rotation, directory/'phase_seed.npz')
++                        options = {'source_digest': digest} if cold_breadth else {}
++                        start = phase_seed(incumbent, rotation, directory/'phase_seed.npz', **options)
+                     cuts, report, refinement = set(), None, 0
+-                producer_stop = None
++                producer_stop, deferred, independent = None, None, None
+                 while True:
+                     if report is None:
+                         index = 0
+@@ -678,6 +1141,11 @@
+                         destination = directory/f'solve_{index:03d}'
+                         state['active'] = dict(key=key, output=str(destination), seed=str(start),
+                             cuts=sorted(cuts), refinement=refinement)
++                        if cold_breadth:
++                            seed_count = source_count(start)
++                            state['active'].update(parent_sha256=incumbent_sha256, seed_count=seed_count,
++                                seed_sha256=_cold_checkpoint(start, seed_count, digest),
++                                budget=_cold_budget(contract))
+                         save()
+                         event('solve', key=key, refinement=refinement,
+                               target_lap_s=count*.025, output=str(destination))
+@@ -696,7 +1164,14 @@
+                             early_clearance_target_m=0.,
+                             **margin_kwargs)
+                         start = destination/'witness.npz'
++                        if cold_breadth:
++                            owner = state['active']
++                            start, report, proof = _cold_result(destination, Path(owner['seed']),
++                                owner['seed_sha256'], count, contract)
++                            owner['producer_files'] = proof
++                            save()
+                     producer_stop = _producer_stop(report)
++                    producer_report = report
+                     cuts.update(tuple(c) for c in report.get('source_clearance_cuts', []))
+                     if report['status'] != 'source_witness_passed':
+                         # A source-correct, single-picometre wall shortfall is
+@@ -709,9 +1184,41 @@
+                                 report.get('max_constraint_violation',float('inf'))<=1e-5 and
+                                 -1e-6 <= report['rollout'].get(
+                                     'minimum_1ms_footprint_slack_m',-float('inf')) < 0.):
+-                            rigid_dir=unused_directory(directory/'rigid_recovery')
+-                            rigid=recover_numerical_near_miss(
+-                                repo,start,map_path,rigid_dir,margin=margin,certify=certify_with_margin)
++                            if cold_breadth:
++                                owner = state['active']
++                                if 'rigid_output' not in owner:
++                                    owner['rigid_output'] = str(unused_directory(directory/'rigid_recovery'))
++                                    save()
++                                rigid_dir = Path(owner['rigid_output'])
++                                if rigid_dir.parent != directory or rigid_dir.resolve() != rigid_dir:
++                                    raise _ColdEvidencePending('rigid recovery escaped its branch')
++                                if rigid_dir.exists():
++                                    try:
++                                        _cold_exact(rigid_dir/'recovery.json', rigid_dir)
++                                        record = json.loads((rigid_dir/'recovery.json').read_text())
++                                        if record['original_report'] != str(start.with_name('report.json')):
++                                            raise ValueError('rigid recovery has another producer')
++                                        proposal = rigid_dir/'proposal.npz'
++                                        p_sha = _cold_checkpoint(proposal, count, digest)
++                                        rigid_path, checked, _ = _cold_result(rigid_dir/'certified',
++                                            proposal, p_sha, count, contract, independent=True,
++                                            route=state['cold_route'])
++                                        rigid = dict(record, certificate=str(rigid_path.with_name('report.json')),
++                                            witness=str(rigid_path)) if checked['status']=='source_witness_passed' else None
++                                    except (OSError, KeyError, TypeError, ValueError) as error:
++                                        raise _ColdEvidencePending(str(error)) from error
++                                elif owner.get('rigid_no_candidate'):
++                                    rigid = None
++                                else:
++                                    rigid = recover_numerical_near_miss(
++                                        repo,start,map_path,rigid_dir,margin=margin,certify=certify_with_margin)
++                                    if not rigid_dir.exists():
++                                        owner['rigid_no_candidate'] = True
++                                        save()
++                            else:
++                                rigid_dir=unused_directory(directory/'rigid_recovery')
++                                rigid=recover_numerical_near_miss(
++                                    repo,start,map_path,rigid_dir,margin=margin,certify=certify_with_margin)
+                             if rigid is not None:
+                                 start=Path(rigid['witness'])
+                                 report=json.loads(Path(rigid['certificate']).read_text())
+@@ -720,18 +1227,45 @@
+                                       numerical_only=rigid['numerical_only'],
+                                       shifted_slack_m=rigid['shifted_slack_m'])
+                     if report['status'] == 'source_witness_passed':
+-                        destination = unused_directory(directory/'certified')
+-                        checked = certify(repo, start, map_path, destination,
+-                                          **margin_kwargs)
++                        if cold_breadth:
++                            owner = state['active']
++                            if 'independent' not in owner:
++                                owner['independent'] = dict(output=str(unused_directory(directory/'certified')),
++                                    seed=str(start), seed_sha256=_cold_checkpoint(start, count, digest))
++                                save()
++                            intent = owner['independent']
++                            destination = Path(intent['output'])
++                            if (intent['seed'] != str(start) or destination.parent != directory
++                                    or destination.resolve() != destination):
++                                raise _ColdEvidencePending('independent replay has another owned intent')
++                            _cold_checkpoint(start, count, digest, intent['seed_sha256'])
++                            if not destination.exists():
++                                if 'files' in intent:
++                                    raise _ColdEvidencePending('sealed independent replay is missing')
++                                certify(repo, start, map_path, destination, **margin_kwargs)
++                            _, checked, proof = _cold_result(destination, start, intent['seed_sha256'],
++                                count, contract, independent=True, route=state['cold_route'])
++                            if intent.get('files', proof) != proof:
++                                raise _ColdEvidencePending('sealed independent replay changed')
++                            intent['files'] = proof
++                            save()
++                            independent = dict(status=checked['status'],
++                                report=str(destination/'report.json'), files=proof)
++                        else:
++                            destination = unused_directory(directory/'certified')
++                            checked = certify(repo, start, map_path, destination, **margin_kwargs)
+                         if checked['status'] == 'source_witness_passed':
+                             state.update(best_witness=str(destination/'witness.npz'),
+                                 best_lap_s=checked['trial_lap_s'])
+                             improved = True
+-                            save()
+-                            if on_improvement is not None:
+-                                on_improvement(Path(state['best_witness']), state['best_lap_s'])
+-                            event('faster_source_witness', lap_s=state['best_lap_s'],
+-                                  witness=state['best_witness'], unity_validated=False)
++                            if cold_breadth:
++                                state['cold_best_files'] = independent['files']
++                            if not cold_breadth:
++                                save()
++                                if on_improvement is not None:
++                                    on_improvement(Path(state['best_witness']), state['best_lap_s'])
++                                event('faster_source_witness', lap_s=state['best_lap_s'],
++                                      witness=state['best_witness'], unity_validated=False)
+                         break
+                     if scout_cpu_seconds is not None:
+                         # Keep the primal/report, but don't repeat an expensive local
+@@ -747,6 +1281,9 @@
+                               new_cuts=sorted(discovered),total_cuts=len(cuts),
+                               refinement=refinement,
+                               reason=report.get('termination_reason'))
++                        if cold_breadth:
++                            deferred = 'wall-refinement'
++                            break
+                         report = None
+                         continue
+                     # A close dynamic residual can need repair even when
+@@ -755,17 +1292,63 @@
+                     if (report.get('ipopt_status') in ('Maximum_Iterations_Exceeded', 'User_Requested_Stop')
+                             and report['max_constraint_violation'] < report.get('initial_residual', 0.)*.5
+                             and report['max_constraint_violation'] > 1.e-5):
++                        if cold_breadth:
++                            same_cuts = parked and parked['cuts'] == [list(c) for c in sorted(cuts)]
++                            if ((not same_cuts or report['max_constraint_violation'] < parked['residual'])
++                                    and changed_cold_frame(state['active'], start, count, cuts)):
++                                deferred = 'improving-primal'
++                            break
+                         report = None
+                         event('continue_improving_primal', key=key)
+                         continue
+                     break
+-                state['attempts'].append(dict(key=key, status=report['status'],
++                if deferred:
++                    raw_report = start.with_name('report.json')
++                    plan['pending'][key] = dict(
++                        seed=str(start), seed_sha256=file_hash(start),
++                        report=str(raw_report), report_sha256=file_hash(raw_report),
++                        cuts=[list(c) for c in sorted(cuts)], refinement=refinement,
++                        residual=report['max_constraint_violation'], reason=deferred,
++                        ordinal=plan['ordinal'])
++                    plan['ordinal'] += 1
++                    plan['prefer_pending'] = parked is None
++                    state['active'] = None
++                    state.get('retry_starts', {}).pop(key, None)
++                    save()
++                    event('cold_continuation_parked', key=key, reason=deferred)
++                    continue
++                attempt = dict(key=key, status=report['status'],
+                     report=str(start.with_name('report.json')),
+                     parent_sha256=incumbent_sha256, producer_stop=producer_stop,
+-                    residual=report.get('max_constraint_violation'), certified=improved))
++                    residual=report.get('max_constraint_violation'), certified=improved)
++                if cold_breadth:
++                    if independent is not None:
++                        attempt['independent'] = independent
++                    if parked and not improved:
++                        attempt['dormant_continuation'] = parked
++                    if not improved and producer_stop in _COLD_CAPS:
++                        owner = state['active']
++                        raw = Path(owner['output'])
++                        files = owner['producer_files']
++                        current_cuts = [list(c) for c in sorted(cuts)]
++                        physical_change = changed_cold_frame(owner, raw/'witness.npz', count, cuts)
++                        disposition = 'cap_resume' if physical_change else 'cap_hold'
++                        attempt[disposition] = dict(
++                            seed=str(raw/'witness.npz'), seed_sha256=files['witness.npz'],
++                            report=str(raw/'report.json'), report_sha256=files['report.json'],
++                            cuts=current_cuts, refinement=refinement, budget=owner['budget'],
++                            residual=producer_report['max_constraint_violation'], reason=producer_stop)
++                    plan['pending'].pop(key, None)
++                    plan['prefer_pending'] = parked is None
++                state['attempts'].append(attempt)
+                 state['active'] = None
+                 state.get('retry_starts', {}).pop(key, None)
+                 save()
++                if cold_breadth and improved:
++                    if on_improvement is not None:
++                        on_improvement(Path(state['best_witness']), state['best_lap_s'])
++                    event('faster_source_witness', lap_s=state['best_lap_s'],
++                          witness=state['best_witness'], unity_validated=False)
+                 completed_this_visit += 1
+                 if attempt_slice is not None and completed_this_visit >= attempt_slice:
+                     state.update(status='yielded', active=None)
+@@ -774,7 +1357,7 @@
+                           best_lap_s=state['best_lap_s'])
+                     return state
+                 if improved: break
+-                if hybrid_time and prediction is None:
++                if not cold_breadth and hybrid_time and prediction is None:
+                     prediction = time_prediction(incumbent, old_count)
+                     if prediction.get('status') == 'uncertified_time_proposal':
+                         suggested = max(minimum, prediction['proposed_intervals'])
+@@ -784,6 +1367,23 @@
+                 improved=explore_elites(incumbent)
+             if not improved:
+                 observation = _observe_campaign_stop(state, incumbent_sha256)
++                if cold_breadth:
++                    direct = [a for a in state['attempts'] if a.get('parent_sha256')==incumbent_sha256
++                              and (a.get('cap_resume') or a.get('cap_hold'))]
++                    predictor_limit = state.get('cold_predictor_limits', {}).get(incumbent_sha256)
++                    if direct or predictor_limit:
++                        ready = (any(a.get('cap_resume') for a in direct) or
++                                 bool(predictor_limit and predictor_limit['advanced']))
++                        disposition = _cold_resume_state(
++                            'resumable' if ready else 'hold_no_progress',
++                            'solver_cap_checkpoint' if ready else 'solver_cap_no_new_continuation')
++                        state.update(status='interrupted', active=None, cold_limit_parent=incumbent_sha256,
++                                     cold_resume_disposition=disposition, completion_observation=observation)
++                        save()
++                        event('cold_search_unresolved_cap', disposition=disposition,
++                              completion_observation=observation)
++                        raise KeyboardInterrupt('owned capped candidates remain resumable' if ready
++                                                else 'owned cap applied; no new continuation')
+                 state.update(status='plateau', active=None, completion_observation=observation)
+                 save()
+                 event('plateau', best_lap_s=state['best_lap_s'],
+@@ -792,9 +1392,12 @@
+                 break
+         event('finished', status=state['status'], best_lap_s=state['best_lap_s'])
+         return state
+-    except BaseException:
++    except BaseException as error:
+         if state is not None and state['status'] == 'running':
+             state['status'] = 'interrupted'
++            if cold_breadth and isinstance(error, _ColdEvidencePending):
++                state['cold_resume_disposition'] = _cold_resume_state(
++                    'blocked_evidence', 'owned_evidence_incomplete_or_changed')
+             save()
+         raise
+     finally:

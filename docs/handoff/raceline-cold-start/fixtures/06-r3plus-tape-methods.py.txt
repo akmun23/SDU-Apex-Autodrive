@@ -1,0 +1,146 @@
+def source_count(path):
+    with np.load(path, allow_pickle=False) as data:
+        return data['controls'].shape[1]
+
+class ColdSearchYield(KeyboardInterrupt):
+    """Same-process-only controlled cold stop; not an ordinary user pause."""
+
+    def __init__(self, message, journal, generation, journal_sha256):
+        super().__init__(message)
+        self.journal = Path(journal)
+        self.generation = generation
+        self.journal_sha256 = journal_sha256
+
+def read_cold_search_yield(error, *, owned_run, route_sha256):
+    """Validate an explicit in-flight signal under the caller's worker lock."""
+    if type(error) is not ColdSearchYield:
+        raise ValueError('not an explicit owned cold search yield')
+    root = Path(owned_run)
+    path = error.journal
+    if root.resolve(strict=True) != root or path.resolve(strict=True) != path:
+        raise ValueError('cold search yield has noncanonical ownership')
+    relative = path.relative_to(root).parts
+    if (len(relative)!=4 or relative[0]!='starts' or
+            relative[2:]!=('campaign','campaign.json') or not path.is_file()):
+        raise ValueError('cold search yield is not in this worker run')
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != error.journal_sha256:
+        raise ValueError('cold search yield journal has changed')
+    state = json.loads(data)
+    contract = state['contract']
+    receipt = state['cold_resume_receipt']
+    disposition = state['cold_resume_disposition']
+    active = state.get('active') or {}
+    predictor = state.get('active_predictor') or {}
+    expected_parent = state['cold_best_files']['witness.npz']
+    reason = {'resumable':'solver_cap_checkpoint',
+              'hold_no_progress':'solver_cap_no_new_continuation',
+              'blocked_evidence':'owned_evidence_incomplete_or_changed'}[disposition['status']]
+    if (state['status']!='interrupted' or contract['start_order']!=_COLD_BREADTH
+            or disposition!=_cold_resume_state(disposition['status'], reason)
+            or receipt != dict(schema='sdu-owned-cold-yield/v1', generation=error.generation,
+                route_sha256=route_sha256, parent_sha256=expected_parent,
+                map_sha256=contract['map_sha256'], source_sha256=contract['source_sha256'],
+                active_key=active.get('key'), predictor_parent=predictor.get('incumbent_sha256'),
+                disposition=disposition)
+            or state['cold_route'][0]!=route_sha256):
+        raise ValueError('cold search yield differs from the current owned generation')
+    return dict(receipt, journal_sha256=error.journal_sha256)
+
+class _ColdEvidencePending(KeyboardInterrupt):
+    """The owned visit is resumable but must not repeat ambiguous work."""
+
+def _cold_exact(path, parent, expected=None):
+    path = Path(path)
+    if path.parent != parent or path.resolve(strict=True) != path or not path.is_file():
+        raise ValueError('cold evidence is not an owned regular file')
+    sha = file_hash(path)
+    if expected is not None and sha != expected:
+        raise ValueError('cold evidence bytes changed')
+    return sha
+
+def _cold_npz(path, count, source):
+    with np.load(path, allow_pickle=False) as data:
+        x, u = np.asarray(data['state']), np.asarray(data['controls'])
+        residual = float(data['max_constraint_violation'])
+        if (str(data['schema'].item()) != 'production-command-ocp/v1'
+                or str(data['source_sha256'].item()) != source
+                or float(data['dt_s']) != .025 or float(data['lap_time_s']) != count*.025
+                or x.shape != (21, count+1) or u.shape != (2, count)
+                or not np.isfinite(x).all() or not np.isfinite(u).all()
+                or not math.isfinite(residual) or residual < 0.):
+            raise ValueError('cold primal has invalid source, shape or values')
+        return x, u, residual
+
+def _cold_result(directory, seed, seed_sha, count, contract, *, independent=False, route=None):
+    """Read an existing stock result without calling its solver/replay again."""
+    try:
+        witness, report, trace = (directory/name for name in (
+            'witness.npz', 'report.json', 'source_trace.npz'))
+        files = {p.name: _cold_exact(p, directory) for p in (witness, report, trace)}
+        row = json.loads(report.read_text())
+        x, u, residual = _cold_npz(witness, count, contract['source_sha256'])
+        roll = row['rollout']
+        seed_field = 'original_witness' if independent else 'initializer'
+        if (row['schema'] != 1 or row['source_plant_sha256'] != contract['source_sha256']
+                or row['map_sha256'] != contract['map_sha256']
+                or row['required_margin_m'] != contract['required_margin_m']
+                or row['rear_slip_limit'] != contract.get('rear_slip_limit')
+                or row['trial_lap_s'] != count*.025
+                or row[seed_field] != str(seed) or row[seed_field+'_sha256'] != seed_sha
+                or roll['source_trace'] != str(trace)
+                or roll['recursive_start_only'] is not True or roll['reset_count'] != 0
+                or row['status'] not in ('source_witness_passed', 'no_validated_witness')):
+            raise ValueError('cold result does not bind to its owned visit')
+        with np.load(trace, allow_pickle=False) as sampled:
+            states = np.asarray(sampled['state'])
+            if (float(sampled['dt_s']) != .001 or float(sampled['command_dt_s']) != .025
+                    or states.shape != (21, 25*count+1) or not np.isfinite(states).all()
+                    or not np.array_equal(sampled['commands'], u)
+                    or not np.array_equal(states[:,0], x[:,0])):
+                raise ValueError('cold dense trace does not bind to its witness')
+        if not independent:
+            if row['max_constraint_violation'] != residual:
+                raise ValueError('cold producer primal differs from its final defect')
+        else:
+            original_x, original_u, _ = _cold_npz(seed, count, contract['source_sha256'])
+            if not np.array_equal(x, original_x) or not np.array_equal(u, original_u):
+                raise ValueError('cold replay changed the producer primal')
+            proof = row.get('map_route_validation')
+            if row['status'] == 'source_witness_passed' and (proof is None or
+                    roll.get('source_tick_perimeter_validated') is not True or
+                    (contract.get('rear_slip_limit') is not None and
+                     roll.get('source_tick_rear_slip_validated') is not True)):
+                # The native report can land before selected-route verification.
+                raise ValueError('cold route disposition has not committed')
+            if proof is not None:
+                if (proof['schema'] != 'sdu-native-map-route-proof/v1'
+                        or [proof['route_sha256'], proof['direction']] != route
+                        or proof['status'] != ('passed' if row['status']=='source_witness_passed'
+                                               else 'rejected')
+                        or (proof['status']=='passed' and proof.get('trace_sha256') != files[trace.name])):
+                    raise ValueError('wrong or incomplete cold route disposition')
+        return witness, row, files
+    except (OSError, KeyError, TypeError, ValueError, OverflowError, EOFError, BadZipFile) as error:
+        raise _ColdEvidencePending(str(error)) from error
+
+def _cold_checkpoint(path, count, source, expected=None):
+    try:
+        sha = _cold_exact(path, path.parent, expected)
+        _cold_npz(path, count, source)
+        return sha
+    except (OSError, KeyError, TypeError, ValueError, OverflowError, EOFError, BadZipFile) as error:
+        raise _ColdEvidencePending(str(error)) from error
+
+def _cold_route(report):
+    proof = report.get('map_route_validation') or {}
+    route, direction = proof.get('route_sha256'), proof.get('direction')
+    if (proof.get('schema') != 'sdu-native-map-route-proof/v1' or proof.get('status') != 'passed'
+            or type(route) is not str or len(route) != 64 or any(c not in '0123456789abcdef' for c in route)
+            or direction not in ('clockwise', 'counterclockwise')):
+        raise ValueError('cold breadth requires an independently checked selected map route')
+    return [route, direction]
+
+def _cold_resume_state(status, reason):
+    return dict(schema='sdu-cold-resume-disposition/v1', status=status,
+                can_resume=status=='resumable', reason=reason)

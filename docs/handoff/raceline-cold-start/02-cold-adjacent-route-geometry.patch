@@ -1,0 +1,168 @@
+diff --git a/raceline_optimizer/bootstrap_support/cold_lazy_geometry.py b/raceline_optimizer/bootstrap_support/cold_lazy_geometry.py
+new file mode 100644
+--- /dev/null
++++ b/raceline_optimizer/bootstrap_support/cold_lazy_geometry.py
+@@ -0,0 +1,54 @@
++"""Exact source projection only, no default wiring, solver, or caller authority."""
++import ast
++from hashlib import sha256
++
++_ORIGINAL='d06833cafd714566cc3aa1a8e5910f2abece0fd9318020bf451700decf78ee60'
++
++def cold_stock_candidates(source_bytes):
++    """Same stock geometry function, for lazy use in new owned map-only worker.
++
++    Verified runtime supplies the same stock globals (argparse, importlib, json,
++    REPO and unused_directory), and only advances the returned generator after a
++    locally concluded bootstrap branch with no verified candidate. Not from
++    persisted raw plateau/limit/session states or from a seeded caller.
++    """
++    if sha256(source_bytes).hexdigest()!=_ORIGINAL:
++        raise ValueError('different stock geometry source')
++    tree=ast.parse(source_bytes)
++    nodes=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='geometry_starts']
++    if len(nodes)!=1:
++        raise ValueError('expected one stock geometry entry')
++    class Lazy(ast.NodeTransformer):
++        appends=[]
++        def visit_Expr(self,n):
++            t=ast.unparse(n)
++            if t not in ('starts.append((direction, reference))',
++                         "starts.append((f'{direction}_length_{penalty:g}', path))"):
++                return n
++            self.appends.append(t)
++            return ast.copy_location(ast.Expr(ast.Yield(n.value.args[0])),n)
++    L=Lazy(); f=L.visit(nodes[0])
++    if len(L.appends)!=2 or ast.unparse(f.body[-1])!='return starts':
++        raise ValueError('stock lazy geometry boundaries changed')
++    f.name='cold_stock_geometry_candidates'
++    f.body=[n for n in f.body[:-1] if ast.unparse(n)!='starts = []']
++    return compile(ast.fix_missing_locations(ast.Module(body=[f],type_ignores=[])),
++                   '<same-stock-cold-only-lazy-geometry>', 'exec',dont_inherit=True)
++
++
++def next_bootstrap_reserve(cold_scope, current, sealed_local_result):
++    """Only before first accepted source candidate and after known local closure.
++
++    Caller already verifies same active cold job/token and generates the local
++    completion only from normal exact return of the stock bootstrap (not an
++    exception, stale report, or quota). No open unresolved attempt and no
++    publication or phase advancement here. Pure predicate only.
++    """
++    if (type(sealed_local_result) is not dict or set(sealed_local_result)!={
++           'scope_sha256','disposition','attempts'} or
++           sealed_local_result['scope_sha256']!=cold_scope or
++           sealed_local_result['disposition']!='base_stock_locally_completed_without_candidate' or
++           current.get('active') is not None or current.get('witness') is not None):
++        return False
++    done=current.get('attempts')
++    return type(done) is list and done==sealed_local_result['attempts']==['speed_1','speed_1.5','speed_0.75']
+diff --git a/raceline_optimizer/bootstrap_support/cold_route_trace.py b/raceline_optimizer/bootstrap_support/cold_route_trace.py
+new file mode 100644
+--- /dev/null
++++ b/raceline_optimizer/bootstrap_support/cold_route_trace.py
+@@ -0,0 +1,104 @@
++"""Cold-only full literal source-route receipt. No optimizing or publishing."""
++import ast
++from dataclasses import dataclass
++from hashlib import sha256
++from io import BytesIO
++import math
++from zipfile import BadZipFile, ZipFile
++
++ROUTE_SOURCE_SHA256='40397487e4a1bf50df2a1e4d8f37445ad536307d6a06e437bd42ca7597218ea5'
++# Exact existing stock domain decisions, never a generic wrapper rejection.
++_GATE_ERRORS=frozenset((
++    'A physical trace hits a gate endpoint or crosses in reverse.',
++    'A physical trace has an ambiguous gate touch or phase.',
++    'A physical trace must cross every selected route gate exactly once.',
++    'A physical trace does not follow the selected order of route gates.',
++))
++_DIRECTION='Native route trace does not match the selected travel direction.'
++_TRACE_LIMIT=64*1024*1024
++
++@dataclass(frozen=True)
++class TraceResult:
++    status:str   # matched_route | matched_route_rejection | evidence_pending
++    trace_sha256:str|None=None
++    witness_sha256:str|None=None
++    reason:str|None=None
++
++def need(ok):
++    if not ok: raise ValueError('incomplete cold route evidence')
++
++def sized_npz(raw, fields, *, exact):
++    # Check sizes before allocating arrays. NumPy itself verifies header, dtype,
++    # CRC and completeness on read. Never unpickle archives.
++    need(type(raw) is bytes and 0<len(raw)<=_TRACE_LIMIT)
++    with ZipFile(BytesIO(raw)) as z:
++        names=z.namelist()
++        need(len(names)==len(set(names)) and (set(names)==set(fields) if exact else set(fields)<=set(names)))
++        for key,shape in fields.items():
++            payload=8*math.prod(shape)
++            n=z.getinfo(key).file_size
++            need(10+payload<n<=1024+payload)
++            with z.open(key) as f:
++                prefix=f.read(10)
++                need(prefix[:8]==b'\x93NUMPY\x01\x00' and len(prefix)==10)
++                size=int.from_bytes(prefix[8:],'little')
++                need(0<size<=1014 and size+10+payload==n)
++                header=ast.literal_eval(f.read(size).decode('ascii'))
++                need(type(header) is dict and set(header)=={'descr','fortran_order','shape'}
++                     and header['descr']=='<f8' and type(header['fortran_order']) is bool
++                     and header['shape']==shape)
++
++def reconcile_stock_route(*, trace_raw, witness_raw, count, route, wrapped,
++                           expected_witness_sha256, np, stock_crossings):
++    """Call only for current cold receipt and separate held ordinary replay.
++
++    Wrapped is actual stock certify_selected_map_route output, not producer
++    status. For continuation also keep R2's bound native-before-route pass report.
++    Caller holds the exact stock route/crossings contract and pinned snapshot bytes.
++    """
++    try:
++        need(type(count) is int and 30<=count<=4000 and
++             sha256(witness_raw).hexdigest()==expected_witness_sha256)
++        need(route.winding in (-1,1) and len(route.gates)==4
++             and route.direction==('clockwise' if route.winding==-1 else 'counterclockwise')
++             and all(len(g)==4 and all(math.isfinite(v) for v in g) and
++                     .01<math.hypot(g[2]-g[0],g[3]-g[1])<=100 for g in route.gates)
++             and len(set(tuple(g) for g in route.gates))==4)
++        proof=wrapped.get('map_route_validation') or {}
++        need(proof.get('schema')=='sdu-native-map-route-proof/v1' and
++             proof.get('route_sha256')==route.sha256 and proof.get('direction')==route.direction)
++        q=wrapped.get('rollout') or {}
++        need(q.get('recursive_start_only') is True and type(q.get('reset_count')) is int
++             and q['reset_count']==0 and (q.get('clearance_measurement') or {}).get('source_tick_s')==.001)
++        ticks=25*count+1
++        sized_npz(trace_raw,{'state.npy':(21,ticks),'commands.npy':(2,count),
++                            'dt_s.npy':(),'command_dt_s.npy':()},exact=True)
++        sized_npz(witness_raw,{'state.npy':(21,count+1),'controls.npy':(2,count)},exact=False)
++        with np.load(BytesIO(trace_raw),allow_pickle=False) as t,np.load(BytesIO(witness_raw),allow_pickle=False) as w:
++            x,u,S,U=(np.asarray(a[k]) for a,k in ((t,'state'),(t,'commands'),(w,'state'),(w,'controls')))
++            need((x.shape,u.shape,S.shape,U.shape)==((21,ticks),(2,count),(21,count+1),(2,count)))
++            need(all(a.dtype.str=='<f8' and np.isfinite(a).all() for a in (x,u,S,U))
++                 and float(t['dt_s'])==.001 and float(t['command_dt_s'])==.025)
++            need(x[:,0].tobytes()==S[:,0].tobytes() and u.tobytes(order='C')==U.tobytes(order='C'))
++            yaw=float(x[2,-1])-float(x[2,0])
++            need(math.isfinite(yaw))
++            digest=sha256(trace_raw).hexdigest()
++            fail=None;events=None
++            if round(yaw/(2*math.pi))!=route.winding:
++                fail=_DIRECTION
++            else:
++                try:
++                    events=stock_crossings(x[:2].T,route.gates)
++                except ValueError as exc:
++                    need(type(exc) is ValueError and str(exc) in _GATE_ERRORS)
++                    fail=str(exc)
++        if fail is not None:
++            need(wrapped.get('status')=='no_validated_witness' and proof.get('status')=='rejected'
++                 and proof.get('reason')==fail)
++            return TraceResult('matched_route_rejection',digest,expected_witness_sha256,fail)
++        need(wrapped.get('status')=='source_witness_passed' and proof.get('status')=='passed'
++             and proof.get('trace_sha256')==digest and proof.get('crossing_ticks')==events
++             and proof.get('unity_validated') is False)
++        return TraceResult('matched_route',digest,expected_witness_sha256)
++    except (OSError,ValueError,KeyError,TypeError,AttributeError,OverflowError,EOFError,SyntaxError,BadZipFile):
++        return TraceResult('evidence_pending')

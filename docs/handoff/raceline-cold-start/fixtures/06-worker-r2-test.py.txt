@@ -1,0 +1,266 @@
+"""Actual exact detached worker/action/progress AST; no optimizer or plant."""
+import ast,copy,hashlib,io,json,math,re,sys,types,unittest
+from zipfile import BadZipFile
+import numpy as np
+LAP=192*.025
+from pathlib import PurePosixPath
+from unittest.mock import patch
+
+class Path(PurePosixPath):
+    def is_file(self):return str(self) in FS
+    def is_dir(self):return str(self) in DIR
+    def exists(self):return self.is_file() or self.is_dir()
+    def is_symlink(self):return False
+    def resolve(self,strict=False):
+        if strict and not self.exists():raise FileNotFoundError(self)
+        return self
+    def read_bytes(self):
+        if not self.is_file():raise FileNotFoundError(self)
+        return FS[str(self)]
+    def read_text(self):return self.read_bytes().decode()
+    def open(self,mode):
+        assert mode=='rb';return io.BytesIO(self.read_bytes())
+    def stat(self):
+        if self.is_dir():return types.SimpleNamespace(st_dev=7,st_ino=DIR[str(self)])
+        return types.SimpleNamespace(st_size=len(self.read_bytes()))
+    def iterdir(self):return iter(Path(k) for k in (FS|DIR) if Path(k).parent==self)
+def raw(p,b):FS[str(p)]=b
+def write(p,v,new=False):
+    if new and p.exists():raise FileExistsError(p)
+    raw(p,json.dumps(v,sort_keys=True).encode())
+def read(p):return json.loads(Path(p).read_bytes())
+def sha(b):return hashlib.sha256(b).hexdigest()
+def pin(p):return sha(p.read_bytes())
+def npz(**data):
+    b=io.BytesIO()
+    np.savez(b,**data)
+    return b.getvalue()
+
+class ArrayRead:
+    def __getattr__(self,key):
+        return getattr(np,key)
+    def load(self,path,**options):
+        return np.load(io.BytesIO(path.read_bytes()),**options)
+
+class Current(unittest.TestCase):
+    def setUp(self):
+        global FS,DIR
+        FS={};DIR={'/':0,'/job':2,'/job/run':3,'/pinned':5}
+        self.work=Path('/job/run');self.job=self.work.parent
+        self.journal=self.work/'starts/clockwise/campaign/campaign.json'
+        self.parent=self.journal.parent/'baseline'/'witness.npz'
+        self.initial=self.journal.parent.parent/'boot'/'witness.npz'
+        self.a=self.work/'exports/A'/'manifest.json'
+        self.b=self.work/'exports/B'/'manifest.json'
+        self.events=[]
+        self.which='cap';self.disposition='resumable';self.corrupt=None
+        self.route={'scope':'selected-route-clockwise'}
+        self.route_sha='a'*64;self.source='b'*64
+        self.mp='c'*64;self.yp='e'*64;self.ident='f'*32;self.mpin='d'*64
+        self.meta=dict(mode='cold',id=self.ident,direction='clockwise',selected_route_id='selected',
+            files={'map.pgm':self.mp,'map.yaml':self.yp},routes=[],route_gates=[[0]*4 for _ in range(4)],
+            practice_reference=True)
+        self.role=types.ModuleType('command_campaign')
+        self.role.__file__='/pinned/command_campaign.py'
+        self.role.__dict__.update(Path=Path,hashlib=hashlib,json=json,_COLD_BREADTH='map-source-ranked-duration-breadth/v4',
+            math=math,BadZipFile=BadZipFile,file_hash=pin,np=ArrayRead())
+        exec(CAP_EXACT,self.role.__dict__)
+        exact=self.role._cold_result
+        def observed(p,original,digest,count,contract,*,independent,route):
+            assert self.m.depth==1 and p==self.parent.parent and independent and original==self.initial
+            self.events.append(('speed-proof',pin(p/'witness.npz')))
+            return exact(p,original,digest,count,contract,independent=independent,route=route)
+        self.role._cold_result=observed
+        G.Path=Path
+        G.pin=lambda p:G.ENGINE_SHA256 if str(p)==self.role.__file__ else pin(p)
+        raw(Path(self.role.__file__),b'exact production checker role stub')
+        raw(Path('/pinned/optimizer_route_contract.py'),b'actual proof code digest fixture')
+        self.m=self.manager()
+        self.modules=patch.dict(sys.modules,{'command_campaign':self.role,
+            'bootstrap_support.cold_worker_generation':G})
+        self.modules.start();self.addCleanup(self.modules.stop)
+
+    def manager(self):
+        fixture=self
+        class Manager:
+            def __init__(self):
+                self.work=fixture.work;self.job=fixture.job
+                self.state=self.job/'state.json'
+                self.owner=types.SimpleNamespace(stat=lambda **k:0)
+                self.st=dict(phase='running',token='d'*32,manifest=fixture.mpin,id=fixture.ident)
+                self.depth=0;self.owned=True
+            def _owner(self):return None if self.owned else 8
+            def _load(self):return copy.deepcopy(self.st)
+            def _verify(self,st,full=False):return fixture.meta
+            def _recover(self,st):return st
+            def _route_contract(self,m):
+                assert self.depth==1
+                return fixture.route,fixture.route_sha
+            def _control(self):
+                m=self
+                class Control:
+                    def __enter__(self):m.depth+=1
+                    def __exit__(self,*args):m.depth-=1
+                return Control()
+            def _run_engine(self,m,cancel):
+                assert cancel.cold_generation['schema']==G.GENERATION
+                err=fixture.write_tape()
+                if fixture.which=='manual':raise KeyboardInterrupt
+                raise err
+            def _spawn(self,fd,token):
+                assert self.depth==1 and self.st['token']==token
+                # Actual Resume reopens the existing role and journal, not
+                # the global display export, at the injected process boundary.
+                fixture.events.append(('spawn',read(fixture.journal)['best_witness']))
+        m=Manager()
+        def writer(path,value,**kwargs):
+            assert m.depth==1
+            write(path,value,**kwargs)
+            if path==m.state:m.st=copy.deepcopy(value)
+        ns=dict(re=re,fcntl=types.SimpleNamespace(LOCK_EX=1,LOCK_NB=2),math=math,
+            os=types.SimpleNamespace(fstat=lambda fd:0,set_inheritable=lambda *a:None,
+                                      umask=lambda *a:None,close=lambda fd:None),
+            _same_inode=lambda *a:True,_flock=lambda *a:True,time=types.SimpleNamespace(monotonic=lambda:10.),
+            write_json=writer,read_json=read,TERMINAL={'plateau'},Path=Path,STAGES=set(),
+            HERE=Path('/pinned'),hashlib=hashlib,_sha=sha,_regular=lambda p:Path(p),
+            display_track_stop=lambda *_:None,uuid=types.SimpleNamespace(uuid4=lambda:types.SimpleNamespace(hex='9'*32)))
+        exec(WORKER,ns)
+        for k in ('worker','_progress','_matches_trace','_snapshot','action'):setattr(Manager,k,ns[k])
+        return m
+
+    def trace_report(self,folder,slack):
+        trace=folder/'source_trace.npz'
+        raw(trace,npz(state=np.zeros((21,25*192+1)),commands=np.zeros((2,192)),
+                      dt_s=.001,command_dt_s=.025,fixture=slack))
+        return dict(schema=1,status='source_witness_passed',source_plant_sha256=self.source,
+            required_margin_m=.05,rear_slip_limit=None,map_sha256=self.mp,trial_lap_s=LAP,
+            rollout=dict(source_trace=str(trace),minimum_1ms_footprint_slack_m=slack,
+                recursive_start_only=True,reset_count=0,source_tick_perimeter_validated=True),
+            map_route_validation=dict(schema='sdu-native-map-route-proof/v1',status='passed',
+                direction='clockwise',route_sha256=self.route_sha,trace_sha256=pin(trace),
+                crossing_ticks=[dict(gate_index=k,lower_tick=k+1,upper_tick=k+2) for k in range(4)]))
+
+    def publish(self,manifest,raw_bytes,r):
+        w,p=(manifest.with_name(n) for n in ('witness.npz','report.json'))
+        raw(w,raw_bytes);write(p,r)
+        write(manifest,dict(files=dict(witness=str(w),validation=str(p)),witness_sha256=pin(w),
+            lap_s=LAP,source_only=True,unity_validated=False,mpc_validated=False,runtime_promoted=False,
+            source_plant_sha256=self.source,map_route_sha256=self.route_sha,direction='clockwise'))
+
+    def write_tape(self):
+        payload=dict(schema='production-command-ocp/v1',source_sha256=self.source,dt_s=.025,
+            lap_time_s=LAP,state=np.zeros((21,193)),controls=np.zeros((2,192)),max_constraint_violation=0.)
+        raw(self.initial,npz(**payload,fixture='cold accepted first source'))
+        raw(self.parent,npz(**payload,fixture='active speed A exact X/U'))
+        a=self.trace_report(self.parent.parent,.002)
+        a.update(original_witness=str(self.initial),original_witness_sha256=pin(self.initial))
+        write(self.parent.with_name('report.json'),a)
+        self.publish(self.a,self.parent.read_bytes(),a)
+        b=self.trace_report(self.work/'starts/clockwise/campaign/roomier/checked',.023)
+        x_b=payload['state'].copy()
+        x_b[0,2]=.010
+        self.publish(self.b,npz(**dict(payload,state=x_b),fixture='roomier equal-lap B exact different X/U'),b)
+        route_impl=pin(Path('/pinned/optimizer_route_contract.py'))
+        info=dict(schema='sdu-map-optimizer/v1',source_only=True,global_minimum_proven=False,runtime_promoted=False,
+             best_lap_s=LAP, best_manifest=str(self.b),
+             starts={'clockwise':dict(witness=str(self.initial))},contract=dict(
+                map_route=self.route,map_route_sha256=self.route_sha,source_sha256=self.source,
+                image_sha256=self.mp,metadata_sha256=self.yp,required_margin_m=.05,
+                expected_winding=-1,direction='clockwise',route_implementation_sha256=route_impl))
+        write(self.work/'optimizer.json',info)
+        gen='a1'*16
+        why={'resumable':'solver_cap_checkpoint','hold_no_progress':'solver_cap_no_new_continuation',
+             'blocked_evidence':'owned_evidence_incomplete_or_changed'}[self.disposition]
+        d=self.role._cold_resume_state(self.disposition,why)
+        cap=dict(schema='sdu-owned-cold-yield/v1',generation=gen,route_sha256=self.route_sha,
+            parent_sha256=pin(self.parent),map_sha256=self.mp,source_sha256=self.source,
+            active_key='owned frame',predictor_parent=None,disposition=d)
+        tape={n:pin(self.parent.with_name(n)) for n in ('report.json','witness.npz','source_trace.npz')}
+        data=dict(schema='sdu-apex-command-campaign/v1',source_only=True,unity_validated=False,
+            runtime_promoted=False,status='interrupted',best_witness=str(self.parent),best_lap_s=LAP,
+            contract=dict(start_order='map-source-ranked-duration-breadth/v4',map_sha256=self.mp,
+                source_sha256=self.source,seed_sha256=pin(self.initial),elite_first=False,required_margin_m=.05),
+            cold_resume_receipt=cap,cold_resume_disposition=d,active={'key':'owned frame'},
+            cold_best_files=tape,cold_route=[self.route_sha,'clockwise'])
+        if self.corrupt=='foreign':
+            data['best_witness']=str(self.a.with_name('witness.npz'))
+        write(self.journal,data)
+        err=self.role.ColdSearchYield('fixture cap',self.journal,gen,pin(self.journal))
+        if self.corrupt=='changed':
+            raw(self.journal,self.journal.read_bytes()+b' ')
+        elif self.corrupt=='trace':
+            raw(self.parent.with_name('source_trace.npz'),b'changed active trace')
+        elif self.corrupt=='bad display':
+            raw(self.b.with_name('witness.npz'),b'changed display')
+        elif self.corrupt=='report':
+            raw(self.parent.with_name('report.json'),self.parent.with_name('report.json').read_bytes()+b' ')
+        elif self.corrupt=='wrong route':
+            a['map_route_validation']['route_sha256']='0'*64
+            write(self.parent.with_name('report.json'),a)
+            tape['report.json']=pin(self.parent.with_name('report.json'))
+            write(self.journal,data)
+            err=self.role.ColdSearchYield('fixture cap',self.journal,gen,pin(self.journal))
+        return err
+
+    def worker(self):
+        self.m.worker(8,'d'*32);self.m.owned=False
+    def displayed(self):
+        with self.m._control():
+            return self.m._snapshot(self.m.st)
+
+    def test_equal_duration_roomier_display_preserves_ready_original_and_resume(self):
+        self.worker()
+        self.assertNotEqual(read(self.b)['witness_sha256'],pin(self.parent))
+        self.assertEqual(self.displayed()['best_reserve_m'],.023)
+        self.assertEqual(self.m.st['stage'],'cold_cap_resume_ready')
+        record=read(self.job/G.RESUME_RECORD)
+        self.assertEqual(record['receipt']['parent_sha256'],pin(self.parent))
+        self.assertEqual(self.m.action('resume')['phase'],'running')
+        with self.assertRaises(RuntimeError):self.m.action('resume')
+        self.assertEqual(self.events,[('speed-proof',pin(self.parent)),('speed-proof',pin(self.parent)),
+                                     ('spawn',str(self.parent))])
+        self.assertEqual(read(self.work/'optimizer.json')['best_manifest'],str(self.b))
+
+    def test_invalid_parent_report_trace_or_separate_display_never_authorizes(self):
+        for kind in ('foreign','changed','trace','report','bad display','wrong route'):
+            with self.subTest(kind=kind):
+                self.setUp();self.corrupt=kind;self.worker()
+                self.assertEqual(self.m.st['stage'],'cold_evidence_pending')
+                self.assertFalse((self.job/G.RESUME_RECORD).exists())
+                with self.assertRaises(RuntimeError):self.m.action('resume')
+
+    def test_parent_mutation_after_ready_stops_actual_resume_before_spawn(self):
+        for target in ('journal','original','trace'):
+            with self.subTest(target=target):
+                self.setUp();self.worker()
+                p={'journal':self.journal,'original':self.initial,'trace':self.parent.with_name('source_trace.npz')}[target]
+                raw(p,b'mutated after ready')
+                with self.assertRaises(ValueError):self.m.action('resume')
+                self.assertFalse(any(row[0]=='spawn' for row in self.events))
+
+    def test_same_controlled_hold_and_bare_manual_pause(self):
+        self.disposition='hold_no_progress';self.worker()
+        self.assertEqual(self.m.st['stage'],'cold_no_new_continuation')
+        self.assertFalse((self.job/G.RESUME_RECORD).exists())
+        self.setUp();self.which='manual';self.corrupt='changed';self.worker()
+        self.assertEqual(self.m.st['stage'],'paused_at_checkpoint')
+        self.assertEqual(self.events,[])
+
+def run(helper,worker,cap_slice):
+    global G,WORKER,CAP_EXACT
+    G=types.ModuleType('bootstrap_support.cold_worker_generation')
+    sys.modules[G.__name__]=G
+    exec(compile(helper,'cold_worker_generation.py','exec'),G.__dict__)
+    cls=next(n for n in ast.parse(worker).body if getattr(n,'name',None)=='InputCampaignManager')
+    WORKER=compile(ast.Module(body=[n for n in cls.body if getattr(n,'name',None) in
+                        ('worker','_progress','_matches_trace','_snapshot','action')],type_ignores=[]),
+                   '<actual exact patched manager method bodies>','exec')
+    cn=ast.parse(cap_slice)
+    names={'source_count','ColdSearchYield','read_cold_search_yield','_cold_exact','_cold_route',
+           '_cold_npz','_cold_result','_cold_checkpoint','_ColdEvidencePending','_cold_resume_state'}
+    items=[x for x in cn.body if getattr(x,'name','') in names]
+    assert set(x.name for x in items)==names
+    CAP_EXACT=compile(ast.Module(body=items,type_ignores=[]),
+                      '<actual exact R3+ owned signal and certificate tape bodies>','exec')
+    if not unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Current)).wasSuccessful():
+        raise SystemExit(1)

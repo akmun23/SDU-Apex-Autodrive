@@ -1,0 +1,237 @@
+diff --git a/raceline_optimizer/optimizer_input_campaign.py b/raceline_optimizer/optimizer_input_campaign.py
+--- a/raceline_optimizer/optimizer_input_campaign.py
++++ b/raceline_optimizer/optimizer_input_campaign.py
+@@ -510,7 +510,11 @@
+             if fd is None:
+                 raise RuntimeError('worker is finishing')
+             try:
+-                self._verify(st,full=True)
++                m=self._verify(st,full=True)
++                if name=='resume' and st['stage']=='cold_cap_resume_ready':
++                    import command_campaign as role
++                    from bootstrap_support.cold_worker_generation import recheck_worker_resume
++                    recheck_worker_resume(self,role,m,st['manifest'])
+                 if name=='start':
+                     clock=self.job/'clock.json'
+                     if clock.exists() or clock.is_symlink():
+@@ -642,9 +646,12 @@
+                 st=checked()
+                 stage='paused_at_checkpoint'
+                 if cold_v4 is not None and type(error) is role.ColdSearchYield:
+-                    from bootstrap_support.cold_worker_generation import consume_worker_cap
++                    from bootstrap_support.cold_worker_generation import RESUME_RECORD,consume_worker_cap
+                     try:
+-                        stage=consume_worker_cap(self,error,role,cold_v4,m)['stage']
++                        cap=consume_worker_cap(self,error,role,cold_v4,m)
++                        if cap['can_resume']:
++                            write_json(self.job/RESUME_RECORD,cap['authorization'])
++                        stage=cap['stage']
+                     except (OSError,ValueError,TypeError,KeyError):
+                         stage='cold_evidence_pending'
+                 elif cold_v4 is not None and type(error) is not KeyboardInterrupt:
+diff --git a/raceline_optimizer/bootstrap_support/cold_worker_generation.py b/raceline_optimizer/bootstrap_support/cold_worker_generation.py
+--- a/raceline_optimizer/bootstrap_support/cold_worker_generation.py
++++ b/raceline_optimizer/bootstrap_support/cold_worker_generation.py
+@@ -58,38 +58,6 @@
+             raise ValueError('cannot add cold v4 identity to existing progress; use original worker')
+         write_json(p,expected,new=True)
+     return expected
+-
+-
+-def owned_cap(error,*,role,owned_run,admission,manifest,active_contract,active_parent_sha256):
+-    """Under Control/current worker token, after its exact typed catch."""
+-    if sys.modules.get('command_campaign') is not role or type(error) is not role.ColdSearchYield:
+-        raise ValueError('not same-module owned cold yield')
+-    if (admission['schema']!=GENERATION or admission['source_role_sha256']!=ENGINE_SHA256
+-            or pin(Path(role.__file__))!=ENGINE_SHA256 or manifest.get('mode')!='cold'
+-            or 'seed.npz' in manifest.get('files',{})):
+-        raise ValueError('wrong active cold generation')
+-    work=Path(owned_run)
+-    st=work.stat()
+-    if ([st.st_dev,st.st_ino]!=admission['work_identity'] or
+-            json.loads(exact_file(work.parent/PLACEMENT))!=admission or
+-            active_contract.get('image_sha256')!=manifest['files']['map.pgm'] or
+-            active_contract.get('map_route_sha256')!=admission['route_sha256']):
+-        raise ValueError('typed yield does not belong to active root/route')
+-    receipt=role.read_cold_search_yield(error,owned_run=work,route_sha256=admission['route_sha256'])
+-    if (receipt['map_sha256']!=manifest['files']['map.pgm'] or
+-            receipt['source_sha256']!=active_contract.get('source_sha256') or
+-            receipt['parent_sha256']!=active_parent_sha256 or not exact_pin(active_parent_sha256)):
+-        raise ValueError('cold yield does not describe the same actual source parent')
+-    d=receipt['disposition']
+-    mapping={
+-        'resumable':(True,'solver_cap_checkpoint','cold_cap_resume_ready'),
+-        'blocked_evidence':(False,'owned_evidence_incomplete_or_changed','cold_evidence_pending'),
+-        'hold_no_progress':(False,'solver_cap_no_new_continuation','cold_no_new_continuation'),
+-    }
+-    allowed,reason,stage=mapping[d['status']]
+-    if d.get('schema')!='sdu-cold-resume-disposition/v1' or d.get('can_resume') is not allowed or d.get('reason')!=reason:
+-        raise ValueError('new/unverified cold disposition')
+-    return dict(stage=stage,can_resume=allowed,receipt=receipt)
+ 
+ 
+ @dataclass(frozen=True)
+@@ -137,19 +105,148 @@
+     return dict(status='reserve_geometry_built',**record)
+ 
+ 
++# Detached R2 helper suffix. Replace V1 from def consume_worker_cap onward.
++# No solver, certifier, export, or old-runtime change is made here.
++import math
++
++RESUME_RECORD='cold_resume.json'
++
++def _worker_scope(manager,role,admission,manifest):
++    if (getattr(role,'__name__',None)!='command_campaign' or
++            sys.modules.get('command_campaign') is not role or
++            pin(Path(role.__file__))!=ENGINE_SHA256 or
++            admission.get('schema')!=GENERATION or admission.get('source_role_sha256')!=ENGINE_SHA256):
++        raise ValueError('changed active cold command role')
++    work=manager.work
++    st=work.stat()
++    if (work.resolve(strict=True)!=work or work.parent!=manager.job or
++            [st.st_dev,st.st_ino]!=admission['work_identity'] or
++            json.loads(exact_file(manager.job/PLACEMENT))!=admission or
++            admission['job_id']!=manifest['id'] or
++            manifest.get('mode')!='cold' or 'seed.npz' in manifest['files'] or
++            manager._route_contract(manifest)[1]!=admission['route_sha256']):
++        raise ValueError('different active owned cold workspace')
++    return work
++
++def _owned_parent(manager,role,admission,manifest,journal,receipt):
++    """Read the actual speed incumbent, not the public equal-time winner."""
++    work=manager.work
++    parts=journal.relative_to(work).parts
++    if len(parts)!=4 or parts[0]!='starts' or parts[2:]!=('campaign','campaign.json'):
++        raise ValueError('different active cold search directory')
++    raw=exact_file(journal)
++    if sha256(raw).hexdigest()!=receipt['journal_sha256']:
++        raise ValueError('changed active cold campaign journal')
++    row=json.loads(raw)
++    c=row['contract']
++    direction,route_sha=manifest['direction'],admission['route_sha256']
++    info=json.loads(exact_file(work/'optimizer.json'))
++    t=info['contract']
++    source,img=t['source_sha256'],manifest['files']['map.pgm']
++    if (not exact_pin(source) or row.get('schema')!='sdu-apex-command-campaign/v1' or
++            row.get('status')!='interrupted' or row.get('source_only') is not True or
++            row.get('unity_validated') is not False or row.get('runtime_promoted') is not False or
++            receipt.get('schema')!='sdu-owned-cold-yield/v1' or
++            row.get('cold_resume_receipt')!={k:v for k,v in receipt.items() if k!='journal_sha256'} or
++            row['cold_resume_disposition']!=receipt['disposition'] or
++            c.get('start_order')!='map-source-ranked-duration-breadth/v4' or
++            c.get('target_intervals') is not None or c.get('elite_first') is not False or
++            c.get('required_margin_m')!=.05 or c.get('rear_slip_limit')!=t.get('rear_slip_limit') or
++            t.get('image_sha256')!=img or c.get('map_sha256')!=img or receipt['map_sha256']!=img or
++            t.get('map_route_sha256')!=route_sha or row['cold_route'][0]!=route_sha or
++            receipt['route_sha256']!=route_sha or receipt['source_sha256']!=source or c.get('source_sha256')!=source):
++        raise ValueError('different active cold campaign scope')
++    tape=row['cold_best_files']
++    parent_sha=receipt['parent_sha256']
++    parent=Path(row['best_witness'])
++    if (not parent.is_relative_to(journal.parent) or parent.name!='witness.npz' or
++            not exact_pin(parent_sha) or tape.get('witness.npz')!=parent_sha or pin(parent)!=parent_sha):
++        raise ValueError('different active speed witness')
++    report_path=parent.with_name('report.json')
++    report_raw=exact_file(report_path)
++    if sha256(report_raw).hexdigest()!=tape.get('report.json'):
++        raise ValueError('different active speed proof report')
++    report=json.loads(report_raw)
++    original=Path(report['original_witness'])
++    if not original.is_relative_to(journal.parent):
++        # The baseline report is allowed to reference only this start's
++        # exact first certified frame, never a separate branch's export.
++        start=Path(info['starts'][parts[1]]['witness'])
++        base=journal.parent.parent
++        if (original!=start or not start.is_relative_to(base) or original.name!='witness.npz' or
++                report.get('original_witness_sha256')!=c.get('seed_sha256')):
++            raise ValueError('foreign origin of active speed proof')
++    trace=parent.with_name('source_trace.npz')
++    if not 0<trace.stat().st_size<=64*1024**2:
++        raise ValueError('active speed trace outside stock readback bound')
++    lap=row['best_lap_s']
++    if type(lap) is not float or not math.isfinite(lap) or lap<=0.:
++        raise ValueError('invalid active speed duration')
++    scaled=lap/.025
++    if not math.isfinite(scaled):
++        raise ValueError('invalid active speed command count')
++    count=round(scaled)
++    if count<1 or lap!=count*.025:
++        raise ValueError('invalid active speed command grid')
++    try:
++        orig_sha=role._cold_checkpoint(original,count,source,report['original_witness_sha256'])
++        checked_path,checked,actual_tape=role._cold_result(
++            parent.parent,original,orig_sha,count,c,independent=True,route=row['cold_route'])
++    except role._ColdEvidencePending as exc:
++        # The exact role uses a KeyboardInterrupt subtype. Do not let an
++        # inner readback failure escape the worker's typed pause handler.
++        raise ValueError('held active speed certificate did not read back') from exc
++    route=report['map_route_validation']
++    # The pinned same-engine helper does exact artifact/initializer readback.
++    # Require the separately wrapped official route proof and complete gate
++    # list too. A display export is intentionally neither a path nor SHA here.
++    if (checked_path!=parent or checked!=report or actual_tape!=tape or
++            report['status']!='source_witness_passed' or
++            not row['best_lap_s']==count*.025==report['trial_lap_s'] or
++            route.get('status')!='passed' or route.get('schema')!='sdu-native-map-route-proof/v1' or
++            route.get('route_sha256')!=route_sha or route.get('direction')!=direction or
++            type(route.get('crossing_ticks')) is not list or
++            len(route['crossing_ticks'])!=len(manifest['route_gates'])):
++        raise ValueError('active speed parent lacks the independent route certificate')
++    if pin(journal)!=receipt['journal_sha256']:
++        raise ValueError('active cold campaign journal changed during readback')
++    return parent_sha
++
++def _checked_display(manager,manifest):
++    _,lap,_,_=manager._progress(manifest)  # Stock independent public export, unmodified.
++    if type(lap) not in (int,float) or not lap>0:
++        raise ValueError('no independently checked display export')
++
+ def consume_worker_cap(manager,error,role,admission,manifest):
+-    """Call only under actual _control and verified active worker token."""
+-    _,lap,_,_=manager._progress(manifest)  # existing independent exported proof
+-    if type(lap) not in (int,float) or not lap>0:
+-        raise ValueError('no checked current cold parent')
+-    work=manager.work
+-    s=json.loads(exact_file(work/'optimizer.json'))
+-    parent=Path(s['best_manifest'])
+-    if parent.name!='manifest.json' or not parent.is_relative_to(work/'exports'):
+-        raise ValueError('different worker-first published parent')
+-    p=json.loads(exact_file(parent))
+-    witness=Path(p['files']['witness'])
+-    if witness.parent!=parent.parent or witness.name!='witness.npz' or pin(witness)!=p['witness_sha256']:
+-        raise ValueError('published parent artifact changed')
+-    return owned_cap(error,role=role,owned_run=work,admission=admission,manifest=manifest,
+-                     active_contract=s['contract'],active_parent_sha256=p['witness_sha256'])
++    """Call only while retaining the originating worker and Control locks."""
++    _checked_display(manager,manifest)
++    work=_worker_scope(manager,role,admission,manifest)
++    if type(error) is not role.ColdSearchYield:
++        raise ValueError('not same-module owned cold yield')
++    receipt=role.read_cold_search_yield(error,owned_run=work,route_sha256=admission['route_sha256'])
++    _owned_parent(manager,role,admission,manifest,error.journal,receipt)
++    d=receipt['disposition']
++    mapping={
++        'resumable':(True,'solver_cap_checkpoint','cold_cap_resume_ready'),
++        'blocked_evidence':(False,'owned_evidence_incomplete_or_changed','cold_evidence_pending'),
++        'hold_no_progress':(False,'solver_cap_no_new_continuation','cold_no_new_continuation'),
++    }
++    allowed,reason,stage=mapping[d['status']]
++    if d.get('schema')!='sdu-cold-resume-disposition/v1' or d.get('can_resume') is not allowed or d.get('reason')!=reason:
++        raise ValueError('new/unverified cold disposition')
++    return dict(stage=stage,can_resume=allowed,authorization=dict(schema='owned-cold-cap-resume/v1',
++        admission=admission,journal=str(error.journal),receipt=receipt))
++
++def recheck_worker_resume(manager,role,manifest,manifest_sha256):
++    """Recheck the sealed live authorization without reconstructing a signal."""
++    record=json.loads(exact_file(manager.job/RESUME_RECORD))
++    d=record['receipt']['disposition']
++    if (set(record)!={'schema','admission','journal','receipt'} or
++            record['schema']!='owned-cold-cap-resume/v1' or
++            record['admission']['manifest_sha256']!=manifest_sha256 or
++            d!=dict(schema='sdu-cold-resume-disposition/v1',status='resumable',
++                    reason='solver_cap_checkpoint',can_resume=True)):
++        raise ValueError('no previously sealed actionable cold cap')
++    _checked_display(manager,manifest)
++    _worker_scope(manager,role,record['admission'],manifest)
++    return _owned_parent(manager,role,record['admission'],manifest,Path(record['journal']),record['receipt'])
