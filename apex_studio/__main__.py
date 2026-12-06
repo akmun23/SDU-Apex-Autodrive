@@ -47,6 +47,13 @@ def _open_window(url: str) -> subprocess.Popen | None:
     return subprocess.Popen([python, "-B", "-m", "apex_studio.window", url], cwd=REPO, stdin=subprocess.DEVNULL)
 
 
+def _stop_with(window: subprocess.Popen, server: StudioServer) -> None:
+    """Closing the window ends Studio; a window that crashed says so instead of vanishing silently."""
+    if status := window.wait():
+        print(f"Apex Studio: the window exited with status {status}.", file=sys.stderr)
+    server.shutdown()
+
+
 def _install_launcher() -> Path:
     data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
     entry = data / "applications" / "apex-studio.desktop"
@@ -125,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
                       "opening a browser instead.", file=sys.stderr)
                 _open_browser(url)
             else:
-                threading.Thread(target=lambda: (window.wait(), server.shutdown()), daemon=True).start()
+                threading.Thread(target=_stop_with, args=(window, server), daemon=True).start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:

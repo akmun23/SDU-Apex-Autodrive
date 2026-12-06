@@ -90,9 +90,11 @@ class FakeWindow:
     def __init__(self):
         self.closed = threading.Event()
         self.terminated = False
+        self.status = 0
 
     def wait(self):
         self.closed.wait()
+        return self.status
 
     def poll(self):
         return 0 if self.closed.is_set() else None
@@ -109,6 +111,16 @@ def test_closing_the_window_stops_the_server(tmp_path, monkeypatch):
     threading.Timer(0.05, window.closed.set).start()
     assert cli.main(["--workspace", str(tmp_path), "--port", "0"]) == 0
     assert opened == ["http://127.0.0.1:41234/"] and server.stopped and not window.terminated
+
+
+def test_a_crashed_window_is_reported_and_stops_the_server(tmp_path, monkeypatch, capsys):
+    server, window = FakeServer(), FakeWindow()
+    window.status = 134
+    monkeypatch.setattr(cli, "StudioServer", lambda *_, **__: server)
+    monkeypatch.setattr(cli, "_open_window", lambda _: window)
+    threading.Timer(0.05, window.closed.set).start()
+    assert cli.main(["--workspace", str(tmp_path), "--port", "0"]) == 0
+    assert server.stopped and "window exited with status 134" in capsys.readouterr().err
 
 
 def test_missing_webkit_falls_back_to_a_browser(tmp_path, monkeypatch, capsys):

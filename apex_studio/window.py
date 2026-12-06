@@ -6,12 +6,17 @@ Usage: python3 -m apex_studio.window URL
 
 from __future__ import annotations
 
+import os
 import sys
 from html import escape
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import gi
+
+# WebKitGTK's DMA-BUF renderer aborts the whole process when the GPU's EGL stack cannot start, for example while
+# a driver update waits for a reboot. Software compositing is plenty for Studio and works everywhere.
+os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
 
 for namespace, version in (("Gtk", "3.0"), ("Gdk", "3.0"), ("GdkPixbuf", "2.0"), ("WebKit2", "4.1")):
     gi.require_version(namespace, version)
