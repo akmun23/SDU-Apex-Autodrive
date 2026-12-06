@@ -149,6 +149,21 @@ def test_rejected_selections_and_private_storage(app, tmp_path):
         assert _input_storage(REPO / rel) == REPO / rel
 
 
+def test_preview_tells_why_the_optimizer_refused_a_map(app, monkeypatch):
+    assert change(app, "/open", {})[0] == 200
+
+    def refuse(pgm, metadata):
+        raise ValueError("More than eight occupied interior islands are present; topology is ambiguous.")
+
+    monkeypatch.setattr(app.optimizer.catalog, "preview_for_create", refuse)
+    code, body = change(app, "/preview", {"map_id": "practice"})
+    assert code == 400 and body["error"]["code"] == "optimizer_input"
+    assert body["error"]["message"] == ("The optimizer cannot use this map: "
+                                        "More than eight occupied interior islands are present; topology is ambiguous.")
+    monkeypatch.setattr(app.optimizer.catalog, "preview_for_create", lambda pgm, metadata: dict(routes=[], selected_route_id=None))
+    assert "closed driveable circuit" in change(app, "/preview", {"map_id": "practice"})[1]["error"]["message"]
+
+
 def write(path: Path, payload: dict) -> None:
     path.write_text(json.dumps(payload))
 

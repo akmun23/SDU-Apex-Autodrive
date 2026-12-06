@@ -54,7 +54,8 @@ def parse_ros_yaml(raw, shape):
     if (any(cfg[k] != v for k, v in FIXED.items())
             or not .005 <= cfg['resolution'] <= .20 or max(shape)*cfg['resolution'] > 160.
             or any(abs(v) > 1000. for v in cfg['origin'])):
-        raise ValueError('unsupported units, occupancy thresholds or absolute/nonfinite map frame')
+        raise ValueError('the map YAML must use mode trinary, negate 0, occupied_thresh 0.65 and free_thresh 0.25, '
+                         'a resolution of 0.005 to 0.20 m, an extent of at most 160 m and an origin within 1000 m')
     cfg['image'] = 'map.pgm'
     return cfg
 

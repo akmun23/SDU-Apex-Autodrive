@@ -191,7 +191,10 @@ class Optimizer:
         if set(body) != {"map_id"} or not isinstance(ident, str) or not ID.fullmatch(ident):
             raise ValueError
         item, pgm, yaml = self.maps.optimizer_input(ident)
-        routes = public_route_preview(catalog.preview_for_create(pgm, yaml))
+        try:
+            routes = public_route_preview(catalog.preview_for_create(pgm, yaml))
+        except ValueError as error:
+            raise ApiError(400, "optimizer_input", f"The optimizer cannot use this map: {error}") from error
         if not routes["routes"]:
             raise ValueError
         self.preview_inputs = (pgm, yaml, {route["id"] for route in routes["routes"]})
