@@ -1,0 +1,223 @@
+class _ColdBootstrapPending(Exception):
+    """Retained work; not search exhaustion or authority to run again."""
+
+
+def _cold_regular(path):
+    if path.resolve(strict=True) != path or not path.is_file():
+        raise ValueError('foreign cold artifact')
+    return file_hash(path)
+
+
+def _cold_candidate(frame, path, report, contract):
+    seed = Path(frame['seed'])
+    n = frame['count']
+    if (frame['seed_sha256'] != _cold_regular(seed)
+            or report.get('initializer') != str(seed)
+            or report.get('initializer_sha256') != frame['seed_sha256']
+            or report.get('source_plant_sha256') != contract['source_sha256']
+            or report.get('map_sha256') != contract['image_sha256']
+            or report.get('required_margin_m') != contract['required_margin_m']
+            or report.get('rear_slip_limit') != contract.get('rear_slip_limit')
+            or report.get('source_clearance_cuts') != frame['cuts']
+            or report.get('trial_lap_s') != n*DT):
+        raise ValueError('cold report differs from the admitted stock frame')
+    return dict(report_sha256=_cold_regular(path/'report.json'),
+                witness_sha256=_cold_regular(path/'witness.npz'))
+
+
+def _cold_checked(a, candidate, folder, image, contract, stock_check, opt, save):
+    """Reconcile the exact retained physical candidate without solving again."""
+    if 'certifying' in a and 'checked' not in a:
+        raise _ColdBootstrapPending('cold_replay_outcome_not_committed')
+    d = Path(a['checked']['output']) if 'checked' in a else unused_directory(folder/'certified')
+    if d.parent!=folder or not re.fullmatch(r'certified(?:_[0-9]{3,})?',d.name):
+        raise ValueError('foreign cold certificate path')
+    cp = d/'report.json'
+    if 'checked' not in a:
+        a['certifying'] = str(d)
+        save()
+        actual = stock_check(REPO,candidate,image,d,**opt)
+        checked = json.loads(cp.read_text())
+        if checked != json.loads(json.dumps(actual,allow_nan=False)):
+            raise ValueError('cold independent replay report differs from saved return')
+    else:
+        checked = json.loads(cp.read_text())
+    if (checked.get('original_witness_sha256') != a['producer']['witness_sha256']
+            or checked.get('original_witness') != str(candidate)
+            or checked.get('source_plant_sha256') != contract['source_sha256']
+            or checked.get('map_sha256') != contract['image_sha256']
+            or checked.get('required_margin_m') != contract['required_margin_m']
+            or checked.get('rear_slip_limit') != contract.get('rear_slip_limit')
+            or checked.get('source_clearance_cuts') != a['cuts']
+            or checked.get('trial_lap_s') != a['count']*DT
+            or _cold_regular(candidate) != a['producer']['witness_sha256']):
+        raise ValueError('cold replay was not for the same retained source candidate')
+    witness=d/'witness.npz'
+    if _cold_different_primal(candidate,witness):
+        raise ValueError('cold replayed witness differs from returned physical arrays')
+    route=checked.get('map_route_validation',{})
+    trace=d/'source_trace.npz'
+    route_bound=(route.get('schema')=='sdu-native-map-route-proof/v1'
+                 and route.get('route_sha256')==contract['map_route_sha256']
+                 and route.get('direction')==contract['direction'])
+    trace_sha=_cold_regular(trace) if trace.is_file() else None
+    original=None
+    if route_bound and route.get('status')=='rejected':
+        # The stock wrapper writes this *only* after the ordinary physical
+        # certificate passed. A generic failed replay is not a route-only stop.
+        native_path=d/'native_report.json'
+        if native_path.is_file():
+            native=json.loads(native_path.read_text())
+            expected=dict(checked,status='source_witness_passed')
+            expected.pop('map_route_validation')
+            if (native==expected and native.get('rollout',{}).get('source_trace')==str(trace)
+                    and trace_sha is not None and checked.get('status')=='no_validated_witness'):
+                original=_cold_regular(native_path)
+    receipt=dict(output=str(d),report_sha256=_cold_regular(cp),
+                 witness_sha256=_cold_regular(witness),trace_sha256=trace_sha,
+                 native_before_route_sha256=original)
+    if a.get('checked',receipt) != receipt:
+        raise ValueError('sealed cold replay changed')
+    a['checked']=receipt
+    save()
+    if (checked['status']=='source_witness_passed' and route_bound and route.get('status')=='passed'
+            and trace_sha is not None and route.get('trace_sha256')==trace_sha):
+        return d,checked,receipt
+    return None
+
+
+def _cold_different_primal(left,right):
+    from zipfile import ZipFile
+    with ZipFile(left) as a, ZipFile(right) as b:
+        return any(a.read(part)!=b.read(part) for part in ('state.npy','controls.npy'))
+
+
+def _cold_receipt_ready_for_route_continuation(a,report):
+    early=report.get('early_source_checkpoint') or {}
+    return (a['early_target_m']==0. and report.get('status')=='source_witness_passed'
+            and report.get('controlled_stop_reason')==report.get('termination_reason')=='early_source_checkpoint'
+            and report.get('ipopt_status')=='User_Requested_Stop'
+            and type(early.get('iteration')) is int and early['iteration']>=0
+            and early['iteration']==report.get('stop_iteration')
+            and bool(a.get('checked',{}).get('native_before_route_sha256')))
+
+
+def _cold_bootstrap(current, base, reference, image, contract, source_check, commit,
+                    promote, event, save, cancel, workers, iterations, stagnation, refinements, name):
+    """Resolve the current cold attempt before another effect is allowed."""
+    from command_campaign import _producer_stop
+    opt=dict(margin=contract['required_margin_m'],rear_slip_limit=contract.get('rear_slip_limit'))
+    for scale in (1.,1.5,.75):
+        key=f'speed_{scale:g}'
+        if key in current['attempts']:
+            continue
+        folder=base/key
+        folder.mkdir(exist_ok=True)
+        a=current.get('active')
+        if a is not None and (a.get('key')!=key or a.get('scope')!=contract):
+            raise _ColdBootstrapPending('foreign_or_unbound_cold_attempt')
+        if a is None:
+            seed=folder/'initializer.npz'
+            if not seed.exists():
+                geometric_seed(reference,seed,REPO,scale)
+            with np.load(seed,allow_pickle=False) as data:
+                count=data['controls'].shape[1]
+            cuts,repair,early,prior_best,recovery=[],0,0.,None,None
+        else:
+            seed,count,cuts,repair=Path(a['seed']),a['count'],a['cuts'],a['repair']
+            early,prior_best,recovery=a['early_target_m'],a['prior_best'],a['route_continuation_from']
+        while repair <= refinements:
+            if cancel():
+                raise KeyboardInterrupt
+            if a is None:
+                dest=unused_directory(folder/'solve')
+                a=dict(key=key,output=str(dest),seed=str(seed),seed_sha256=_cold_regular(seed),
+                       cuts=cuts,count=count,repair=repair,scope=contract,
+                       early_target_m=early,prior_best=prior_best,route_continuation_from=recovery)
+                current['active']=a
+                event('periodic_bootstrap',active_start=name,intervals=count,trial_lap_s=count*DT,
+                      initializer=str(seed),repair=repair)
+                returned=solve_witness(repo=REPO,map_path=image,output=dest,count=count,
+                    iterations=iterations,cpu_seconds=1.e20,command_seed=seed,workers=workers,
+                    clearance_cuts=tuple(tuple(c) for c in cuts),stagnation_iterations=stagnation,
+                    cancel_requested=cancel,early_clearance_target_m=early,**opt)
+                report=json.loads((dest/'report.json').read_text())
+                if report!=json.loads(json.dumps(returned,allow_nan=False)):
+                    raise ValueError('cold producer report differs from saved return')
+                a['producer']=_cold_candidate(a,dest,report,contract)
+                save()
+            else:
+                dest=Path(a['output'])
+                if dest.parent!=folder or not re.fullmatch(r'solve(?:_[0-9]{3,})?',dest.name):
+                    raise _ColdBootstrapPending('foreign_cold_result_path')
+                if 'producer' not in a:
+                    raise _ColdBootstrapPending('cold_producer_outcome_not_committed')
+                report=json.loads((dest/'report.json').read_text())
+                if _cold_candidate(a,dest,report,contract)!=a['producer']:
+                    raise ValueError('sealed cold producer changed')
+            stop=_producer_stop(report)
+            current['cold_producer_stop']=stop
+            candidate=dest/'witness.npz'
+            requested={tuple(c) for c in (report.get('requested_source_clearance_cuts') or ())}
+            if report['status']=='source_witness_passed' and not requested:
+                proof=_cold_checked(a,candidate,folder,image,contract,source_check,opt,save)
+                if proof is not None:
+                    d,checked,receipt=proof
+                    def publish():
+                        if (_cold_regular(d/'report.json')!=receipt['report_sha256']
+                                or _cold_regular(d/'witness.npz')!=receipt['witness_sha256']
+                                or _cold_regular(candidate)!=a['producer']['witness_sha256']
+                                or _cold_regular(d/'source_trace.npz')!=checked['map_route_validation']['trace_sha256']):
+                            raise ValueError('cold certificate changed before parent commit')
+                        def finalize_frame():
+                            current['witness']=str(d/'witness.npz')
+                            if key not in current['attempts']:
+                                current['attempts'].append(key)
+                            current.pop('active')
+                        # Stock exports first, then one coherent parent save.
+                        promote(d/'witness.npz',checked['trial_lap_s'],finalize_first=finalize_frame)
+                    commit(publish)
+                    return
+                if _cold_receipt_ready_for_route_continuation(a,report):
+                    # Same scale/count/cuts, but a distinct solver request with
+                    # the early physical-only stop *off*, not a retry of it.
+                    recovery=dict(producer=dict(a['producer']), route_rejection=dict(a['checked']))
+                    seed,early,a=candidate,None,None
+                    continue
+                if stop=='checkpoint_reported':
+                    raise _ColdBootstrapPending('early_checkpoint_requires_route_reconciliation')
+            discovered=reported_clearance_cuts(report)
+            old_cuts={tuple(c) for c in cuts}
+            new_cuts=discovered-old_cuts
+            if stop in {'cpu_limit','wall_limit','iteration_limit','stagnation_limit','interrupted','ambiguous_stop'}:
+                # A cap cannot consume the branch or imply an infeasible lap.
+                raise _ColdBootstrapPending(stop)
+            if new_cuts and report['max_constraint_violation']<=1.e-3:
+                if repair==refinements:
+                    raise _ColdBootstrapPending('source_clearance_refinement_pending')
+                residual=report['max_constraint_violation']
+                prior_best=residual if prior_best is None else min(prior_best,residual)
+                seed=candidate
+                cuts=[list(c) for c in sorted(old_cuts|new_cuts)]
+                a=None  # next frame differs by seed/cuts; old receipt stays on disk
+                repair+=1
+                continue
+            if requested or stop=='refinement_requested':
+                raise _ColdBootstrapPending('source_clearance_refinement_pending')
+            if (stop is not None and stop!='checkpoint_reported') or report.get('ipopt_status') not in {
+                'Solve_Succeeded','Solved_To_Acceptable_Level','Infeasible_Problem_Detected','User_Requested_Stop'
+            }:
+                raise _ColdBootstrapPending(stop or 'unresolved_cold_producer_status')
+            residual=report['max_constraint_violation']
+            if (stop is None and repair<refinements and math.isfinite(residual)
+                    and (prior_best is None or residual < .98*prior_best)
+                    and _cold_different_primal(seed,candidate)):
+                # Preserve actual stock same-scale refinement when it has a
+                # materially distinct starting point, never a repeated effect.
+                seed,prior_best,a=candidate,residual,None
+                repair+=1
+                continue
+            break
+        current['attempts'].append(key)
+        current.pop('active',None)
+        save()
