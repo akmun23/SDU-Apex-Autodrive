@@ -14,6 +14,9 @@ live_runs
 tools
 docs
 README.md
+apex
+apex_studio
+studio-data
 
 # Simulator source references are development material only;
 # runtime packages build from the ROS/C++ sources, so keep them out of the

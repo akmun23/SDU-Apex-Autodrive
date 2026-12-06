@@ -1,0 +1,6 @@
+WATCHER_READY: collision, lap, odometry, and MPC rejection subscriptions created
+lap_count_start=0
+lap_count=0
+collision_count=0
+MPC_CYCLE_REJECTED: {"status": "rejected_nonlinear_rollout", "progress_m": 25.763578259644994}
+SCREEN_ABORT: MPC fault (rejected_nonlinear_rollout; nonlinear=corridor@3)

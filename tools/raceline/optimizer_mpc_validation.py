@@ -19,9 +19,15 @@ import re
 import signal
 import shutil
 import statistics
+import sys
 import subprocess
 import time
 import uuid
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from tools.analysis.docker_report import report_command
 
 REPO = Path(__file__).resolve().parents[2]
 HEX = re.compile(r"^[a-f0-9]{16,64}$")
@@ -263,31 +269,7 @@ def summary_from_report(report: dict) -> dict:
 
 def analysis_command(run_dir: Path, reference: Path) -> list[str]:
     """Decode bags with the same ROS messages/runtime used to collect them."""
-    def mounted(path):
-        return '/workspace/src/'+str(path.resolve().relative_to(REPO.resolve()))
-    manifest = json.loads((run_dir/'run_manifest.json').read_text())
-    if not isinstance(manifest, dict) or manifest.get('schema') != 'sdu-apex-mpc-run-manifest/v1':
-        raise ValueError('Invalid run manifest schema')
-    try:
-        image = manifest['runtime']['controller_image']['local_image_id']
-    except (KeyError, TypeError) as exc:
-        raise ValueError('Recorded controller image ID missing from run manifest') from exc
-    if not isinstance(image, str) or not re.fullmatch(r'sha256:[a-f0-9]{64}', image):
-        raise ValueError('Invalid recorded controller image ID')
-    if not re.fullmatch(r'[A-Za-z0-9_-]+', run_dir.name):
-        raise ValueError('Invalid analysis run name')
-    return ['docker', 'run', '--rm', '--name', 'report_'+run_dir.name,
-        '-v', str(REPO.resolve())+':/workspace/src:rw', '--entrypoint', '/bin/bash', image,
-        '-lc', 'set -e; source /opt/ros/humble/setup.bash; '
-        'source /home/autodrive_devkit/install/setup.bash; '
-        'source /workspace/install/setup.bash; cd /workspace/src; '
-        'cmake --build /workspace/build/f1tenth_mpc --target unity_source_plant_eval --parallel 2; '
-        'exec python3 tools/analysis/export_mpc_run_report.py "$@"', 'mpc-report',
-        mounted(run_dir/'run'), '--root', '/workspace/src', '--trajectory', mounted(reference),
-        '--experiment-regime', 'live_closed_loop',
-        '--output-json', mounted(run_dir/'mpc_run_report.json'),
-        '--output-csv', mounted(run_dir/'mpc_cycle_detail.csv'),
-        '--source-plant-library', '/workspace/build/f1tenth_mpc/libunity_source_plant_eval.so']
+    return report_command(run_dir, reference, REPO)
 
 
 def run_analysis(run_dir: Path, reference: Path, attempt: dict) -> None:

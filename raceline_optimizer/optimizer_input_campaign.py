@@ -31,10 +31,14 @@ import numpy as np
 if __package__:
     from . import optimizer_session as _session, optimizer_map_routes as _routes
     from .search_status_observation import display_track_stop
+    from .optimizer_input_catalog import INPUT_SOURCE_FILES, MAX_INPUT_SEED, _input_storage
+    from .optimizer_export import input_route_contract, read_export_evidence
 else:
     import optimizer_session as _session
     import optimizer_map_routes as _routes
     from search_status_observation import display_track_stop
+    from optimizer_input_catalog import INPUT_SOURCE_FILES, MAX_INPUT_SEED, _input_storage
+    from optimizer_export import input_route_contract, read_export_evidence
 
 _canonical, _flock, _open_private, _private_dir = (_session._canonical, _session._flock,
                                                    _session._open_private, _session._private_dir)
@@ -45,14 +49,12 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 MAX_PGM = _routes.MAX_PGM
 MAX_YAML = _routes.MAX_YAML
-MAX_SEED = 4 * 1024**2
+MAX_SEED = MAX_INPUT_SEED
 MAX_PACKETS = 1024
 SCHEMA = 'sdu-private-map-input/v3'
 PRACTICE_PGM = _routes.PRACTICE_PARENT
 DIRECTIONS = ('clockwise','counterclockwise')
-SOURCE_FILES = ('f1tenth_mpc/src/unity_source_plant.cpp','f1tenth_mpc/src/unity_source_plant_c.cpp',
-                'f1tenth_mpc/include/unity_source_plant.hpp','f1tenth_mpc/include/unity_source_plant_c.h',
-                'tools/raceline/build_mapped_raceline.py','raceline_optimizer/command_ocp_kernel.cpp')
+SOURCE_FILES = INPUT_SOURCE_FILES
 STAGES = {'centerline_and_geometry','periodic_bootstrap','source_seed_validation','adaptive_minimum_time_search'}
 TERMINAL = {'plateau','no_validated_raceline','search_domain_reached'}
 PHASES = {'ready','running','pausing','paused','finished','failed'}
@@ -168,10 +170,7 @@ def _files_digest():
 class InputCampaignManager:
     """One local, owner-only, immutable map selection."""
     def __init__(self, root):
-        p = Path(root).absolute()
-        _canonical(p, exists=False)
-        if p.is_relative_to(REPO) or REPO.is_relative_to(p):
-            raise ValueError('choose a private job outside the checkout')
+        p = _input_storage(Path(root).absolute(), REPO)
         self.root = _private_dir(p)
         self.root_id=self.root.stat()
         self.control = self.root/'.inputs-control'
@@ -342,11 +341,7 @@ class InputCampaignManager:
                     os.close(fd)
         return st
 
-    @staticmethod
-    def _route_contract(m):
-        route=dict(schema='sdu-selected-map-route/v1',csv_sha256=m['files']['selected_route.csv'],
-                   direction=m['direction'],gates=[[float(v) for v in g] for g in m['route_gates']])
-        return route,_sha(json.dumps(route,sort_keys=True,allow_nan=False,separators=(',',':')).encode())
+    _route_contract = staticmethod(input_route_contract)
 
     def _progress(self,m):
         """Read bound progress and display telemetry from the same snapshot."""
@@ -370,41 +365,11 @@ class InputCampaignManager:
         lap=info.get('best_lap_s')
         if lap is None:
             return stage,None,None,info.get('search_observation')
-        mp=Path(info['best_manifest'])
-        if not mp.is_relative_to(self.work/'exports') or mp.name!='manifest.json':
-            raise ValueError('foreign source evidence')
-        record=read_json(mp)
-        files=record['files']
-        wp,rp=Path(files['witness']),Path(files['validation'])
-        if wp.parent!=mp.parent or rp.parent!=mp.parent or wp.name!='witness.npz' or rp.name!='report.json':
-            raise ValueError('foreign exported proof')
-        report=read_json(rp)
-        route=report.get('map_route_validation',{})
-        slack=report.get('rollout',{}).get('minimum_1ms_footprint_slack_m')
-        if (type(lap) not in (float,int) or not math.isfinite(lap) or lap<=0 or
-                any(record.get(k) is not False for k in ('unity_validated','mpc_validated','runtime_promoted'))
-                or record.get('source_only') is not True or report.get('status')!='source_witness_passed'
-                or not record.get('source_plant_sha256')==report.get('source_plant_sha256')==c['source_sha256']
-                or type(slack) not in (int,float) or not math.isfinite(slack) or slack < -1e-6
-                or report.get('required_margin_m')!=.05 or report.get('map_sha256')!=m['files']['map.pgm']
-                or route.get('schema')!='sdu-native-map-route-proof/v1' or route.get('status')!='passed'
-                or route.get('direction')!=m['direction'] or route.get('route_sha256')!=route_sha
-                or record.get('map_route_sha256')!=route_sha or record.get('direction')!=m['direction']
-                or not isinstance(route.get('crossing_ticks'),list) or len(route['crossing_ticks'])!=len(m['route_gates'])
-                or not self._matches_trace(report,route)
-                or not lap==record.get('lap_s')==report.get('trial_lap_s')
-                or _sha(_regular(wp).read_bytes())!=record.get('witness_sha256')):
-            raise ValueError('best is not bound to independently checked source evidence')
-        return stage,lap,slack,info.get('search_observation')
-
-    def _matches_trace(self,report,proof):
-        trace=Path(report.get('rollout',{}).get('source_trace',''))
-        if not trace.is_relative_to(self.work/'starts') or trace.name!='source_trace.npz':
-            return False
-        file=_regular(trace)
-        if not 0<file.stat().st_size<=64*1024**2: return False
-        with file.open('rb') as f:
-            return hashlib.file_digest(f,'sha256').hexdigest()==proof.get('trace_sha256')
+        mp = Path(info['best_manifest'])
+        record, report = read_export_evidence(self.work, mp, m, c)
+        if lap != record['lap_s']:
+            raise ValueError('best lap differs from independently checked source evidence')
+        return stage, lap, report['rollout']['minimum_1ms_footprint_slack_m'], info.get('search_observation')
 
     @property
     def can_replace(self):

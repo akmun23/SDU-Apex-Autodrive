@@ -10,13 +10,14 @@ offline optimizer generates minimum-time racelines using the source vehicle mode
 
 | Task | Entry point |
 | --- | --- |
+| Do everything from one desktop application: trials and their bags, optimizer, racelines and maps, controller parameters, repository, docs and tests | `./apex`. [Apex Studio](docs/studio.md) |
 | Preview a map, optimize a raceline, or replay a bag | `./raceline-studio` on Ubuntu. [Setup and Studio workflow](docs/raceline-studio.md) |
 | Run a Practice or Competition trial | `tools/sim/run_trial.sh practice RUN_ID`. [Simulator setup, options and results](docs/trials.md) |
 | Build and run the competition stack | `tools/build_competition.sh`, then `tools/run_competition.sh`. [Competition runtime](docs/trials.md#competition-image) |
 | Optimize from the terminal | `tools/raceline/run_raceline_campaign.sh MAP.yaml`. [Optimizer setup](docs/raceline-optimization.md#python-setup) |
 | Tune the competition MPC in the graphical simulator | `tools/tuner/run_competition_tuner.sh`. [Tuner workflow](docs/gui-testing.md#launch-and-tune) |
 
-Studio runs the offline optimizer and reads local recordings. Use the trial
+Raceline Studio runs the offline optimizer and reads local recordings. Use the trial
 runner for Unity execution and recording. The runtime and trial runner need
 Docker with NVIDIA GPU support. The default x86-64 MPC build requires
 x86-64-v3.
@@ -41,6 +42,7 @@ and [lap-time data](docs/data/lap_times.csv).
 | [f1tenth_control](f1tenth_control/), [f1tenth_planning](f1tenth_planning/) | Mapping controller, track maps and reference racelines |
 | [sdu_apex_autodrive](sdu_apex_autodrive/), [sdu_apex_msgs](sdu_apex_msgs/) | Simulator bridge, launch files and ROS messages |
 | [raceline_optimizer](raceline_optimizer/) | Offline trajectory search and source-model verification |
+| [apex_studio](apex_studio/) | Apex Studio: server, application window and web front end |
 | [tools/studio](tools/studio/) | Raceline Studio and its desktop tests |
 | [tools/raceline](tools/raceline/) | Optimizer campaign and Unity validation tools |
 | [tools/sim](tools/sim/), [tools/analysis](tools/analysis/), [tools/tuner](tools/tuner/) | Simulator trials, diagnostics and tuning |
