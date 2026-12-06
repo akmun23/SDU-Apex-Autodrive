@@ -38,7 +38,7 @@ export default function optimizer({ signal, setTitle }) {
       h('p', { class: 'secondary' }, 'Find faster laps in the offline source model. Unity lap times come from Simulator trials.')),
     capability, connection, config, setupError, run);
   let state, maps = [], seeds = [], snapshot = {}, trackData, exports = [], interval, dialog;
-  let refreshEpoch = 0, editing = false, step = 0, pending = '', showWorkspace = false, catalogPath = '', online = true;
+  let refreshEpoch = 0, editing = false, step = 0, pending = '', catalogPath = '', online = true;
   let draft = { map: null, route: null, direction: 'clockwise', seed: null };
   let proposal = [], promoted = new Map(), routeMap, preparedDraft;
 
@@ -244,19 +244,14 @@ export default function optimizer({ signal, setTitle }) {
   }
 
   function mapStep() {
-    const choices = maps.filter(({ source }) => source === 'repo' || showWorkspace);
-    const tiles = choices.map((map) => h('button', { type: 'button', class: 'opt-map-choice',
+    const tiles = maps.map((map) => h('button', { type: 'button', class: 'opt-map-choice',
       'aria-pressed': draft.map?.id === map.id, onclick: () => chooseMap(map) },
     h('img', { alt: '', src: `/api/maps/${url(map.id)}/image?theme=${document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'}` }),
     h('strong', null, map.name), h('small', { class: 'secondary' },
       `${formatNumber(map.size_m[0])} × ${formatNumber(map.size_m[1])} m · ${map.source === 'repo' ? 'Repository' : 'Workspace'}`)));
     return card({ title: 'Choose a map', subtitle: 'Select a paired PGM and ROS map YAML.',
       body: h('div', { class: 'opt-stack' }, h('div', { class: 'opt-map-choices' }, tiles),
-        button({ label: showWorkspace ? 'Hide workspace maps' : 'Use files from workspace',
-          icon: 'map', onclick: () => { showWorkspace = !showWorkspace; drawSetup(); } }),
-        showWorkspace && !maps.some(({ source }) => source === 'workspace')
-          ? small(['Add a map on the ', h('a', { href: '#/maps' }, 'Maps & lines'), ' page, then refresh workspace files.']) : null,
-        showWorkspace ? button({ label: 'Refresh workspace files', size: 'small', variant: 'ghost', onclick: loadFiles }) : null) });
+        small(['Another track? Add its map on the ', h('a', { href: '#/maps' }, 'Maps & lines'), ' page.'])) });
   }
 
   function routeStep() {
