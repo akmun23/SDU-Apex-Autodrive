@@ -145,7 +145,7 @@ def call(app, path):
     return status, json.loads(payload)
 
 
-def test_http_routes_and_workspace_listing(catalog, workspace):
+def test_http_routes(catalog, workspace):
     write(workspace, "oval", stadium())
     router = Router()
     register_all(router)
@@ -157,9 +157,6 @@ def test_http_routes_and_workspace_listing(catalog, workspace):
     assert status == 200 and body["a"]["id"] == body["b"]["id"] == oval
     assert call(app, "/api/racelines/compare?a=nope&b=nope")[0] == 404
     assert call(app, "/api/racelines/nope/analysis")[0] == 404
-    status, body = call(app, "/api/maps/workspace")
-    zones = {zone["path"]: zone["count"] for zone in body["zones"]}
-    assert status == 200 and zones == {"maps": 0, "racelines/accepted": 0, "racelines/candidates": 1} and not body["root"].startswith("/")
 
 
 def test_repository_racelines_analyse(workspace):

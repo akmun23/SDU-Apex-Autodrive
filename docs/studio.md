@@ -45,7 +45,7 @@ also carries the Studio packages). `--port` chooses the first port to try, `--wo
 | Simulator | Plan and start a Unity batchmode trial: track, laps, raceline, controller overlay, wall timeout and the advanced runtime options. A pre-flight list shows what blocks a launch. Progress, stages, the live lap table and the log follow the job. |
 | Optimizer | Prepare a map and route, start the offline raceline search, watch IPOPT progress, the verified best lap and the acceptance gates, then preview, download or copy a verified candidate to the workspace. |
 | Runs | Open a recorded run: laps, tracking error, solver and localization quality, the driven path over the map, the ROS bag topics and a time-synchronised replay. Compare runs and open the generated report. |
-| Maps & lines | Inspect every map and raceline: corners, straights, sectors, speed, curvature and acceleration profiles, and the difference between two lines. |
+| Maps & lines | Add a map (PNG or PGM with its ROS YAML) or a raceline CSV from your files, and remove what you added. Inspect every map and raceline: corners, straights, sectors, speed, curvature and acceleration profiles, and the difference between two lines. |
 | Controller | Read every parameter profile of the MPC, localization and bridge packages, compare two profiles, and save a named overlay that a trial can use. |
 | Repository | See the architecture as a diagram, open any package or directory, read its README, entry points, configuration, interfaces and tests, and read any file with highlighting. |
 | Docs | Read the repository documents with an outline that follows the scroll position, cross-links and previous/next navigation. |
@@ -58,18 +58,27 @@ The command palette (`Ctrl K`) jumps to any page, component, document, parameter
 ## Workspace
 
 Studio keeps its own data in one directory, `studio-data/` by default (ignored by Git). Choose another
-with `--workspace`. Studio lists the files you place there; it never writes maps, racelines or recordings.
+with `--workspace`. Maps and racelines enter it through the Maps & lines page, which checks every file
+before storing it; recordings stay where the trial wrote them.
 
 | Directory | Contents |
 |---|---|
-| `maps/` | ROS map pairs: one `.pgm` and the `.yaml` whose `image:` names it. |
-| `racelines/accepted/`, `racelines/candidates/` | Raceline CSVs. Placing a file in `accepted/` is not evidence that it qualifies. |
+| `maps/` | ROS map pairs: one `.pgm` and the `.yaml` whose `image:` names it. *Add map* stores a PNG or PGM as the eight-bit PGM the optimizer reads and rewrites `image:` to match. |
+| `racelines/accepted/`, `racelines/candidates/` | Raceline CSVs, added with *Add raceline* or written by the optimizer. Choosing *Accepted* is not evidence that a line qualifies. |
 | `overlays/` | MPC parameter overlays written by the Controller page, in the format `tools/sim/run_trial.sh` validates. |
 | `optimizer-v3/` | The optimizer's private catalog: frozen inputs, run archives and verified exports. |
 | `jobs/` | One record and one log per job. |
 | `replays/`, `reports/` | Recordings and reports you want to keep beside the other data. |
 
-The Maps & lines page shows where each directory is and how many files it holds.
+### Adding a map or raceline
+
+On Maps & lines, *Add map* takes the image (PNG or binary PGM, eight-bit, at most 1,048,576 pixels and
+2048 per side) and the ROS YAML (`resolution`, `origin`, `negate`, `occupied_thresh`, `free_thresh`,
+optional `mode: trinary`). The YAML is read with the optimizer's own reader, so a map that is added is
+a map the optimizer can use. *Add raceline* takes a CSV with `s_m`, `x_m` and `y_m` columns and files it
+as a candidate or accepted line; it is attached to the map whose drivable cells hold the whole line.
+Names are unique: an existing name is never overwritten. *Remove* appears only on workspace items;
+repository maps and racelines are read-only.
 
 ## Trials and the simulator
 

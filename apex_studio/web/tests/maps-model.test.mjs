@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { diverging } from '../js/charts/colors.js';
 import { brakeRegions, comparisonSeries, cornerBox, cornerHighlight, detailHref, lineColors, mapForLine,
-  mapMetric, prepareLine, profileSeries, selectLine, selectedIds } from '../js/pages/maps-model.js';
+  importName, mapMetric, prepareLine, profileSeries, selectLine, selectedIds, toBase64 } from '../js/pages/maps-model.js';
 
 const maps = [{ id: 'competition' }, { id: 'practice' }];
 const lines = ['candidate', 'practice', 'a', 'b', 'c', 'd'].map((id) => ({ id }));
@@ -82,4 +82,23 @@ test('profile charts line up with geometry, brake spans and the comparison grid'
   const deltas = comparisonSeries(compare);
   assert.ok(deltas.every(({ series, references }) => series[0].x === compare.s && references[0].value === 0));
   assert.deepEqual(deltas.map(({ series }) => series[0].y), [compare.dv, compare.lateral_offset_m, compare.time_delta_s]);
+});
+
+test('uploaded file names become catalog names the server accepts', () => {
+  const accepted = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
+  assert.equal(importName('track map (v2).png'), 'track-map-v2');
+  assert.equal(importName('_hidden.final.yaml'), 'hidden-final');
+  assert.equal(importName('.png'), '');
+  assert.equal(importName('plain'), 'plain');
+  for (const name of ['monza.pgm', 'ü ber.csv', 'a'.repeat(80) + '.png', '--x']) {
+    const result = importName(name);
+    assert.ok(result === '' || accepted.test(result), result);
+  }
+  assert.equal(importName('a'.repeat(80)).length, 48);
+});
+
+test('base64 of large buffers matches the standard encoding', () => {
+  const bytes = Uint8Array.from({ length: 100_000 }, (_, i) => (i * 31) % 256);
+  assert.equal(toBase64(bytes.buffer), Buffer.from(bytes).toString('base64'));
+  assert.equal(toBase64(new ArrayBuffer(0)), '');
 });

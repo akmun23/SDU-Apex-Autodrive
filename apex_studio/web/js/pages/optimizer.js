@@ -255,7 +255,7 @@ export default function optimizer({ signal, setTitle }) {
         button({ label: showWorkspace ? 'Hide workspace maps' : 'Use files from workspace',
           icon: 'map', onclick: () => { showWorkspace = !showWorkspace; drawSetup(); } }),
         showWorkspace && !maps.some(({ source }) => source === 'workspace')
-          ? small('Add a PGM and its matching YAML to the workspace maps/ directory, then refresh workspace files.') : null,
+          ? small(['Add a map on the ', h('a', { href: '#/maps' }, 'Maps & lines'), ' page, then refresh workspace files.']) : null,
         showWorkspace ? button({ label: 'Refresh workspace files', size: 'small', variant: 'ghost', onclick: loadFiles }) : null) });
   }
 

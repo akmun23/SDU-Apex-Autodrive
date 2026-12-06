@@ -9,6 +9,21 @@ export const METRICS = {
   accel: { label: 'Longitudinal acceleration', unit: 'm/s²', values: (line) => line.long },
 };
 
+export const UPLOAD_LIMIT = 4 << 20;
+
+/** A catalog name the server accepts, taken from an uploaded file's name. */
+export function importName(filename) {
+  const stem = filename.replace(/\.[^.]*$/, '').replace(/[^A-Za-z0-9_-]+/g, '-');
+  return stem.replace(/^[-_]+/, '').slice(0, 48).replace(/[-_]+$/, '');
+}
+
+export function toBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+
 export function mapForLine(line, maps) {
   return maps.find(({ id }) => id === line.map_id) ?? maps[0];
 }

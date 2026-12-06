@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..maps import IMPORT_BODY_LIMIT
 from ..server import Request, Response, Router, StudioServer
 
 
@@ -16,4 +17,7 @@ def register(router: Router) -> None:
     router.add("GET", "/api/racelines/compare", lambda app, req: app.maps.compare(req.query.get("a", ""), req.query.get("b", "")))
     router.add("GET", "/api/racelines/<id>", lambda app, req: app.maps.raceline(req.params["id"]))
     router.add("GET", "/api/racelines/<id>/analysis", lambda app, req: app.maps.analysis(req.params["id"]))
-    router.add("GET", "/api/maps/workspace", lambda app, _: app.maps.workspace_zones())
+    router.add("POST", "/api/maps/import", lambda app, req: app.maps.import_map(req.body), body_limit=IMPORT_BODY_LIMIT)
+    router.add("DELETE", "/api/maps/<id>", lambda app, req: app.maps.delete_map(req.params["id"]))
+    router.add("POST", "/api/racelines/import", lambda app, req: app.maps.import_raceline(req.body), body_limit=IMPORT_BODY_LIMIT)
+    router.add("DELETE", "/api/racelines/<id>", lambda app, req: app.maps.delete_raceline(req.params["id"]))

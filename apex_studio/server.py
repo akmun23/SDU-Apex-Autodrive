@@ -54,14 +54,21 @@ Handler = Callable[["StudioServer", Request], "dict[str, Any] | Response"]
 class Router:
     def __init__(self) -> None:
         self.routes: list[tuple[str, str, re.Pattern[str], Handler]] = []
+        self.body_limits: dict[tuple[str, str], int] = {}
 
-    def add(self, method: str, path: str, handler: Handler) -> None:
+    def add(self, method: str, path: str, handler: Handler, *, body_limit: int = TEXT_LIMIT) -> None:
+        self.body_limits[method, path] = body_limit
         parts = path.split("/")
         pattern = "/".join(
             f"(?P<{part[1:-1]}>[^/]+)" if part.startswith("<") and part.endswith(">") else re.escape(part)
             for part in parts
         )
         self.routes.append((method, path, re.compile(pattern), handler))
+
+    def body_limit(self, method: str, path: str) -> int:
+        """The largest JSON body the route accepts; routes that take no uploads keep the default."""
+        return next((self.body_limits[verb, template] for verb, template, pattern, _ in self.routes
+                     if verb == method and pattern.fullmatch(path)), TEXT_LIMIT)
 
     def resolve(self, method: str, path: str) -> tuple[Handler, dict[str, str]]:
         for verb, _, pattern, handler in self.routes:
@@ -169,7 +176,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
     def dispatch(self) -> None:
         try:
-            payload = self.json_body(self.headers["Host"]) if self.command in _MUTATIONS else {}
+            payload = (self.json_body(self.headers["Host"], self.server.router.body_limit(self.command, urlsplit(self.path).path))
+                       if self.command in _MUTATIONS else {})
             try:
                 target = urlsplit(self.path)
                 path = unquote(target.path, errors="strict")
@@ -217,7 +225,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         except (ConnectionError, TimeoutError):
             pass
 
-    def json_body(self, host: str) -> dict[str, Any]:
+    def json_body(self, host: str, limit: int = TEXT_LIMIT) -> dict[str, Any]:
         if self.headers.get_all("Origin") != [f"http://{host}"]:
             raise ApiError(403, "invalid_origin", "Origin must match the Studio address.")
         tokens = self.headers.get_all("X-Apex-Token")
@@ -230,8 +238,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         if self.headers.get("Transfer-Encoding") or not lengths or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,10}", lengths[0]):
             raise ApiError(400, "invalid_length", "Send a valid Content-Length header.")
         length = int(lengths[0])
-        if length > TEXT_LIMIT:
-            raise ApiError(413, "body_too_large", "Request exceeds 1 MiB.")
+        if length > limit:
+            raise ApiError(413, "body_too_large", f"Request exceeds {limit / (1 << 20):g} MiB.")
         try:
             raw = self.rfile.read(length)
             if len(raw) != length:
