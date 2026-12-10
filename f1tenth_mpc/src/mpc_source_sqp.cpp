@@ -1164,7 +1164,12 @@ static bool solve_from_seed(const MpcCycleState_t &initial, double initial_progr
         // The second-order data is computed once per cycle, in the same pass as
         // the first iteration's sensitivities; later racing iterations reuse it
         // with refreshed first-order data.
-        const bool refresh_curvature = feasible && !curvature_done;
+        // A newly selected viable seed needs a chance to take a QP step
+        // before spending the real-time budget on exact second derivatives.
+        // Keep native first derivatives and the same exact rollout checks.
+        const bool defer_new_seed_curvature = alternate_seed && options.deadline_us > 0. &&
+            configuration.derivative_force_substeps == 0;
+        const bool refresh_curvature = feasible && !curvature_done && !defer_new_seed_curvature;
         const LinearizeStatus status = linearize(
             exact_derivatives ? exact_problem : problem, current->nominal,
             configuration.model.jacobian_threads,
@@ -1172,7 +1177,7 @@ static bool solve_from_seed(const MpcCycleState_t &initial, double initial_progr
             refresh_curvature ? stages_to_expand(options, *lin) : std::vector<int>{},
             lin.get());
         curvature_done = curvature_done || refresh_curvature;
-        lin->curvature = feasible;
+        lin->curvature = feasible && !defer_new_seed_curvature;
         record.linearization_ms = elapsed_ms(lin_begin);
         if (status != LinearizeStatus::Ok) {
             result->termination = status == LinearizeStatus::Deadline
