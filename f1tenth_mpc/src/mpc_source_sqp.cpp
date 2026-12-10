@@ -398,7 +398,12 @@ LinearizeStatus linearize(const Problem &p, const MpcCycleNominal_t &trace,
         if (deadline_us > 0. && mpc_cycle_monotonic_time_us() >= deadline_us) return;
         const int k = curvature_stages[i];
         if (second_order_stage(p, trace, k, &out->stages[k])) out->valid[k] = true;
-        else curvature_failed.store(true);
+        else {
+            // A failed refresh may have partially overwritten a previously
+            // valid stage. Do not copy it into the next cycle's cache.
+            out->valid[k] = false;
+            curvature_failed.store(true);
+        }
     };
     const int tasks = curvature_count + kStages;
     const auto task = [&](int i) {

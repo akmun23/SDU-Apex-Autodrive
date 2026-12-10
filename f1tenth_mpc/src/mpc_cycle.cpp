@@ -1521,7 +1521,7 @@ MpcCycleCycleStatus_t mpc_cycle_solve(
     result->nominal_build_us = monotonic_microseconds() - nominal_start_us;
 
     if (!nominal_built) {
-
+        if (epoch_shift < 0) *memory = memory_before;
         result->total_cycle_us = monotonic_microseconds() - cycle_start_us;
         return MPC_CYCLE_CYCLE_REJECTED_INPUT;
     }
@@ -1532,8 +1532,10 @@ MpcCycleCycleStatus_t mpc_cycle_solve(
         (size_t)horizon * sizeof(result->nominal_controls[0]));
 
     if (!mpc_cycle_build_objective_schedule(&nominal, references,
-            &configuration->model, &result->comparison_objective))
+            &configuration->model, &result->comparison_objective)) {
+        if (epoch_shift < 0) *memory = memory_before;
         return MPC_CYCLE_CYCLE_REJECTED_INPUT;
+    }
     MpcCycleConfiguration_t comparison_configuration = *configuration;
     comparison_configuration.objective_schedule = &result->comparison_objective;
 

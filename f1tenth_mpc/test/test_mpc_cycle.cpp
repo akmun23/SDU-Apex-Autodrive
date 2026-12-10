@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <memory>
 
@@ -90,6 +91,67 @@ TEST(MpcCycle, StationaryLaunchHasTheSamePlanWithDifferentComputeBudgets)
                   second->candidate_controls[k].steering_target_rad);
         EXPECT_EQ(first->candidate_controls[k].throttle_command,
                   second->candidate_controls[k].throttle_command);
+    }
+}
+
+TEST(MpcCycle, RejectedUnalignedEpochKeepsLastAcceptedPlan)
+{
+    double lap = 0.;
+    std::ifstream csv(MPC_TEST_RACELINE);
+    const auto track = f1tenth_mpc::read_mpc_controller_trajectory(csv, &lap);
+    ASSERT_GE(track.size(), 30u);
+    ASSERT_GT(lap, 20.);
+    auto cfg = practice_configuration();
+    cfg.command_epoch_ns = 1'000'000'000;
+    cfg.derivative_force_substeps = 0;
+    cfg.sqp_iterations = 16;
+    cfg.model.weight_u_overspeed = 40.f;
+    cfg.model.grip_loss_tolerance = .36f;
+
+    MpcCycleState_t state{};
+    state.plant.u = 3.f;
+    state.plant.e_y = .06f;
+    state.plant.e_psi = .12f;
+    state.plant.delayed_throttle_command_1 = state.plant.delayed_throttle_command_2 = .50f;
+    ASSERT_TRUE(vehicle_model_initialize_plant_state(&state.plant));
+
+    const double progress = 5. + 2. * lap / 8. - .61;
+    auto warm = std::make_unique<MpcCycleMemory_t>();
+    auto result = std::make_unique<MpcCycleCycleResult_t>();
+    ASSERT_EQ(mpc_cycle_solve(&state, progress, track.data(), track.size(), lap,
+        PREDICTION_DT_SECONDS, PREDICTION_HORIZON, &cfg, warm.get(), result.get()),
+        MPC_CYCLE_CYCLE_ACCEPTED_FEASIBLE);
+    ASSERT_TRUE(warm->warm_start_controls_valid);
+    ASSERT_EQ(warm->command_epoch_ns, cfg.command_epoch_ns);
+    ASSERT_TRUE(warm->nominal.valid);
+
+    auto invalid = state;
+    invalid.plant.actual_steering_angle = cfg.model.max_steering_rad + .01f;
+    for (const int64_t delta : {-25'000'000LL, 800'000'000LL}) {
+        auto after = std::make_unique<MpcCycleMemory_t>();
+        std::memcpy(after.get(), warm.get(), sizeof(*after));
+        auto unaligned = cfg;
+        unaligned.command_epoch_ns += delta;
+        ASSERT_LT(mpc_cycle_command_epoch_shift(warm->command_epoch_ns,
+            unaligned.command_epoch_ns, PREDICTION_DT_SECONDS), 0);
+        ASSERT_EQ(mpc_cycle_solve(&invalid, progress, track.data(), track.size(), lap,
+            PREDICTION_DT_SECONDS, PREDICTION_HORIZON, &unaligned, after.get(), result.get()),
+            MPC_CYCLE_CYCLE_REJECTED_INPUT);
+        EXPECT_EQ(result->candidate_control_count, 0);
+        EXPECT_EQ(after->command_epoch_ns, warm->command_epoch_ns);
+        EXPECT_TRUE(after->nominal.valid);
+        EXPECT_EQ(after->warm_start_control_count, PREDICTION_HORIZON);
+        EXPECT_TRUE(after->warm_start_controls_valid);
+        EXPECT_EQ(after->sqp_radius, warm->sqp_radius);
+        EXPECT_EQ(after->sqp_exact_derivative_cycles, warm->sqp_exact_derivative_cycles);
+        EXPECT_EQ(after->curvature_cache.epoch_ns, warm->curvature_cache.epoch_ns);
+        for (int k = 0; k < PREDICTION_HORIZON; ++k) {
+            EXPECT_EQ(after->warm_start_controls[k].steering_target_rad,
+                      warm->warm_start_controls[k].steering_target_rad);
+            EXPECT_EQ(after->warm_start_controls[k].throttle_command,
+                      warm->warm_start_controls[k].throttle_command);
+            EXPECT_EQ(after->curvature_cache.valid[k], warm->curvature_cache.valid[k]);
+        }
     }
 }
 
