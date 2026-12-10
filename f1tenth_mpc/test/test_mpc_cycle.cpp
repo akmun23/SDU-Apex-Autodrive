@@ -349,3 +349,50 @@ TEST(MpcPublicationDeadline, AcceptsTwentyTwoMsButNotTheTwentyFiveMsControlPerio
     [&] { ++publications; }));
   EXPECT_EQ(publications, 1);
 }
+
+TEST(MpcCycle, UnpublishableNominalCanRecoverWithOneSqpIteration)
+{
+    double lap = 0.;
+    std::ifstream csv(MPC_TEST_RACELINE);
+    const auto track = f1tenth_mpc::read_mpc_controller_trajectory(csv, &lap);
+    ASSERT_GE(track.size(), 30u);
+    ASSERT_GT(lap, 20.);
+
+    auto cfg = practice_configuration();
+    cfg.derivative_force_substeps = 0;
+    cfg.sqp_iterations = 1;
+    cfg.command_epoch_ns = 1'000'000'000;
+    cfg.model.weight_u_overspeed = 40.f;
+    cfg.model.grip_loss_tolerance = .36f;
+
+    MpcCycleState_t state{};
+    state.plant.u = 8.f + .035f * 2;
+    state.plant.e_y = .18f - .002f;
+    state.plant.e_psi = .03f - .001f;
+    state.plant.delayed_throttle_command_1 = state.plant.delayed_throttle_command_2 = .50f;
+    ASSERT_TRUE(vehicle_model_initialize_plant_state(&state.plant));
+
+    const double progress = 5. + 2. * lap / 8. - .57;
+    auto warm = std::make_unique<MpcCycleMemory_t>();
+    auto result = std::make_unique<MpcCycleCycleResult_t>();
+
+    ASSERT_EQ(mpc_cycle_solve(&state, progress, track.data(), track.size(), lap,
+        PREDICTION_DT_SECONDS, PREDICTION_HORIZON, &cfg, warm.get(), result.get()),
+        MPC_CYCLE_CYCLE_ACCEPTED_FEASIBLE);
+    ASSERT_EQ(result->candidate_control_count, PREDICTION_HORIZON);
+    EXPECT_EQ(warm->command_epoch_ns, cfg.command_epoch_ns);
+    EXPECT_TRUE(warm->warm_start_controls_valid);
+
+    auto physical = cfg;
+    physical.model.corridor_margin_m = physical.model.first_prediction_corridor_margin_m = 0.f;
+    physical.model.nonlinear_corridor_tolerance_m = physical.model.far_stage_corridor_tolerance_m = 0.f;
+    auto checked = std::make_unique<MpcCycleNominal_t>();
+    MpcCyclePlanMetrics_t metrics{};
+    int failure_stage = -1;
+    ASSERT_EQ(mpc_cycle_validate_candidate_plan(&state, progress, result->candidate_controls,
+        track.data(), track.size(), lap, PREDICTION_HORIZON, PREDICTION_DT_SECONDS,
+        &physical, checked.get(), &metrics, &failure_stage), MPC_CYCLE_ROLLOUT_OK);
+    EXPECT_EQ(failure_stage, -1);
+    EXPECT_EQ(metrics.executable_control_count, PREDICTION_HORIZON);
+    EXPECT_GE(metrics.minimum_corridor_slack_m, 0.f);
+}
