@@ -1037,7 +1037,7 @@ static bool solve_from_seed(const MpcCycleState_t &initial, double initial_progr
                             double lap_length, float dt,
                             const MpcCycleConfiguration_t &configuration,
                             const MpcModelControl_t seed[kStages], const Options &options,
-                            Result *result)
+                            Result *result, bool try_alternate)
 {
     if (!result || !trajectory || trajectory_count == 0 || !seed ||
         !configuration.objective_schedule || !configuration.objective_schedule->valid ||
@@ -1068,6 +1068,48 @@ static bool solve_from_seed(const MpcCycleState_t &initial, double initial_progr
     result->initial_feasible = current->evaluation.feasible;
     result->initial_cost = current->evaluation.objective;
     result->initial_violation = current->evaluation.violation;
+    // Before attempting restoration of an unusable primary tape, try a short
+    // feedback-generated search seed. The exact rollout and the usual physical,
+    // command, and publication checks still decide whether the seed can be used.
+    bool alternate_seed = false;
+    if (try_alternate && !configuration.solve_to_stationarity && options.same_epoch_nominal &&
+        !current->evaluation.publishable) {
+        for(float lateral : {0.f, .3f}) {
+            if(options.deadline_us>0. && mpc_cycle_monotonic_time_us()>=options.deadline_us)break;
+            auto &candidate=trial->nominal;
+            candidate = {};
+            candidate.horizon=kStages;
+            candidate.states[0]=initial;
+            candidate.progress[0]=initial_progress;
+            bool advanced=true;
+            for(int k=0;k<kStages;++k) {
+                if(options.deadline_us>0. && mpc_cycle_monotonic_time_us()>=options.deadline_us){
+                    advanced=false; break;
+                }
+                const auto &state=candidate.states[k].plant;
+                const auto &model=configuration.model;
+                const float steer=std::clamp(-lateral*state.e_y-.25f*state.e_psi,
+                                             -model.max_steering_rad,model.max_steering_rad);
+                candidate.controls[k]={steer,.08f};
+                if(!mpc_cycle_source_exact_stage(&candidate.states[k],candidate.progress[k],
+                      &candidate.controls[k],trajectory,trajectory_count,lap_length,dt,
+                      &candidate.states[k+1],&candidate.progress[k+1])) {
+                    advanced=false; break;
+                }
+            }
+            if(!advanced)continue;
+            ++result->rollouts;
+            candidate.valid=1;
+            trial->valid=evaluate(problem,candidate,&trial->evaluation);
+            if (options.deadline_us > 0. && mpc_cycle_monotonic_time_us() >= options.deadline_us)
+                break;
+            if(trial->valid && trial->evaluation.publishable && trial->evaluation.physical_feasible) {
+                alternate_seed=true;
+                std::swap(current,trial);
+                break;
+            }
+        }
+    }
     result->history.reserve(options.maximum_iterations);
 
     // The radius is the extent over which an exact rollout last confirmed
@@ -1076,7 +1118,13 @@ static bool solve_from_seed(const MpcCycleState_t &initial, double initial_progr
     double radius = std::clamp(options.radius, options.minimum_radius, options.maximum_radius);
     double minimum_radius = options.minimum_radius;
     bool curvature_done = false;
-    load_curvature(options, dt, lin.get());
+    if(alternate_seed) {
+        auto empty_cache = options;
+        empty_cache.curvature_cache = nullptr;
+        load_curvature(empty_cache, dt, lin.get());
+    } else {
+        load_curvature(options, dt, lin.get());
+    }
     const auto late = [&] {
         return options.deadline_us > 0. &&
                mpc_cycle_monotonic_time_us() >= options.deadline_us;
@@ -1443,7 +1491,7 @@ bool solve(const MpcCycleState_t &initial, double initial_progress,
            Result *result)
 {
     if (!solve_from_seed(initial, initial_progress, trajectory, trajectory_count, lap_length,
-                         dt, configuration, seed, options, result))
+                         dt, configuration, seed, options, result, true))
         return false;
     // The warm start can sit in a basin whose restoration stalls outside the
     // wall (the L1 correction stops at a local infeasible stationary point) while a
@@ -1464,7 +1512,7 @@ bool solve(const MpcCycleState_t &initial, double initial_progress,
     if (options.curvature_cache) restart_options.curvature_cache = &restart_cache;
     auto restart = std::make_unique<Result>();
     if (!solve_from_seed(initial, initial_progress, trajectory, trajectory_count, lap_length,
-                         dt, configuration, coasting, restart_options, restart.get()))
+                         dt, configuration, coasting, restart_options, restart.get(), false))
         return true;
     const bool better = restart->final_publishable || restart->final_violation < result->final_violation;
     const bool exact_derivatives = result->exact_derivatives || restart->exact_derivatives;
