@@ -90,6 +90,7 @@ def pipeline(tmp_path, monkeypatch):
         assert directions == ('clockwise',)
         return [('map_basin', reference)]
     monkeypatch.setattr(optimizer, 'geometry_starts', starts)
+    monkeypatch.setattr(optimizer, 'source_driven_candidate', lambda *a, **k: None)
     monkeypatch.setattr(optimizer, 'geometric_seed', lambda ref, path, repo, scale: witness(path))
     monkeypatch.setattr(optimizer, 'certify_witness', certification)
     calls = []
@@ -288,3 +289,124 @@ def test_studio_campaign_resume_rejects_changed_optimizer_code(tmp_path, monkeyp
         app.InputCampaignManager(campaign.root).action('resume')
     assert len(started) == 1
     assert [path.read_bytes() for path in files] == saved
+
+
+def test_map_workflow_rotates_certified_geometries_before_revisiting(pipeline, monkeypatch):
+    settings, solves = pipeline
+    starts = optimizer.geometry_starts
+    monkeypatch.setattr(optimizer, 'geometry_starts',
+                        lambda *a: starts(*a) + [('another_basin', starts(*a)[0][1])])
+    visits = []
+
+    def campaign(**kwargs):
+        basin = kwargs['output'].parent.name
+        visits.append(basin)
+        assert kwargs['attempt_slice'] == 1
+        assert kwargs['seed'].is_file()
+        kwargs['output'].mkdir(exist_ok=True)
+        (kwargs['output'] / 'campaign.json').touch()
+        return dict(status='plateau' if kwargs['resume'] else 'yielded')
+
+    monkeypatch.setattr(optimizer, 'run_campaign', campaign)
+    state = optimizer.run_track(**settings, workers=1)
+    assert visits == ['map_basin', 'another_basin', 'map_basin', 'another_basin']
+    assert len(solves) == 2  # neither bootstrap is repeated on a visit
+    assert state['status'] == 'plateau'
+    assert state['best_lap_s'] == 1.
+
+
+def test_yield_reopens_pending_time_predictor_before_next_repair(campaign_args):
+    repairs, predictions = [], []
+
+    def solve(**kwargs):
+        repairs.append(kwargs['command_seed'])
+        return solver_report(kwargs, passed=len(repairs) > 1, residual=.1)
+
+    def predict(**kwargs):
+        predictions.append(kwargs['command_seed'])
+        out = kwargs['output']
+        out.mkdir(parents=True)
+        proposed = out/'proposed_seed.npz'
+        fixture_witness(proposed, 39)
+        return dict(status='uncertified_time_proposal', proposed_intervals=39,
+                    proposed_seed=str(proposed))
+
+    config = dict(campaign_args, solve=solve, predict=predict, certify=checked,
+                  hybrid_time=True, attempt_slice=1)
+    first = run_campaign(**config)
+    assert first['status'] == 'yielded' and len(repairs) == 1
+    assert not predictions
+    second = run_campaign(**config, resume=True)
+    assert len(predictions) == 1
+    assert repairs[-1].name == 'proposed_seed.npz'
+    assert second['best_lap_s'] == pytest.approx(.975)
+
+
+def test_elite_search_reaches_all_families_before_five_slots_fill():
+    from equal_time_refinement import _exploration_order
+
+    # Original indices also name the on-disk attempt directories and saved primals.
+    strategies = [('adaptive', 0), ('objective', 'clearance'), ('adaptive', 1),
+                  ('objective', 'smooth'), ('control', (.002, 1)), ('control', (-.002, 1)),
+                  ('margin', .002), ('margin', .005), ('geometry', (.04, 1)),
+                  ('geometry', (-.04, 1)), ('margin', .005)]  # appended retry
+    visits = _exploration_order(strategies, None)
+    assert [i for i, _ in visits[:5]] == [8, 0, 4, 6, 1]
+    assert sorted(visits) == list(enumerate(strategies))
+    assert [i for i, (kind, _) in visits if kind == 'margin'] == [6, 7, 10]
+    # Resuming a pending objective restoration must not lose or redo the attempt.
+    resumed = _exploration_order(strategies, 3)
+    assert resumed == [(3, strategies[3])] + [entry for entry in visits if entry[0] != 3]
+
+
+def test_map_workflow_resumes_interrupted_portfolio_visit(pipeline, monkeypatch):
+    settings, solves = pipeline
+    starts = optimizer.geometry_starts
+    monkeypatch.setattr(optimizer, 'geometry_starts',
+                        lambda *a: starts(*a) + [('another_basin', starts(*a)[0][1])])
+    visits = []
+
+    def campaign(**kwargs):
+        basin = kwargs['output'].parent.name
+        visits.append(basin)
+        if visits == ['map_basin', 'another_basin']:
+            raise KeyboardInterrupt
+        kwargs['output'].mkdir(exist_ok=True)
+        (kwargs['output'] / 'campaign.json').touch()
+        return dict(status='yielded' if len(visits) == 1 else 'plateau')
+
+    monkeypatch.setattr(optimizer, 'run_campaign', campaign)
+    with pytest.raises(KeyboardInterrupt):
+        optimizer.run_track(**settings, workers=1)
+    state = optimizer.run_track(**settings, workers=1)
+    assert visits == ['map_basin', 'another_basin', 'another_basin', 'map_basin']
+    assert len(solves) == 2
+    assert state['portfolio_next_start'] is None
+
+
+def test_map_workflow_certifies_driven_seed_before_using_it(pipeline, monkeypatch):
+    settings, solves = pipeline
+    source = settings['output'].parent/'driven.npz'
+    witness(source)
+    with np.load(source) as made:
+        synthetic = made['state'].copy(), made['controls'].copy(), 0.
+    monkeypatch.setattr(optimizer, 'source_driven_candidate', lambda *a, **k: synthetic)
+    state = optimizer.run_track(**settings, workers=1, bootstrap_only=True)
+    assert not solves  # no IPOPT repair needed
+    assert state['best_lap_s'] == 1.
+    assert Path(state['starts']['map_basin']['witness']).parent.name == 'driven_certified'
+    manifest = json.loads((settings['output']/'best.json').read_text())
+    assert manifest['source_only'] and not manifest['unity_validated']
+
+
+def test_failed_driven_pilot_keeps_ordinary_geometry_bootstrap(pipeline, monkeypatch):
+    settings, solves = pipeline
+
+    def broken_pilot(*args, **kwargs):
+        raise ValueError('bad geometry seed')
+
+    monkeypatch.setattr(optimizer, 'source_driven_candidate', broken_pilot)
+    state = optimizer.run_track(**settings, workers=1, bootstrap_only=True)
+    assert len(solves) == 1
+    assert state['best_lap_s'] == 1.
+    assert Path(state['starts']['map_basin']['witness']).parent.name == 'certified'

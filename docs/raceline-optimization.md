@@ -2,7 +2,12 @@
 
 The optimizer searches for a periodic lap from a ROS occupancy map. It solves
 for held steering and throttle with IPOPT and independently replays the
-result through the source vehicle model at 1 ms before export. Use
+result through the source vehicle model at 1 ms before export. For a new map
+without a saved witness, it first drives several map-derived geometries with the
+source plant. A line from that step still has to pass the same independent 1 ms
+checks; if it fails, the ordinary periodic bootstrap remains available. In a
+full search, certified geometries take turns after a completed solver attempt
+so that the first basin cannot consume the entire search. Use
 [Raceline Studio](raceline-studio.md) for the desktop workflow or the CLI examples below.
 
 ## Python setup
