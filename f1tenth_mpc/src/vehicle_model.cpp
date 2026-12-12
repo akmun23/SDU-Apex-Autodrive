@@ -166,6 +166,34 @@ static void write_source_plant_state(
            4 * sizeof(source_state[0]));
 }
 
+// Keep both derivative wrappers on exactly the same state and command mapping.
+static void prepare_derivative_input(const MpcModelState_t *state,
+    const MpcModelControl_t *control,UnitySourcePlantInputC &input)
+{
+    write_source_plant_state(state,input.state);
+    input.steering_target_rad=clamp_source_steering_target(
+        clampf_local(control->steering_target_rad,
+            -kVehicleParameters.max_steering_angle,
+            kVehicleParameters.max_steering_angle));
+    input.throttle_normalized=clampf_local(
+        control->throttle_command,MPC_THROTTLE_MIN,MPC_THROTTLE_MAX);
+    input.suspension_history_initialized=
+        state->source_suspension_history_initialized;
+}
+
+struct DerivativeCommandBounds { bool steer; bool throttle; };
+
+static DerivativeCommandBounds derivative_command_bounds(const MpcModelControl_t *control)
+{
+    const bool steer_interior=
+        control->steering_target_rad>= -kVehicleParameters.max_steering_angle &&
+        control->steering_target_rad<= kVehicleParameters.max_steering_angle;
+    const bool throttle_interior=
+        control->throttle_command>MPC_THROTTLE_MIN &&
+        control->throttle_command<=MPC_THROTTLE_MAX;
+    return {steer_interior,throttle_interior};
+}
+
 int vehicle_model_source_interval_hessian(
     const MpcModelState_t *state,const MpcModelControl_t *control,float dt,
     unsigned int force_substep_cap,UnitySourcePlantHessianC *hessian)
@@ -178,22 +206,9 @@ int vehicle_model_source_interval_hessian(
        !std::isfinite(control->steering_target_rad)||
        !std::isfinite(control->throttle_command))return 0;
     UnitySourcePlantInputC input{};
-    write_source_plant_state(state,input.state);
-    input.steering_target_rad=clamp_source_steering_target(
-        clampf_local(control->steering_target_rad,
-            -kVehicleParameters.max_steering_angle,
-            kVehicleParameters.max_steering_angle));
-    input.throttle_normalized=clampf_local(
-        control->throttle_command,MPC_THROTTLE_MIN,MPC_THROTTLE_MAX);
-    input.suspension_history_initialized=
-        state->source_suspension_history_initialized;
+    prepare_derivative_input(state,control,input);
     if(!unity_source_plant_step_hessian_c(&input,dt,force_substep_cap,hessian))return 0;
-    const bool steer_interior=
-        control->steering_target_rad>= -kVehicleParameters.max_steering_angle &&
-        control->steering_target_rad<= kVehicleParameters.max_steering_angle;
-    const bool throttle_interior=
-        control->throttle_command>MPC_THROTTLE_MIN &&
-        control->throttle_command<=MPC_THROTTLE_MAX;
+    const auto [steer_interior, throttle_interior]=derivative_command_bounds(control);
     for(int o=0;o<UNITY_SOURCE_HESSIAN_OUTPUTS;++o)
         for(int i=0;i<UNITY_SOURCE_HESSIAN_INPUTS;++i) {
             const bool active_i=i<3 || (i==3?steer_interior:throttle_interior);
@@ -230,15 +245,7 @@ int vehicle_model_full_source_interval_sensitivities(
        !std::isfinite(control->steering_target_rad)||
        !std::isfinite(control->throttle_command))return 0;
     UnitySourcePlantInputC input{};
-    write_source_plant_state(state,input.state);
-    input.steering_target_rad=clamp_source_steering_target(
-        clampf_local(control->steering_target_rad,
-            -kVehicleParameters.max_steering_angle,
-            kVehicleParameters.max_steering_angle));
-    input.throttle_normalized=clampf_local(
-        control->throttle_command,MPC_THROTTLE_MIN,MPC_THROTTLE_MAX);
-    input.suspension_history_initialized=
-        state->source_suspension_history_initialized;
+    prepare_derivative_input(state,control,input);
     UnitySourcePlantSensitivitySeedsC seeds;
     for(int k=0;k<26;++k)
         for(int lane=0;lane<UNITY_SOURCE_PLANT_SENSITIVITY_WIDTH;++lane)
@@ -248,12 +255,7 @@ int vehicle_model_full_source_interval_sensitivities(
     // derivative at equality is the physically correct inward one-sided
     // sensitivity. At zero throttle the source switches to full braking and
     // has no classical derivative; keep that distinct.
-    const bool steer_interior=
-        control->steering_target_rad>= -kVehicleParameters.max_steering_angle &&
-        control->steering_target_rad<= kVehicleParameters.max_steering_angle;
-    const bool throttle_interior=
-        control->throttle_command>MPC_THROTTLE_MIN &&
-        control->throttle_command<=MPC_THROTTLE_MAX;
+    const auto [steer_interior, throttle_interior]=derivative_command_bounds(control);
     for(int lane=0;lane<UNITY_SOURCE_PLANT_SENSITIVITY_WIDTH;++lane) {
         seeds.steering_target[lane]=steer_interior?
             seed_control[0][lane]:0.;
