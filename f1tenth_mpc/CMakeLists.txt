@@ -131,8 +131,7 @@ target_link_libraries(mpc_sqp_bench PRIVATE mpc_control_time)
 # normalized-throttle decision through the team actuator command message.
 add_library(mpc_controller_node SHARED
   src/mpc_controller_node.cpp
-  src/mpc_controller_diagnostics.cpp
-  src/mpc_diagnostic_worker.cpp)
+  src/mpc_controller_diagnostics.cpp)
 target_link_libraries(mpc_controller_node mpc_core mpc_state_sync mpc_control_time)
 target_include_directories(mpc_controller_node PRIVATE src)
 ament_target_dependencies(mpc_controller_node
