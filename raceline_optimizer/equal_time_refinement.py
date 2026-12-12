@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from itertools import zip_longest
 
 import numpy as np
 
@@ -148,6 +149,17 @@ def archive_candidate(*,repo,seed,map_path,output,margin,count,state,attempt,rep
         on_candidate(alternative,count*.025)
 
 
+def _exploration_order(strategies, pending_index):
+    """Offer each family a turn before repeats, preserving checkpoint indices."""
+    families = {kind: [] for kind in ('geometry', 'adaptive', 'control', 'margin', 'objective')}
+    for index, attempt in enumerate(strategies):
+        families[attempt[0]].append((index, attempt))
+    rounds = zip_longest(*families.values())
+    visits = (entry for turn in rounds for entry in turn if entry is not None)
+    # A saved primal or proposal restoration always finishes before a new start.
+    return sorted(visits, key=lambda entry: entry[0] != pending_index)
+
+
 def polish_equal_time(*, repo, seed, map_path, output, iterations=300, workers=4,
                       margin_steps=(.0001, .0005, .002),
                       geometry_seeds=(), control_seeds=(), adaptive_regions=0,
@@ -260,12 +272,10 @@ def polish_equal_time(*, repo, seed, map_path, output, iterations=300, workers=4
         if index!=len(strategies):
             raise ValueError('clearance retry index contract differs')
         strategies.append(('margin',max(margin_steps)))
-    # Retain stable indices/contracts while running feasible clearance
-    # continuation before unrestricted quality/geometry exploration. Finish
-    # any pending attempt first, so changing allocation cannot lose its resume.
+    # Keep attempt IDs from the original list, including appended margin retries.
+    # Otherwise the archive can fill before even one geometry start is attempted.
     pending_index=(state.get('active_attempt') or {}).get('index')
-    ordered=sorted(enumerate(strategies),key=lambda pair:(
-        -1 if pair[0]==pending_index else 0 if pair[1][0]=='margin' else 1,pair[0]))
+    ordered=_exploration_order(strategies, pending_index)
     for index,(strategy,value) in ordered:
         if cancel_requested is not None and cancel_requested():
             raise KeyboardInterrupt('equal-duration polishing interrupted')

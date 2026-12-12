@@ -628,7 +628,13 @@ def run_campaign(*, repo, seed, map_path, output, target_seconds=4.7,
                 starts = breadth_scout_starts(starts)
             prediction = state.get('time_predictions', {}).get(incumbent_sha256)
             pending_retry = state.get('predictor_retry') or {}
-            if hybrid_time and (state.get('active_predictor') or
+            # A visit can yield before the normal post-failure predictor.
+            # Resume the same decision before moving to the next local repair.
+            predictor_due = (attempt_slice is not None and prediction is None
+                             and not state.get('active') and any(
+                a.get('parent_sha256') == incumbent_sha256 and not a.get('certified')
+                for a in state['attempts'])) if hybrid_time else False
+            if hybrid_time and (state.get('active_predictor') or predictor_due or
                                 pending_retry.get('incumbent_sha256') == incumbent_sha256):
                 prediction = time_prediction(incumbent, old_count)
             if prediction and prediction.get('status') == 'uncertified_time_proposal':

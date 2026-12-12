@@ -7,6 +7,7 @@ No controller, recording, previous raceline, or target lap time is required.
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import ctypes as C
 import fcntl
 import hashlib
@@ -103,6 +104,7 @@ def implementation_digest():
     digest = hashlib.sha256()
     for path in (Path(__file__), root/'command_ocp.py', root/'optimizer_solver.py', root/'command_campaign.py',
                  root/'equal_time_refinement.py', root/'steering_seed.py',
+                 root/'driven_seed.py',
                  root/'rigid_pose_polish.py', root/'adaptive_corner_search.py',
                  root/'map_track.py', root/'min_curvature_seed.py', root/'plant_library.py',
                  root.parent/'tools/raceline/build_mapped_raceline.py',
@@ -410,7 +412,7 @@ def geometry_starts(map_yaml, output, directions, cancel, margin=.05, map_route=
         # Geometry objective weights define different starting basins only.
         # They are NOT lateral-acceleration or vehicle-feasibility limits.
         from min_curvature_seed import generate
-        for penalty in (.05, .2):
+        for penalty in (.05, .2, .5, 1.):
             if cancel(): raise KeyboardInterrupt
             path = folder/f'length_{penalty:g}.csv'
             if not path.exists():
@@ -428,6 +430,14 @@ def geometry_starts(map_yaml, output, directions, cancel, margin=.05, map_route=
                     continue
             starts.append((f'{direction}_length_{penalty:g}', path))
     return starts
+
+
+def source_driven_candidate(reference, repo, map_path, *, margin, cancel):
+    from driven_seed import driven_seed
+    from map_track import MapGrid
+
+    return driven_seed(reference, repo, MapGrid.load(map_path), margin=margin,
+                       cancel=cancel, parameters=source_parameters(repo))
 
 
 def run_track(*, image, metadata, config, output, workers=8, iterations=1500,
@@ -545,8 +555,65 @@ def run_track(*, image, metadata, config, output, workers=8, iterations=1500,
         if prepare_only:
             event('prepared', status='prepared')
             return state
-        for name, reference in starts:
+        if command_seed is None:
+            if bootstrap_only and state['best_lap_s'] is not None:
+                event('bootstrap_verified', status='prepared')
+                return state
+            # Try several geometries by actually driving the source model, before
+            # asking the nonlinear repair to recover from an artificial trajectory.
+            for name, reference in starts:
+                if cancel():
+                    raise KeyboardInterrupt
+                current = state['starts'].setdefault(name, dict(attempts=[], witness=None))
+                if (current['witness'] is not None or current.get('driven_attempted')
+                        or current.get('active')):
+                    continue
+                event('periodic_bootstrap', active_start=name, initializer_kind='source-driven')
+                base = output/'starts'/name
+                base.mkdir(parents=True, exist_ok=True)
+                seed = base/'source_driven.npz'
+                if not seed.exists():
+                    try:
+                        trial = source_driven_candidate(reference, REPO, bundled_image,
+                                                        margin=margin, cancel=cancel)
+                    except (ValueError, RuntimeError) as error:
+                        # A pilot is only a proposal. Geometry or model failures here
+                        # must not suppress the other basins or ordinary bootstrap.
+                        print(json.dumps(dict(event='source_driven_seed_rejected',
+                                              start=name, reason=str(error))), flush=True)
+                        trial = None
+                    if trial is not None:
+                        states, controls, residual = trial
+                        save_command_checkpoint(seed, states, controls,
+                                                'uncertified-source-driven-seed', residual, -1)
+                if seed.exists():
+                    checked_dir = unused_directory(base/'driven_certified')
+                    checked = source_check(REPO, seed, bundled_image, checked_dir,
+                                           **constraint_kwargs)
+                    if checked['status'] == 'source_witness_passed':
+                        current.update(witness=str(checked_dir/'witness.npz'),
+                                       driven_lap_s=checked['trial_lap_s'])
+                        promote(Path(current['witness']), checked['trial_lap_s'])
+                current['driven_attempted'] = True
+                save()
+                if bootstrap_only and current['witness'] is not None:
+                    event('bootstrap_verified', status='prepared')
+                    return state
+            starts.sort(key=lambda entry: state['starts'][entry[0]].get('driven_lap_s', math.inf))
+        # A geometry's repair can make progress indefinitely without leaving its
+        # basin. Rotate after durable campaign work, not after a wall-clock cutoff.
+        pending = deque(starts)
+        campaign_slice = {'attempt_slice': 1} if len(starts) > 1 else {}
+        if campaign_slice:
+            saved_next = state.get('portfolio_next_start')
+            resume_offset = next((i for i, (name, _) in enumerate(starts)
+                                  if name == saved_next), 0)
+            pending.rotate(-resume_offset)
+        while pending:
             if cancel(): raise KeyboardInterrupt
+            name, reference = pending.popleft()
+            if campaign_slice and state.get('portfolio_next_start') != name:
+                save(portfolio_next_start=name)
             current = state['starts'].setdefault(name, dict(attempts=[], witness=None))
             base = output/'starts'/name
             base.mkdir(parents=True, exist_ok=True)
@@ -640,10 +707,17 @@ def run_track(*, image, metadata, config, output, workers=8, iterations=1500,
                 elite_first=elite_first,
                 resume=(campaign/'campaign.json').exists(), cancel_requested=cancel,
                 on_improvement=promote,
-                **({} if map_route is None else {'certify': source_check}), **constraint_kwargs)
+                **campaign_slice, **({} if map_route is None else {'certify': source_check}),
+                **constraint_kwargs)
             current['campaign_status'] = result['status']
-            search_reports.append(result.get('completion_observation'))
-            save()
+            if result['status'] == 'yielded':
+                pending.append((name, reference))
+            else:
+                search_reports.append(result.get('completion_observation'))
+            if campaign_slice:
+                save(portfolio_next_start=pending[0][0] if pending else None)
+            else:
+                save()
         terminal = ('no_validated_raceline' if state['best_lap_s'] is None else
                     'search_domain_reached' if any(v.get('campaign_status') ==
                         'search_domain_reached' for v in state['starts'].values()) else 'plateau')
