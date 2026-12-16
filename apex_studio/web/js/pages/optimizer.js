@@ -7,7 +7,7 @@ import { mapView } from '../map/mapview.js';
 import { badge } from '../ui/badge.js';
 import { button } from '../ui/button.js';
 import { card } from '../ui/card.js';
-import { field, number, select, switch as toggle } from '../ui/form.js';
+import { field, number, select } from '../ui/form.js';
 import { kpi } from '../ui/kpi.js';
 import { logview } from '../ui/logview.js';
 import { table } from '../ui/table.js';
@@ -65,7 +65,7 @@ function details(run) {
   const { proposal, baseline } = run;
   return h('div', { class: 'opt-stack' },
     h('p', { role: 'status', class: run.phase === 'failed' ? 'opt-error' : 'opt-note' }, describeSearch(run)),
-    note([run.map_id, run.direction, run.workers != null && `${run.workers} ${run.workers === 1 ? 'worker' : 'workers'}`, run.adaptive && 'Adaptive phases', run.resume_source && `Input · ${run.resume_source}`,
+    note([run.map_id, run.direction, run.workers != null && `${run.workers} ${run.workers === 1 ? 'worker' : 'workers'}`, run.resume_source && `Input · ${run.resume_source}`,
       run.last_target_ms != null && `Last target · ${run.last_target_ms} ms`].filter(Boolean).join(' · ')),
     run.note?.phase ? note(`Phase · ${run.note.phase}${run.note.reason ? ` · ${run.note.reason}` : ''}`) : null,
     proposal ? note(`Proposal at ${fixed(proposal.paid_s, 2)} s · Proxy score ${fixed(proposal.score)} · Profile SHA-256 `,
@@ -88,8 +88,6 @@ export default function optimizer({ signal, setTitle }) {
   ] });
   const budget = number({ min: 1, max: 3600, step: 'any', value: 600, required: true });
   const workers = number({ min: 1, max: 16, step: 1, value: 1, required: true });
-  let adaptive = false;
-  const phases = toggle({ label: 'Adaptive speed and margin phases', onChange: (on) => { adaptive = on; } });
   const power = note();
   systemState.subscribe(({ data }) => {
     power.textContent = `Power profile · ${data?.host?.power_profile || 'Unknown'}. A throttled CPU can complete fewer attempts. Performance is recommended.`;
@@ -113,8 +111,7 @@ export default function optimizer({ signal, setTitle }) {
             hint: '1–3600 s including build and replay. The optimizer reserves time for final proof.' }),
           field({ label: 'Evaluation workers', input: workers,
             hint: '1–16 parallel workers inside each candidate. Candidates are still evaluated one at a time.' }),
-          h('div', { class: 'field' }, phases, h('span', { class: 'secondary' },
-            'Tries other timing schedules when the speed search stalls and spends the end of the budget on a fixed-clock clearance search. Each result is independently verified. A short budget can end slower than the standard search.')), power,
+          power,
           field({ label: 'Starting point', input: seed }), upload)),
       h('div', { class: 'opt-actions' }, start, advisory), error) });
   const picker = select({ options: [], onchange: () => { selected = picker.value; refresh(); } });
@@ -204,7 +201,7 @@ export default function optimizer({ signal, setTitle }) {
     controls();
     try {
       const item = seeds.find((s) => seedKey(s) === seed.value);
-      const body = startBody(map.value, budget.valueAsNumber, item, workers.valueAsNumber, adaptive);
+      const body = startBody(map.value, budget.valueAsNumber, item, workers.valueAsNumber);
       if (seed.value === 'import') {
         const input = file.files[0];
         if (!input || !/\.npz$/i.test(input.name) || !input.size || input.size > 2000000) {

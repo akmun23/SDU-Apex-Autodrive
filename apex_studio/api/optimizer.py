@@ -149,9 +149,9 @@ class Optimizer:
 
     def start(self, body):
         budget, direction, ident = body.get("budget_s", 600), body.get("direction"), body.get("map_id")
-        workers, adaptive = body.get("workers", 1), body.get("adaptive_phases", False)
-        if (set(body) - {"map_id", "direction", "budget_s", "workers", "adaptive_phases", "resume", "upload"}
-                or not isinstance(ident, str) or type(adaptive) is not bool
+        workers = body.get("workers", 1)
+        if (set(body) - {"map_id", "direction", "budget_s", "workers", "resume", "upload"}
+                or not isinstance(ident, str)
                 or direction != "clockwise" or type(budget) not in (int, float) or not 1 <= budget <= 3600
                 or type(workers) is not int or not 1 <= workers <= MAX_WORKERS):
             raise ApiError(400, "invalid_search", f"Choose a map, clockwise direction, a budget of 1–3600 seconds "
@@ -186,7 +186,7 @@ class Optimizer:
         folder = ROOT / search
         path = self.workspace / folder
         meta = dict(map_id=ident, map_sha256=hashlib.sha256(image + b"\0" + yaml).hexdigest(),
-                    direction=direction, budget_s=budget, workers=workers, adaptive_phases=adaptive, resume_source=source,
+                    direction=direction, budget_s=budget, workers=workers, resume_source=source,
                     resume_sha256=hashlib.sha256(seed).hexdigest() if seed else None)
         with open_directory(self.workspace, str(ROOT), follow_links=False) as (parent, _):
             os.mkdir(search, mode=0o700, dir_fd=parent)
@@ -198,8 +198,6 @@ class Optimizer:
             _write(fd, "studio.json", json.dumps(meta).encode())
         argv = [sys.executable, str(SCRIPT), "--map", str(path / "map.yaml"), "--direction", direction,
                 "--output-dir", str(path / "output"), "--budget-s", str(budget), "--workers", str(workers)]
-        if adaptive:
-            argv.append("--adaptive-phases")
         if seed:
             argv.extend(["--resume-witness", str(path / "resume.npz")])
         job = self.jobs.start("optimizer", f'Optimizer · {item["name"]}', argv, REPO,

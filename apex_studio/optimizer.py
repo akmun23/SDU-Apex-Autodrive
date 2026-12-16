@@ -207,7 +207,7 @@ class OptimizerObserver:
                     workers=_number(summary.get("workers")) or _number(metadata.get("workers")),
                     map_id=_text(metadata.get("map_id")), map_sha256=_text(metadata.get("map_sha256")),
                     direction=_text(metadata.get("direction")), resume_source=_text(metadata.get("resume_source")),
-                    adaptive=metadata.get("adaptive_phases") is True, note=note,
+                    note=note,
                     proposal=proposal, baseline=baseline, candidates=candidates, best=best,
                     last_target_ms=_number(summary.get("last_target_ms")) if stop else target,
                     stop=stop, failure=_text(summary.get("failure")), witnesses=list(files.values()))

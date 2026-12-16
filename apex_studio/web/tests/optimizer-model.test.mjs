@@ -34,12 +34,11 @@ test('launches with a map or hash-pinned witness using logged measurements', () 
   const seed = { witness: 'practice-orbit-1234.npz', run: 'cli', witness_sha: 'abc', lap_s: 4.805, extra_mm: .975 };
   assert.match(seedLabel(seed), /4.805 s · \+0.975 mm/);
   assert.notEqual(seedKey(seed), seedKey({ ...seed, witness_sha: 'def' }));
-  assert.deepEqual(startBody('practice', 600), { map_id: 'practice', budget_s: 600, direction: 'clockwise', workers: 1, adaptive_phases: false });
+  assert.deepEqual(startBody('practice', 600), { map_id: 'practice', budget_s: 600, direction: 'clockwise', workers: 1 });
   assert.deepEqual(startBody('practice', 1, seed).resume, { witness: seed.witness, witness_sha: 'abc', run: 'cli' });
   for (const budget of [0, NaN, 3601]) assert.throws(() => startBody('map', budget));
   for (const workers of [0, 17, 1.5, NaN]) assert.throws(() => startBody('map', 600, undefined, workers));
   assert.equal(startBody('map', 600, undefined, 4).workers, 4);
-  assert.equal(startBody('map', 600, undefined, 1, true).adaptive_phases, true);
 });
 
 test('draws the picked verified witness, else the best one', () => {

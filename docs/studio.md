@@ -105,9 +105,9 @@ Unity lap times.
    Check the power profile beside the budget. A throttled CPU can finish fewer attempts.
    **Evaluation workers** (1–16, default 1) work in parallel on one candidate at a time.
    The number of attempts can vary between runs with the same budget.
-   **Adaptive speed and margin phases** passes `--adaptive-phases`: other timing schedules when the
-   speed search stalls, then a fixed-clock clearance search at the end of the budget. Studio shows the
-   current phase and lists every separately verified speed and margin witness. See
+   When the speed search stalls the optimizer tries other timing schedules, then spends the end of
+   the budget on a fixed-clock clearance search. Studio shows the current phase and lists every
+   separately verified speed and margin witness. See
    [Adaptive speed and margin phases](raceline-native-practice.md#adaptive-speed-and-margin-phases).
 4. Choose **Start search**. Inspect the proposal or replay baseline, then follow targets, solver stops,
    residuals, verified laps and extra clearance above 50 mm. The attempt count excludes the baseline.

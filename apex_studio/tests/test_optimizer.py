@@ -246,11 +246,9 @@ def test_cli_files_without_log_and_complete_event(app, tmp_path):
     assert local_request(app, "GET", "/api/optimizer/copied/witness/" + FILE)[0] == 409
 
 
-def test_adaptive_phase_launch_and_verified_events(app, tmp_path):
-    ident = request(app, dict(INPUT, adaptive_phases=True), status=202)["id"]
+def test_phase_and_verified_speed_and_margin_events(app, tmp_path):
+    ident = request(app, INPUT, status=202)["id"]
     folder = tmp_path / optimizer.ROOT / ident
-    assert json.loads((folder / "studio.json").read_bytes())["adaptive_phases"] is True
-    assert app.jobs.start.call_args[0][2][-1] == "--adaptive-phases"
     app.jobs.list.return_value = [dict(app.jobs.start.return_value, links=app.jobs.start.call_args[1]["links"])]
     out = folder / "output"
     out.mkdir()
@@ -264,7 +262,7 @@ def test_adaptive_phase_launch_and_verified_events(app, tmp_path):
         + line(dict(event="phase", phase="margin", reason="two distinct paid speed attempts resolved without proof"))
         + line(dict(event="verified_margin", **proof(margin, b"margin", 4.8, 1.4))))
     run = request(app)["current"]
-    assert run["adaptive"] and run["note"] == dict(phase="margin", reason="two distinct paid speed attempts resolved without proof")
+    assert run["note"] == dict(phase="margin", reason="two distinct paid speed attempts resolved without proof")
     assert {w["witness"]: w["verified"] for w in run["witnesses"]} == {speed: True, margin: True}
     assert run["best"]["witness"] == margin
 

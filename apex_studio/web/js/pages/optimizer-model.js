@@ -63,11 +63,11 @@ export function seedLabel(seed) {
   return `${fixed(seed.lap_s)} s · ${margin(seed.extra_mm)} mm · ${seed.map_id || 'CLI'} · ${seed.run.slice(0, 12)} · ${seed.witness}`;
 }
 
-export function startBody(map, budget, seed, workers = 1, adaptive = false) {
+export function startBody(map, budget, seed, workers = 1) {
   if (!map) throw new Error('Choose a map from Maps & lines.');
   if (!Number.isFinite(budget) || budget < 1 || budget > 3600) throw new Error('Choose a budget of 1–3600 seconds.');
   if (!Number.isInteger(workers) || workers < 1 || workers > 16) throw new Error('Choose 1–16 workers.');
-  const body = { map_id: map, budget_s: budget, direction: 'clockwise', workers, adaptive_phases: adaptive };
+  const body = { map_id: map, budget_s: budget, direction: 'clockwise', workers };
   if (seed) {
     const { run, witness, witness_sha } = seed;
     body.resume = { run, witness, witness_sha };
