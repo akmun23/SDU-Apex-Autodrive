@@ -99,8 +99,7 @@ and stored without replacing the speed witness. See
 `best_same_time_margin` in the summary for the best separately saved
 margin candidate at the fastest clock, when one was verified.
 
-The reserved margin window is best-effort within the outer time limit;
-a native operation may delay a phase transition, and running out of
+A native operation may delay a phase transition, and running out of
 candidate ideas may end the search early. A stopped branch is not proof
 of a minimum lap time. This mode does not pick slower laps by a weighted
 time/clearance trade-off.

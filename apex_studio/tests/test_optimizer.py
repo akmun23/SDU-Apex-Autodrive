@@ -237,7 +237,7 @@ def test_cli_files_without_log_and_complete_event(app, tmp_path):
     assert run["witnesses"][0]["verified"] is False
     (folder / "run-summary.json").write_text('{"stop":')
     (folder / "run.jsonl").write_text("x" * (80 << 10) + "\n" + line(ATTEMPT) +
-        line(dict(event="complete", stop="search exhausted", paid_s=62, budget_s=70, last_target_ms=4810)))
+        line(dict(event="complete", stop="search budget reserve", paid_s=62, budget_s=70, last_target_ms=4810)))
     run = request(app)["current"]
     assert run["phase"] == "finished" and run["last_target_ms"] == 4810
     assert run["best"]["witness_sha"] == PROOF["witness_sha"]

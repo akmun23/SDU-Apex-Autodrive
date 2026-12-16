@@ -114,4 +114,3 @@ class PhaseSearchTest(unittest.TestCase):
         self.assertIs(best[0][0],stage2)
 
 if __name__=='__main__':unittest.main()
-

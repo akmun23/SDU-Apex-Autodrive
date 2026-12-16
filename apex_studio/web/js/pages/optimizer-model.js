@@ -3,8 +3,9 @@ const reasons = {
   'search budget reserve': 'The search stopped before another attempt to reserve time for final verification.',
   'smallest literal cut exhausted': 'The search reached the smallest possible time cut of 1 ms.',
   'no admissible initial lap': 'No initial lap passed the checks within the attempted range.',
-  'search exhausted': 'The search reached its limit of 50 steps.',
-  'final fixed-clock margin phase': 'The reserved end-of-run clearance phase finished at the fastest verified lap.',
+  'budget exhausted': 'The wall-clock budget ran out during the clearance search at the fastest verified lap.',
+  'outer budget censored margin attempt': 'The wall-clock budget cut off a clearance attempt at the fastest verified lap. Feasibility of more clearance is open.',
+  'margin attempt invalid': 'A clearance attempt produced an invalid candidate, so the search stopped at the fastest verified lap.',
   'no further proof in tested speed and margin candidates': 'The tested speed and clearance candidates produced no further verified lap. This is not a lap-time bound.',
   'search error': 'The optimizer reported an error.',
 };

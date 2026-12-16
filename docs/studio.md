@@ -101,12 +101,12 @@ Unity lap times.
    up to 2,000,000 bytes. The optimizer replays the input at 1 ms. The map, directed route and
    model build must match, including the compiler.
 3. Set **Wall-clock budget** to 1–3600 seconds (default 600). Build and replay consume part of it.
-   With six seconds or less left, the optimizer skips further attempts to reserve time for proof.
+   With two seconds or less left, the optimizer skips further attempts to reserve time for proof.
    Check the power profile beside the budget. A throttled CPU can finish fewer attempts.
    **Evaluation workers** (1–16, default 1) work in parallel on one candidate at a time.
    The number of attempts can vary between runs with the same budget.
-   When the speed search stalls the optimizer tries other timing schedules, then spends the end of
-   the budget on a fixed-clock clearance search. Studio shows the current phase and lists every
+   When a one-tick speed cut stalls the optimizer works on fixed-clock clearance, then tries speed
+   again from each verified parent. Studio shows the current phase and lists every
    separately verified speed and margin witness. See
    [Adaptive speed and margin phases](raceline-native-practice.md#adaptive-speed-and-margin-phases).
 4. Choose **Start search**. Inspect the proposal or replay baseline, then follow targets, solver stops,
