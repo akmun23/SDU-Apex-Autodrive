@@ -65,11 +65,10 @@ under a wall-clock budget, even with identical candidate arithmetic.
 
 ## Adaptive speed and margin phases
 
-On clockwise Practice, add `--adaptive-phases` to test different timing
-allocations if the speed search stalls and to use remaining time for a
-fixed-clock clearance search. The default CLI retains the standard speed
-search. The adaptive mode never lowers the 50 mm requirement or changes
-the independent replay. Each accepted margin candidate is separately
+On clockwise Practice, the optimizer tests different timing allocations
+if speed search stalls and uses remaining time for a fixed-clock clearance
+search. It never lowers the 50 mm requirement or changes the independent
+replay. Each accepted margin candidate is separately
 verified and stored without replacing the speed witness. See
 `best_same_time_margin` in the summary for the best separately saved
 margin candidate at the fastest clock, when one was verified.
@@ -80,18 +79,13 @@ candidate ideas may end the search early. A stopped branch is not proof
 of a minimum lap time. This mode does not pick slower laps by a weighted
 time/clearance trade-off.
 
-Use standard speed search if your only goal is the lowest lap time in a
-short, fixed budget. Spending part of that budget on clearance can leave
-the best speed witness slower than a speed-only run.
-
-When resuming with adaptive phases and less than 145 seconds remaining
+When resuming with less than 145 seconds remaining
 after input verification, the first attempt subtracts just 1 ms. This
 Practice continuation heuristic reserves time for other schedules and
 margin work rather than immediately attempting a larger cut. Longer
-adaptive resumes, cold starts, and the standard mode keep their original
-first target.
+resumes and cold starts use the usual first target.
 
-When the primary adaptive speed path reaches a candidate whose local
+When the primary speed path reaches a candidate whose local
 transitions pass but the independent replay rejects the recursive seam,
 it can try a short correction using the full unreset 1 ms trajectory if
 time remains. The correction retains the literal lap clock. It does not
