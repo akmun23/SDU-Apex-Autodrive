@@ -25,6 +25,7 @@ from optimizer_spatial_proposal import propose
 from optimizer_periodic_replay import SCALES
 from optimizer_route_contract import ordered_crossings
 from optimizer_variable_witness import load_fixture,make_fixture,save_fixture
+from optimizer_phase_search import fingerprint,polish_margin,search_floor
 
 def seed(profile,target,dynamics,lim):
     X=profile[:,:2]
@@ -107,7 +108,7 @@ def save_durable_witness(dst, witness):
     finally:os.close(fd)
 
 
-def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_witness=None,workers=1):
+def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_witness=None,workers=1,adaptive_phases=False):
     start=time.monotonic()
     if not math.isfinite(budget_s) or not 1<=budget_s<=3600:
         raise ValueError('invalid wall clock budget')
@@ -120,6 +121,12 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
         if paid()>=budget_s:
             raise TimeoutError('native optional search budget exhausted')
     best=None
+    best_margin=None
+    accepted_witness=None
+    accepted_proof=None
+    floor_clock=None
+    floor_paid=1.e-6
+    floor_censored=False
     failure=None
     stop='search exhausted'
     log_path=output/'run.jsonl'
@@ -129,6 +136,34 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
             stream.write(line+'\n')
             stream.flush()
         print(line,flush=True)
+    def save_proof(witness, checked, kind='orbit'):
+        proof_paid=paid()
+        dst=output/f'practice-{kind}-{sum(witness.ticks)}.npz'
+        save_durable_witness(dst,witness)
+        return dict(lap_s=checked['lap_s'], extra_mm=checked['extra_mm'],
+                    trace_sha=hashlib.sha256(np.asarray(checked['trace'],dtype='<f8').tobytes()).hexdigest(),
+                    witness=dst.name,witness_sha=hashlib.sha256(dst.read_bytes()).hexdigest(),
+                    proof_paid_s=proof_paid,paid_s=paid())
+
+    def save_margin(witness, checked):
+        nonlocal best_margin
+        if best_margin is not None and checked['extra_mm']<=best_margin['extra_mm']:
+            return
+        identity=hashlib.sha256(np.asarray(checked['trace'],dtype='<f8').tobytes()).hexdigest()[:16]
+        best_margin=save_proof(witness,checked,f'margin-{identity}')
+        record('verified_margin',best_margin)
+
+    def save_speed(witness, checked):
+        nonlocal best,best_margin
+        ms=sum(witness.ticks)
+        if best is not None and (ms>round(best['lap_s']*1000)
+                or (ms==round(best['lap_s']*1000) and checked['extra_mm']<=best['extra_mm'])):
+            return
+        suffix=f"adaptive-{hashlib.sha256(np.asarray(checked['trace'],dtype='<f8').tobytes()).hexdigest()[:16]}"
+        best=save_proof(witness,checked,suffix)
+        best_margin=None
+        record('verified_speed',best)
+
     try:
         poll()
         authority=prepare_authority(image,metadata,direction=direction,selected_route_id=selected_route_id)
@@ -165,21 +200,44 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 parent=np.column_stack((np.asarray(rec.knots)[:-1],rec.commands))
                 cut=max(1,min(10,sum(ns)//1000))
                 target=sum(ns)-cut
-                dst=output/f'practice-orbit-{sum(ns)}.npz'
-                save_durable_witness(dst,rec)
-                best=dict(lap_s=proof['lap_s'],extra_mm=proof['extra_mm'],
-                    trace_sha=hashlib.sha256(np.asarray(proof['trace'],dtype='<f8').tobytes()).hexdigest(),
-                    witness=dst.name,witness_sha=hashlib.sha256(dst.read_bytes()).hexdigest(),
-                    proof_paid_s=proof_paid,paid_s=paid())
+                accepted_witness,accepted_proof=rec,proof
+                best=save_proof(rec,proof)
+                best['proof_paid_s']=proof_paid
                 record('resume',dict(baseline=best,target_ms=target))
             for _ in range(50):
                 begin=paid()
+                # Save time for clearance at a good verified speed even when
+                # speed search stays productive all the way to the deadline.
+                margin_window=min(62.,max(0.,budget_s*.20))
+                if (adaptive_phases and accepted_witness is not None
+                        and budget_s>=95. and margin_window+6>budget_s-begin>=12.):
+                    record('phase',dict(phase='margin',reason='reserved end-of-run margin polish',
+                                        lap_ms=sum(accepted_witness.ticks)))
+                    polish_margin(accepted_witness,accepted_proof,plant,authority,road,poll,
+                                  budget_s-paid()-3.,record,save_margin,workers)
+                    stop='final fixed-clock margin phase'
+                    break
                 if begin>=budget_s-6:
                     stop='search budget reserve'
                     break
                 if cut<1:
-                    stop='smallest literal cut exhausted'
-                    break
+                    if not adaptive_phases or accepted_witness is None:
+                        stop='smallest literal cut exhausted'
+                        break
+                    target=sum(accepted_witness.ticks)-1
+                    improved,_=search_floor(accepted_witness,accepted_proof,best['trace_sha'],
+                                            floor_clock,floor_paid,floor_censored,
+                                            plant,authority,road,poll,lambda:budget_s-paid(),
+                                            record,save_margin,save_speed,workers)
+                    if improved is None:
+                        stop='no further proof in tested speed and margin candidates'
+                        break
+                    accepted_witness,accepted_proof=improved
+                    ns=accepted_witness.ticks
+                    parent=np.column_stack((accepted_witness.knots[:-1],accepted_witness.commands))
+                    cut=1;target=sum(ns)-cut;floor_clock=None
+                    continue
+                init_start=paid()
                 warm=advance(parent,ns,target,lim) if parent is not None else None
                 if warm is None and parent is not None:
                     cut//=2
@@ -188,8 +246,12 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 z,N,_=warm if warm is not None else seed(profile,target,plant,lim)
                 k=LiteralPrefixKernel(ca,plant.library,N,SCALES,admissible,workers=workers)
                 z,_=condition(z,N,k.raw,poll)
+                solve_start=paid()
                 cap=35. if parent is None else (51. if cut<=80 else 45.)
-                q,info=projection(z,k,road,poll,reserve=lambda:paid()>=budget_s-2 or paid()-begin>=cap)
+                reserve_margin=adaptive_phases and accepted_witness is not None and budget_s>=95.
+                speed_limit=budget_s-(margin_window+4. if reserve_margin else 2.)
+                q,info=projection(z,k,road,poll,reserve=lambda:paid()>=speed_limit or paid()-begin>=cap)
+                proof_start=paid()
                 end=info['log'][-1]
                 row=dict(target_ms=target,cut_ms=cut,last_defect=end['max_scaled'],solver=info['stop'],iterations=len(info['log']))
                 checked=None
@@ -203,12 +265,18 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                         row['refused']=str(err)
                 proof_paid=paid()
                 if checked is not None and proof_paid<=budget_s:
-                    dst=output/f'practice-orbit-{target}.npz'
-                    save_durable_witness(dst,witness)
-                    row['verified']=dict(lap_s=checked['lap_s'], extra_mm=checked['extra_mm'],
-                                         trace_sha=hashlib.sha256(np.asarray(checked['trace'],dtype='<f8').tobytes()).hexdigest(),
-                                         witness=dst.name,witness_sha=hashlib.sha256(dst.read_bytes()).hexdigest())
-                    parent,ns=q,N;best=dict(row['verified'],proof_paid_s=proof_paid,paid_s=paid())
+                    best=save_proof(witness,checked);best_margin=None
+                    accepted_witness,accepted_proof=witness,checked
+                    row['verified']={k:v for k,v in best.items() if k not in ('proof_paid_s','paid_s')}
+                    parent,ns=q,N
+                    floor_clock=None
+                elif parent is not None and cut==1:
+                    floor_clock=fingerprint(N)
+                    floor_paid=max(1.e-6,proof_paid-begin)
+                    floor_censored=info['stop']=='proof reserve'
+                row['timing_s']=dict(initialize=solve_start-init_start,project=proof_start-solve_start,
+                                     proof=proof_paid-proof_start)
+                row['projection_work']=info['work']
                 row['paid_s']=paid()
                 record('candidate',row)
                 if parent is None:
@@ -234,7 +302,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
         failure=str(exc)
         stop='search error'
     result=dict(best=best,paid_s=paid(),stop=stop,failure=failure,
-                budget_s=budget_s,workers=workers,last_target_ms=target if 'target' in locals() else None)
+                budget_s=budget_s,workers=workers,best_same_time_margin=best_margin,last_target_ms=target if 'target' in locals() else None)
     tmp=output/'run-summary.json.tmp'
     with tmp.open('x',encoding='utf-8') as stream:
         json.dump(result,stream,indent=2,allow_nan=False)
@@ -258,16 +326,16 @@ def main():
     parser.add_argument('--direction',choices=('clockwise',),required=True)
     parser.add_argument('--route-id')
     parser.add_argument('--budget-s',type=float,default=600.)
+    parser.add_argument('--workers',type=int,default=1,help='native evaluation workers (parallel within a candidate, not BLAS threads)')
     parser.add_argument('--resume-witness',type=Path,help='freshly verify and continue a saved orbit from this map and native model')
-    parser.add_argument('--workers',type=int,default=1,
-                        help='native evaluation workers (1 to 16; default 1)')
+    parser.add_argument('--adaptive-phases',action='store_true',help='experimental automatic speed and fixed-clock margin exploration')
     args=parser.parse_args()
     import yaml
     md=args.map.resolve(strict=True)
     cfg=yaml.safe_load(md.read_text())
     image=(md.parent/cfg['image']).resolve(strict=True)
     return run(args.repo_root.resolve(strict=True),image,md,args.output_dir,
-               args.direction,args.route_id,args.budget_s,args.resume_witness,args.workers)
+               args.direction,args.route_id,args.budget_s,args.resume_witness,args.workers,args.adaptive_phases)
 
 
 if __name__=='__main__':raise SystemExit(main())

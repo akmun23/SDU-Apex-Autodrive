@@ -66,8 +66,8 @@ def clearance(road,y):
     a=anchors(y)
     return finite(road.footprint(a[:,:2],a[:,2])).reshape(len(a))
 
-def wall_rows(d,y,c,road):
-    ids=np.flatnonzero(c<GUIDE)
+def wall_rows(d,y,c,road,guide=GUIDE):
+    ids=np.flatnonzero(c<guide)
     if not len(ids):return None
     a=anchors(y)[ids]
     grad=[]
@@ -83,8 +83,8 @@ def wall_rows(d,y,c,road):
     cols=(23*ii[:,None]+np.arange(23)).ravel()
     return sparse.csr_matrix((val.ravel(),(rows,cols)),shape=(len(ids),23*len(d)))
 
-def residual_vector(e,c):
-    return np.r_[(e/UNIT[:21]).ravel(),(c[c<GUIDE]-GUIDE)/.01]
+def residual_vector(e,c,guide=GUIDE):
+    return np.r_[(e/UNIT[:21]).ravel(),(c[c<guide]-guide)/.01]
 
 lo=np.full(23,-np.inf);hi=np.full(23,np.inf)
 rack=.52359877559829887308
@@ -128,7 +128,10 @@ def correction(A,f,lam,z,poll):
     return d.reshape(-1,23)*UNIT,dict(active_rack=int(np.sum(active.reshape(-1,23)[:,16]!=0)),
         inner_sweeps=it+1,inner_converged=converged,max_inner_clip=float(np.max(np.abs(unclipped-d))))
 
-def projection(z,model,road,poll,reserve):
+def projection(z,model,road,poll,reserve,*,clearance_goal=None):
+    guide=GUIDE if clearance_goal is None else clearance_goal
+    threshold=.05 if clearance_goal is None else clearance_goal
+    need(math.isfinite(guide) and guide>=.05,'clearance guide')
     assert admissible(z)
     z=z.copy();y=model.run(z);log=[];damping=1.e-7;why='bounded local stall'
     c=None
@@ -136,18 +139,18 @@ def projection(z,model,road,poll,reserve):
         poll()
         if c is None:
             c=clearance(road,y)
-        e=residual(z,y,road.winding);f=residual_vector(e,c)
+        e=residual(z,y,road.winding);f=residual_vector(e,c,guide)
         cost=float(f@f);err=float(np.max(abs(e)/model.scale))
         info=dict(iteration=len(log),max_scaled=err,cost=cost,min_probe_m=float(c.min()),
                   peak_coordinate=int(np.argmax(abs(e)/model.scale)%21))
         log.append(info)
-        if err<=1.e-10 and min(c)>=.05:
+        if err<=1.e-10 and min(c)>=threshold:
             why='target local residual'
             break
         if reserve():
             why='proof reserve'
             break
-        D=model.tangent(z,y);A=operator(D);W=wall_rows(D,y,c,road)
+        D=model.tangent(z,y);A=operator(D);W=wall_rows(D,y,c,road,guide)
         if W is not None:A=sparse.vstack((A,W),format='csr')
         accepted=False
         for reg in (damping,max(damping*1000.,1.e-4),max(damping*1.e5,.01)):
@@ -163,7 +166,7 @@ def projection(z,model,road,poll,reserve):
                 except RuntimeError:continue
                 try:
                     trial_c=clearance(road,value)
-                    trial=residual_vector(residual(v,value,road.winding),trial_c)
+                    trial=residual_vector(residual(v,value,road.winding),trial_c,guide)
                 except PoseDomainError:
                     info['out_of_scope_pose_trials']=info.get('out_of_scope_pose_trials',0)+1
                     continue

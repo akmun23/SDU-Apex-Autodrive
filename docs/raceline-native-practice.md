@@ -42,3 +42,24 @@ candidate at a time and the independent physical replay is unchanged. For
 repeatable throughput comparisons, use the same map, starting witness, budget,
 build and BLAS thread settings. Do not expect identical total search outcomes
 under a wall-clock budget, even with identical candidate arithmetic.
+
+## Adaptive speed and margin phases
+
+On clockwise Practice, add `--adaptive-phases` to test different timing
+allocations if the speed search stalls and to use remaining time for a
+fixed-clock clearance search. The default CLI retains the standard speed
+search. The adaptive mode never lowers the 50 mm requirement or changes
+the independent replay. Each accepted margin candidate is separately
+verified and stored without replacing the speed witness. See
+`best_same_time_margin` in the summary for the best separately saved
+margin candidate at the fastest clock, when one was verified.
+
+The reserved margin window is best-effort within the outer time limit;
+a native operation may delay a phase transition, and running out of
+candidate ideas may end the search early. A stopped branch is not proof
+of a minimum lap time. This mode does not pick slower laps by a weighted
+time/clearance trade-off.
+
+Use standard speed search if your only goal is the lowest lap time in a
+short, fixed budget. Spending part of that budget on clearance can leave
+the best speed witness slower than a speed-only run.
