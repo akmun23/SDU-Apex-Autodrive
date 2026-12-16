@@ -34,3 +34,6 @@ __pycache__/
 
 # Apex Studio workspace
 /studio-data/
+
+# Local optimizer search output
+/practice-native-*/
