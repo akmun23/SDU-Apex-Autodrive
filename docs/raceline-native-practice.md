@@ -35,7 +35,7 @@ python raceline_optimizer/optimizer_literal_cold.py \
   --budget-s 600
 ```
 
-Choose an unused output directory for each run. Logs report actual validated lap time, extra wall clearance above 50 mm, and the witness filename. A witness supplies input to a fresh independent 1 ms native replay. It provides neither an attestation nor a controller export. Proposals and close-but-unverified candidates do not replace the last verified line. A timed-out candidate is not evidence that the target is impossible.
+Choose an unused output directory for each run. Logs report actual validated lap time, extra wall clearance above 50 mm, and the witness filename. A witness supplies input to a fresh independent 1 ms native replay. It provides no attestation. Proposals and close-but-unverified candidates do not replace the last verified line. A timed-out candidate is not evidence that the target is impossible.
 
 The cloud release check derived a 4.867 s lap from the tracked Practice map in one autonomous run, with +0.98 mm above the 50 mm wall requirement. The proof completed after 582 s including native compilation. A separate fresh replay reproduced the full trajectory exactly. This is a result on Practice, not a guarantee of other maps, timing, or a global minimum.
 
@@ -53,6 +53,26 @@ result and stop reason when the process exits normally or handles an error.
 The time budget is elapsed seconds for the whole run, including build and
 replay, with a final proof reserve. A killed process may have a progress log
 and complete witnesses but no final summary.
+
+## Controller raceline CSV
+
+`optimizer_export.py` replays a witness afresh and writes one row per 1 ms tick of the
+verified lap to a new CSV (`s_m, x_m, y_m, psi_rad, kappa_radpm, body_forward_speed_mps,
+acceleration_mps2, d_left_m, d_right_m`). It uses the map, route and native build that wrote the
+witness and refuses any other, and it never replaces an existing file. The trace is not smoothed.
+Heading and curvature come from neighbouring trace points, acceleration from the speed samples
+and the side distances from the map.
+
+```bash
+python raceline_optimizer/optimizer_export.py \
+  --map f1tenth_planning/maps/practice.yaml --direction clockwise \
+  --witness practice-native-run-01/practice-orbit-4815.npz \
+  --native-cache practice-native-run-01/native-cache \
+  --output practice-4815.csv
+```
+
+The CSV is the same format that Studio lists under **Maps & lines**. Passing the replay does not show
+that the controller tracks the line: run a Simulator trial.
 
 ## Parallel native evaluation
 

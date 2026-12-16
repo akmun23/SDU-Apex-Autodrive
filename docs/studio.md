@@ -115,10 +115,15 @@ Unity lap times.
    Reopen the job log in **Jobs** or select the search again under **Search runs**.
    **Raceline on the map** draws the path of the best verified witness on the search's map,
    coloured by planned speed. Choose another verified witness to compare. The path comes from the
-   witness's stored knot states, so it is the replay input, not a controller export.
+   witness's stored knot states.
 5. **Continue from best** or **Continue** selects a witness for another search. Review the map and
    budget, then choose **Start search**. Each run has its own directory. **Download** saves a witness
-   for fresh replay. Witnesses provide neither controller exports nor attestations.
+   for fresh replay. Witnesses provide no attestation.
+6. **Export raceline** replays a verified witness once more and adds its controller raceline CSV to
+   **Maps & lines** as a candidate named `optimizer-<first 8 hex of the witness SHA-256>`. Choose
+   **Use in simulator** in the result to select it for a trial. For a command-line search, Studio
+   uses the map chosen under **Search setup**, so it must match the one searched. Exporting waits
+   for a running Unity trial, and the first export compiles the vehicle model (about 15 s).
 
 To inspect [command-line searches](raceline-native-practice.md), copy each output directory directly
 into `optimizer-searches/` or the workspace root. Keep `run.jsonl`, any `run-summary.json` and the NPZ

@@ -11,10 +11,10 @@ import { field, number, select } from '../ui/form.js';
 import { kpi } from '../ui/kpi.js';
 import { logview } from '../ui/logview.js';
 import { table } from '../ui/table.js';
-import { toBase64 } from './maps-model.js';
+import { detailHref, toBase64 } from './maps-model.js';
 import { referenceLayer } from './runs/common.js';
 import {
-  describeSearch, fixed, lapProgress, lineUrl, margin, phaseLabels, searchDelay, seedKey, seedLabel, shownWitness, startBody,
+  describeSearch, exportBody, fixed, lapProgress, lineUrl, margin, phaseLabels, searchDelay, seedKey, seedLabel, shownWitness, startBody,
   verifiedWitnesses,
 } from './optimizer-model.js';
 
@@ -124,11 +124,12 @@ export default function optimizer({ signal, setTitle }) {
   const lineHost = h('div');
   const racelineCard = card({ title: 'Raceline on the map', subtitle: 'Path of a verified witness, coloured by planned speed. Pick another verified witness to compare.',
     body: h('div', { class: 'opt-stack' }, field({ label: 'Witness', input: lineChoice }), lineStatus, lineHost) });
+  const exported = h('p', { class: 'opt-note', role: 'status', hidden: true });
   const results = h('div', { class: 'opt-stack', hidden: true }, header, metrics, chart.el, racelineCard,
     card({ title: 'Candidates', subtitle: 'Extra clearance is measured above the 50 mm wall requirement. A timeout leaves the target’s feasibility open.',
       body: candidates }),
-    card({ title: 'Witnesses', subtitle: 'Each witness is input to a fresh replay. It provides neither a controller export nor an attestation. Verification requires a matching log entry and file hash.',
-      body: witnesses }), output);
+    card({ title: 'Witnesses', subtitle: 'Each witness is input to a fresh replay. Export raceline replays it again and writes the controller CSV for the Simulator. Verification requires a matching log entry and file hash.',
+      body: h('div', { class: 'opt-stack' }, exported, witnesses) }), output);
   const el = h('div', { class: 'opt-page opt-stack' },
     h('header', { class: 'page-heading' }, h('h1', null, 'Optimizer'),
       h('p', { class: 'secondary' }, 'Find faster laps in the offline source model. Unity lap times come from Simulator trials.')),
@@ -221,6 +222,29 @@ export default function optimizer({ signal, setTitle }) {
     }
   }
 
+  function exportButton(run, row) {
+    const trigger = button({ label: 'Export raceline', size: 'small', onclick: () => exportLine(run, row, trigger) });
+    return trigger;
+  }
+
+  async function exportLine(run, row, trigger) {
+    trigger.disabled = true;
+    exported.hidden = false;
+    exported.replaceChildren(`Replaying ${row.witness} and writing its raceline…`);
+    try {
+      const { raceline } = await api.post(`${base}/${encodeURIComponent(run)}/export`,
+        exportBody(row, current.map_id ? undefined : map.value));
+      exported.replaceChildren(`Added ${raceline.name} to Maps & lines as a candidate. `,
+        h('a', { href: `#/sim?raceline=${encodeURIComponent(raceline.id)}` }, 'Use in simulator'), ' · ',
+        raceline.map_id ? h('a', { href: detailHref(raceline.map_id, [raceline.id]) }, 'Open in Maps & lines') : null);
+    } catch (reason) {
+      exported.replaceChildren(reason.status === 409 && reason.message.includes('already exists')
+        ? `${row.witness} was exported before. Find it in Maps & lines or the Simulator.` : reason.message);
+    } finally {
+      trigger.disabled = false;
+    }
+  }
+
   async function stop(id) {
     stopping = id;
     render(current);
@@ -285,6 +309,7 @@ export default function optimizer({ signal, setTitle }) {
           ok ? badge('Verified', 'ok') : badge('Unverified', 'warn') }, lap, extra, proof,
         { key: 'actions', label: 'Actions', sortable: false, render: (_, row) => h('div', { class: 'opt-actions' },
           row.verified ? button({ label: 'Continue', size: 'small', onclick: () => resume(row) }) : null,
+          row.verified ? exportButton(id, row) : null,
           row.witness_sha ? h('a', { href: `${base}/${encodeURIComponent(id)}/witness/${encodeURIComponent(row.witness)}`,
             download: row.witness }, 'Download') : 'File unavailable or over size limit') },
       ],

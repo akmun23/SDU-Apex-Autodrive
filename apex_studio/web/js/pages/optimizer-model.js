@@ -54,6 +54,8 @@ export function shownWitness(run, picked) {
   return rows.find((row) => row.witness === picked) ?? rows.find((row) => row.witness === run.best?.witness) ?? null;
 }
 
+export const exportBody = (row, map) => ({ witness: row.witness, witness_sha: row.witness_sha, ...(map ? { map_id: map } : {}) });
+
 export const lineUrl = (run, row) =>
   `/api/optimizer/${encodeURIComponent(run)}/line/${encodeURIComponent(row.witness)}?sha=${row.witness_sha}`;
 

@@ -13,10 +13,11 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import uuid
 
-from raceline_optimizer.ros_map_io import decode_pgm, read_ros_yaml
+from raceline_optimizer.ros_map_io import MAX_PGM, MAX_YAML, decode_pgm, read_ros_yaml
 
 from ..maps import decode_upload
 from ..optimizer import ACTIVE, OptimizerObserver, WITNESS, WITNESS_LIMIT, receipt, witness_line
@@ -25,6 +26,8 @@ from ..server import Response, Router
 
 BASE = "/api/optimizer"
 SCRIPT = REPO / "raceline_optimizer/optimizer_literal_cold.py"
+EXPORT = REPO / "raceline_optimizer/optimizer_export.py"
+EXPORT_TIMEOUT_S = 300
 ENV = dict(OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
 ROOT = Path(OPTIMIZER_DIR)
 MAX_WORKERS = 16  # raceline_optimizer/optimizer_literal_cold.py --workers
@@ -147,6 +150,59 @@ class Optimizer:
         except ValueError as error:
             raise ApiError(422, "witness_unreadable", "This witness has no readable raceline.") from error
 
+    def _frozen_map(self, ident):
+        """The catalog map as canonical `map.pgm` and `map.yaml` bytes, which define replay identity."""
+        try:
+            item, image, yaml = self.maps.optimizer_input(ident)
+            _, image = decode_pgm(image)
+            config = dict(read_ros_yaml(yaml), image="map.pgm")
+            yaml = (json.dumps(config, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode()
+        except ValueError as error:
+            raise ApiError(400, "invalid_map", str(error)) from error
+        return item, image, yaml
+
+    def export(self, ident, body):
+        """Replay a verified witness afresh and add its controller raceline to the workspace candidates."""
+        if (not isinstance(body, dict) or not {"witness", "witness_sha"} <= set(body) <= {"witness", "witness_sha", "map_id"}
+                or not all(isinstance(v, str) for v in body.values())):
+            raise ApiError(400, "invalid_export", "Choose a verified witness.")
+        if any(j["kind"] == "trial" and j["state"] in ACTIVE for j in self.jobs.list()):
+            raise ApiError(409, "resource_busy", "Wait for the Unity trial to finish or stop it from Jobs.")
+        data = self.witness(ident, body["witness"], body["witness_sha"])
+        bundle, folder = next((path, out) for key, path, out, _ in _runs(self.workspace) if key == ident)
+        preflight()
+        cache = self.workspace / ROOT / ".native-cache"
+        cache.mkdir(mode=0o700, exist_ok=True)
+        with tempfile.TemporaryDirectory() as scratch:
+            work = Path(scratch)
+            (work / "witness.npz").write_bytes(data)
+            if bundle == folder:  # a command-line search carries no map: use the one chosen
+                if not isinstance(body.get("map_id"), str):
+                    raise ApiError(400, "invalid_map", "Choose the map this witness was searched on.")
+                _, image, yaml = self._frozen_map(body["map_id"])
+            else:
+                try:
+                    image, yaml = (read_bounded(self.workspace, str(bundle / name), limit, follow_links=False)
+                                   for name, limit in (("map.pgm", MAX_PGM), ("map.yaml", MAX_YAML)))
+                except (ApiError, OSError) as error:
+                    raise ApiError(409, "map_missing", "The frozen map of this search is unavailable.") from error
+            (work / "map.pgm").write_bytes(image)
+            (work / "map.yaml").write_bytes(yaml)
+            try:
+                result = subprocess.run(
+                    [sys.executable, str(EXPORT), "--map", str(work / "map.yaml"), "--direction", "clockwise",
+                     "--witness", str(work / "witness.npz"), "--native-cache", str(cache), "--output", str(work / "line.csv")],
+                    cwd=REPO, env={**os.environ, **ENV}, capture_output=True, text=True, errors="replace",
+                    timeout=EXPORT_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                raise ApiError(504, "export_timeout", "The replay took too long. Try again.") from None
+            if result.returncode:
+                reason = (result.stderr.strip() or "Export failed.").splitlines()[-1]
+                raise ApiError(422, "export_failed", reason)
+            csv = (work / "line.csv").read_text()
+        name = f'optimizer-{body["witness_sha"][:8]}'
+        return self.maps.import_raceline(dict(name=name, kind="candidates", csv=csv))
+
     def start(self, body):
         budget, direction, ident = body.get("budget_s", 600), body.get("direction"), body.get("map_id")
         workers = body.get("workers", 1)
@@ -173,14 +229,7 @@ class Optimizer:
                 raise ApiError(400, "invalid_resume", "Choose a verified witness.")
             seed = self.witness(resume["run"], resume["witness"], resume["witness_sha"])
             source = f'{resume["run"]}/{resume["witness"]}'
-        try:
-            item, image, yaml = self.maps.optimizer_input(ident)
-            # Freeze the map with the same canonical filename and bytes used for replay identity.
-            _, image = decode_pgm(image)
-            config = dict(read_ros_yaml(yaml), image="map.pgm")
-            yaml = (json.dumps(config, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode()
-        except ValueError as error:
-            raise ApiError(400, "invalid_map", str(error)) from error
+        item, image, yaml = self._frozen_map(ident)
         preflight()
         search = uuid.uuid4().hex
         folder = ROOT / search
@@ -216,5 +265,6 @@ def register(router: Router):
     router.add("POST", BASE + "/start", lambda app, req: Response.json(app.optimizer.start(req.body), 202),
                body_limit=WITNESS_LIMIT * 4 // 3 + 4096)
     router.add("GET", BASE + "/<id>/witness/<name>", _download)
+    router.add("POST", BASE + "/<id>/export", lambda app, req: app.optimizer.export(req.params["id"], req.body))
     router.add("GET", BASE + "/<id>/line/<name>", lambda app, req: app.optimizer.line(
         req.params["id"], req.params["name"], req.query.get("sha")))

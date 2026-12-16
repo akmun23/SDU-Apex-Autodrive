@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { describeSearch, lapProgress, lineUrl, searchDelay, seedKey, seedLabel, shownWitness, startBody } from '../js/pages/optimizer-model.js';
+import { describeSearch, exportBody, lapProgress, lineUrl, searchDelay, seedKey, seedLabel, shownWitness, startBody } from '../js/pages/optimizer-model.js';
 
 test('distinguishes preparation, search errors, stopped jobs and missing evidence', () => {
   assert.match(describeSearch({ phase: 'starting' }), /proposing a lap/);
@@ -49,5 +49,7 @@ test('draws the picked verified witness, else the best one', () => {
   assert.equal(shownWitness(run, 'a.npz').witness, 'a.npz');
   assert.equal(shownWitness(run, 'c.npz').witness, 'b.npz');
   assert.equal(shownWitness({ witnesses: [rows[2]], best: null }, 'c.npz'), null);
+  assert.deepEqual(exportBody(rows[0]), { witness: 'a.npz', witness_sha: 'aa' });
+  assert.deepEqual(exportBody(rows[0], 'practice'), { witness: 'a.npz', witness_sha: 'aa', map_id: 'practice' });
   assert.equal(lineUrl('workspace:x', rows[0]), '/api/optimizer/workspace%3Ax/line/a.npz?sha=aa');
 });

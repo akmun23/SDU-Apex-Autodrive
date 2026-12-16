@@ -287,3 +287,69 @@ def test_verified_witness_line_for_the_map(app, tmp_path):
     (folder / "run.jsonl").write_text(line(dict(ATTEMPT, verified=dict(PROOF, witness_sha=hashlib.sha256(DATA).hexdigest()))))
     status, _, body = local_request(app, "GET", f"/api/optimizer/workspace:cli/line/{FILE}?sha={hashlib.sha256(DATA).hexdigest()}")
     assert status == 422 and "readable raceline" in body.decode()
+
+
+CSV = "# s_m,x_m,y_m,psi_rad,kappa_radpm,body_forward_speed_mps,acceleration_mps2,d_left_m,d_right_m\n" + "".join(
+    f"{s / 10},{x},{y},0,0,4,0,1,1\n" for s, (x, y) in enumerate([(0, 0), (1, 0), (2, 0), (2, 1), (1, 1)]))
+
+
+def export_post(app, ident, body):
+    raw = json.dumps(body).encode()
+    headers = {"Content-Type": "application/json", "Content-Length": str(len(raw)),
+               "Origin": "http://127.0.0.1:8700", "X-Apex-Token": app.token}
+    status, _, data = local_request(app, "POST", f"/api/optimizer/{ident}/export", headers, raw)
+    return status, json.loads(data)
+
+
+@pytest.fixture
+def exporter(monkeypatch):
+    calls = []
+
+    def run(argv, **_):
+        calls.append(argv)
+        flags = dict(zip(argv[2::2], argv[3::2]))
+        assert Path(flags["--map"]).read_bytes() and Path(flags["--witness"]).read_bytes() == DATA
+        Path(flags["--output"]).write_text(CSV)
+        return SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr(optimizer.subprocess, "run", run)
+    return calls
+
+
+def test_export_creates_a_simulator_raceline_from_a_verified_witness(app, tmp_path, exporter):
+    ident = request(app, INPUT, status=202)["id"]
+    out = tmp_path / optimizer.ROOT / ident / "output"
+    out.mkdir()
+    (out / FILE).write_bytes(DATA)
+    sha = hashlib.sha256(DATA).hexdigest()
+    (out / "run.jsonl").write_text(line(dict(ATTEMPT, verified=dict(PROOF, witness_sha=sha))))
+    status, result = export_post(app, ident, dict(witness=FILE, witness_sha=sha))
+    assert status == 200 and result["raceline"]["group"] == "candidates"
+    assert result["raceline"]["name"] == f"Optimizer-{sha[:8]}"
+    assert (tmp_path / "racelines/candidates" / f"optimizer-{sha[:8]}.csv").read_text() == CSV
+    assert exporter[0][1] == str(optimizer.EXPORT) and "--direction" in exporter[0]
+    assert export_post(app, ident, dict(witness=FILE, witness_sha=sha))[0] == 409
+    assert len(exporter) == 2
+
+
+def test_export_rejects_unverified_witnesses_missing_maps_and_failures(app, tmp_path, exporter, monkeypatch):
+    folder = tmp_path / "cli"
+    folder.mkdir()
+    (folder / FILE).write_bytes(DATA)
+    sha = hashlib.sha256(DATA).hexdigest()
+    (folder / "run.jsonl").write_text(line(dict(ATTEMPT, verified=dict(PROOF, witness_sha=sha))))
+    ident = "workspace:cli"
+    assert export_post(app, ident, dict(witness=FILE, witness_sha="0" * 64, map_id="practice"))[0] == 409
+    assert export_post(app, ident, dict(witness=FILE))[0] == 400
+    assert export_post(app, ident, dict(witness=FILE, witness_sha=sha, map_id="practice", extra=1))[0] == 400
+    assert export_post(app, ident, dict(witness=FILE, witness_sha=sha))[0] == 400
+    assert export_post(app, ident, dict(witness=FILE, witness_sha=sha, map_id="nowhere"))[0] == 400
+    assert not exporter
+    app.jobs.list.return_value = [dict(kind="trial", state="running")]
+    assert export_post(app, ident, dict(witness=FILE, witness_sha=sha, map_id="practice"))[0] == 409
+    app.jobs.list.return_value = []
+    monkeypatch.setattr(optimizer.subprocess, "run", lambda *a, **k: SimpleNamespace(
+        returncode=1, stderr="Traceback\nValueError: witness is from a different declared map, route, or native plant\n"))
+    status, result = export_post(app, ident, dict(witness=FILE, witness_sha=sha, map_id="practice"))
+    assert status == 422 and "different declared map" in result["error"]["message"]
+    assert not list((tmp_path / "racelines/candidates").glob("*.csv"))
