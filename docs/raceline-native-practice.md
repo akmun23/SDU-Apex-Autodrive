@@ -70,3 +70,12 @@ Practice continuation heuristic reserves time for other schedules and
 margin work rather than immediately attempting a larger cut. Longer
 adaptive resumes, cold starts, and the standard mode keep their original
 first target.
+
+When the primary adaptive speed path reaches a candidate whose local
+transitions pass but the independent replay rejects the recursive seam,
+it can try a short correction using the full unreset 1 ms trajectory if
+time remains. The correction retains the literal lap clock. It does not
+change any proof tolerance or track requirement; a corrected candidate
+has to pass the same independent verification before it becomes the next
+speed witness. Compare the measured wall margin with the prior line, as
+closure correction can change the margin even while improving lap time.

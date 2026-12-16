@@ -25,6 +25,7 @@ from optimizer_spatial_proposal import propose
 from optimizer_periodic_replay import SCALES
 from optimizer_route_contract import ordered_crossings
 from optimizer_variable_witness import load_fixture,make_fixture,save_fixture
+from optimizer_exact_seam import rescue_recursive_seam
 from optimizer_phase_search import fingerprint,polish_margin,search_floor
 
 def seed(profile,target,dynamics,lim):
@@ -273,6 +274,15 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                         checked=plant.prove(witness,authority,poll=poll)
                     except (ValueError,RuntimeError) as err:
                         row['refused']=str(err)
+                        if (adaptive_phases and isinstance(err,ValueError)
+                                and str(err)=='recursive seam' and speed_limit-paid()>=5.):
+                            rescued=rescue_recursive_seam(plant,authority,road,witness,poll,
+                                                          record,seconds=speed_limit-paid())
+                            if rescued is not None:
+                                witness,checked=rescued
+                                q=np.column_stack((witness.knots[:-1],witness.commands))
+                                row['initial_proof_refusal']=row.pop('refused')
+                                row['repaired_recursive_seam']=True
                 proof_paid=paid()
                 if checked is not None and proof_paid<=budget_s:
                     best=save_proof(witness,checked);best_margin=None
