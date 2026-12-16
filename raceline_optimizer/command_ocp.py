@@ -208,7 +208,8 @@ def save_json_checkpoint(path, value):
     finally: os.close(directory)
 
 
-def production_command_map(repo: Path, build: Path):
+def production_command_library(repo: Path, build: Path):
+    """Build the existing C++ optimizer ABI and return its path and source digest."""
     repo, build = Path(repo).resolve(), Path(build).resolve()
     files = [repo/'f1tenth_mpc/src/unity_source_plant.cpp',
              repo/'f1tenth_mpc/src/unity_source_plant_c.cpp',
@@ -227,7 +228,12 @@ def production_command_map(repo: Path, build: Path):
             '-I'+str(repo/'f1tenth_mpc/include'),
             str(files[0]), str(files[1]), str(files[4]), '-o', str(temporary)], check=True)
         os.replace(temporary, library)
-    return ca.external('sdu_command_step', str(library)), digest.hexdigest()
+    return library, digest.hexdigest()
+
+
+def production_command_map(repo: Path, build: Path):
+    library, digest = production_command_library(repo, build)
+    return ca.external('sdu_command_step', str(library)), digest
 
 
 def clearance_interpolant(grid):
