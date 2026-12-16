@@ -43,7 +43,8 @@ def polish_margin(reference,verified,plant,authority,road,poll,budget,emit,store
         outcome='resolved'
         try:
             if family=='rigid':
-                witness=rigid_margin_candidate(anchor,check,road.footprint,road.gates,margin_poll)
+                witness=rigid_margin_candidate(anchor,check,road.footprint,road.gates,margin_poll,
+                                               time_left=lambda:deadline-time.monotonic()-1.6)
             else:
                 q=np.column_stack((anchor.knots[:-1],anchor.commands))
                 kernel=LiteralPrefixKernel(ca,plant.library,anchor.ticks,SCALES,
