@@ -30,36 +30,32 @@ def polish_margin(reference,verified,plant,authority,road,poll,budget,emit,store
     best=None
     gain=.50
     family='rigid'
-    retry=None
     while True:
         started=time.monotonic()
         left=end-started
-        if left<5.:
+        if left<=2.:
             return best,'budget exhausted'
-        deadline=min(end,started+(8. if family=='rigid' else 35.))
         def margin_poll():
             poll()
-            if time.monotonic()>=deadline:
+            if time.monotonic()>=end:
                 raise TimeoutError('fixed-clock margin reserve')
         goal=check['extra_mm']+gain
         outcome='resolved'
-        resume_q=None
+        solver_stop=None
         try:
             if family=='rigid':
                 witness=rigid_margin_candidate(anchor,check,road.footprint,road.gates,margin_poll,
-                                               time_left=lambda:deadline-time.monotonic()-1.6)
+                                               time_left=lambda:end-time.monotonic()-1.6)
             else:
-                q=retry if retry is not None else np.column_stack((anchor.knots[:-1],anchor.commands))
+                q=np.column_stack((anchor.knots[:-1],anchor.commands))
                 kernel=LiteralPrefixKernel(plant.library,anchor.ticks,workers=workers)
-                start_q=q
                 q,info=projection(q,kernel,road,margin_poll,
-                                  lambda:time.monotonic()>=deadline-2.,
+                                  lambda:time.monotonic()>=end-2.,
                                   clearance_goal=.05+goal*.001)
                 witness=None
-                if info['solver']=='proof reserve':
+                solver_stop=info['solver']
+                if solver_stop=='proof reserve':
                     outcome='censored'
-                    if not np.array_equal(q,start_q):
-                        resume_q=q
                 if info['last_defect']<=1.e-5:
                     witness=make_fixture(anchor.ticks,q[:,21:],cycle(q,road.winding),
                                         winding=anchor.winding,map_sha256=anchor.map_sha256,
@@ -77,26 +73,25 @@ def polish_margin(reference,verified,plant,authority,road,poll,budget,emit,store
                     outcome='proved'
         except TimeoutError:
             outcome='censored'
+            solver_stop='outer margin deadline'
         except (ValueError,RuntimeError) as err:
             if outcome!='censored':
                 outcome='invalid'
             emit('candidate_refusal',dict(target_ms=sum(reference.ticks),reason=str(err)))
         emit('margin_retry',dict(outcome=outcome,seconds=time.monotonic()-started,
                                  family=family,guide_extra_mm=goal,extra_mm=check['extra_mm'],
-                                 continued=retry is not None))
+                                 solver_stop=solver_stop))
         if family=='dynamic-clearance':
             if outcome=='proved':
-                retry=None
                 gain=min(2.,gain*1.35)
+            elif outcome=='censored':
+                return best,'outer budget censored margin attempt'
             elif gain>.125:
-                retry=None
                 gain=max(.125,gain*.5)
             elif outcome=='resolved':
                 return best,'smallest tested margin goal returned no verified gain'
             elif outcome=='invalid':
                 return best,'margin attempt invalid'
-            elif retry is None and resume_q is not None and end-time.monotonic()>=5.:
-                retry=resume_q
             else:
                 return best,'margin attempt censored'
         family='dynamic-clearance'
@@ -110,17 +105,13 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
     used={ordinary_clock} if ordinary_clock is not None else set()
     parents={seed_row:(reference,verified)}
 
-    def attempt(parent, excluded, cap):
+    def attempt(parent, excluded):
         started=time.monotonic()
-        stop=min(started+cap,started+remaining()-1.)
+
         def arm_poll():
             poll()
-            if time.monotonic()>=stop:
+            if remaining()<=0.:
                 raise TimeoutError('speed attempt reserve')
-        def solve_poll():
-            poll()
-            if time.monotonic()>=stop-1.:
-                raise TimeoutError('speed projection reserve')
         old,_=parents[parent]
         q=np.column_stack((old.knots[:-1],old.commands))
         raw=ca.external('sdu_command_prefix',str(plant.library))
@@ -133,12 +124,11 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
         excluded.add(key)
         kernel=LiteralPrefixKernel(plant.library,N,workers=workers)
         z=condition(z,N,kernel.raw,arm_poll)
-        z,info=projection(z,kernel,road,solve_poll,
-                            lambda:remaining()<=2 or time.monotonic()>=stop-1.)
+        z,info=projection(z,kernel,road,arm_poll,lambda:remaining()<=2.)
         defect=info['last_defect']
         checked=None
         outcome='censored' if info['solver']=='proof reserve' else 'resolved'
-        if defect<=1.e-5 and time.monotonic()<stop and remaining()>1.:
+        if defect<=1.e-5 and remaining()>0.:
             trial=make_fixture(N,z[:,21:],cycle(z,road.winding),winding=old.winding,
                               map_sha256=old.map_sha256,route_sha256=old.route_sha256,
                               model_sha256=old.model_sha256)
@@ -157,15 +147,15 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
         store_speed(trial,checked)
         return trial,checked
 
-    def safe_attempt(parent, excluded, cap):
+    def safe_attempt(parent, excluded):
         try:
-            return attempt(parent,excluded,cap)
+            return attempt(parent,excluded)
         except TimeoutError:
             emit('speed_retry',dict(target_ms=target,parent=parent,outcome='censored'))
             return None
 
     left=remaining()
-    if left<6.:
+    if left<=2.:
         return None,None
     emit('phase',dict(phase='margin',reason='one-tick speed attempt stalled',lap_ms=fastest_ms,
                       speed_attempt_seconds=ordinary_paid,speed_attempt_censored=censored))
@@ -180,16 +170,16 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
         digest=hashlib.sha256(np.asarray(margin[1]['trace'],dtype='<f8').tobytes()).hexdigest()
         parents[digest]=margin
         if digest!=seed_row:
-            choices.append(digest)
-    cap=min(35.,(remaining()-5.)/len(choices))
-    if cap<5.:
+            choices.insert(0,digest)
+    if remaining()<=2.:
         return None,margin
     emit('phase',dict(phase='speed',reason=stop,lap_ms=fastest_ms,arms=len(choices)))
-    # Exactly one probe per parent with equal per-arm budget. Keep both verified
-    # parent witnesses and pick the stronger margin if both faster trials pass.
-    results=[]
+    # Try the wider parent first, then the original only if time remains.
+    # Neither live solve is cut short to reserve time for the other.
     for parent in choices:
-        trial=safe_attempt(parent,set(used),cap)
+        if remaining()<=2.:
+            break
+        trial=safe_attempt(parent,set(used))
         if trial is not None:
-            results.append(trial)
-    return (max(results,key=lambda t:t[1]['extra_mm']) if results else None),margin
+            return trial,margin
+    return None,margin

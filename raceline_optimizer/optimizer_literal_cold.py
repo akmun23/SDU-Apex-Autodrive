@@ -25,7 +25,7 @@ from optimizer_spatial_proposal import propose
 from optimizer_periodic_replay import STEER_MAX, TOL
 from optimizer_variable_witness import load_fixture,make_fixture,save_fixture
 from optimizer_exact_seam import rescue_recursive_seam
-from optimizer_phase_search import fingerprint,polish_margin,search_floor
+from optimizer_phase_search import fingerprint,search_floor
 
 def seed(profile,target,dynamics,lim):
     X=profile[:,:2]
@@ -138,10 +138,14 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
     floor_clock=None
     floor_paid=1.e-6
     floor_censored=False
+    last_margin_stop=None
     failure=None
     stop='search exhausted'
     log_path=output/'run.jsonl'
     def record(event,value):
+        nonlocal last_margin_stop
+        if event=='margin_stop':
+            last_margin_stop=value['reason']
         line=json.dumps(dict(event=event,**value),allow_nan=False)
         with log_path.open('a',encoding='utf-8') as stream:
             stream.write(line+'\n')
@@ -209,20 +213,9 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 best=save_proof(rec,proof)
                 best['proof_paid_s']=proof_paid
                 record('resume',dict(baseline=best,target_ms=target))
-            for _ in range(50):
+            while True:
                 begin=paid()
-                # Save time for clearance at a good verified speed even when
-                # speed search stays productive all the way to the deadline.
-                margin_window=min(62.,max(0.,budget_s*.20))
-                if (accepted_witness is not None
-                        and budget_s>=95. and margin_window+6>budget_s-begin>=12.):
-                    record('phase',dict(phase='margin',reason='reserved end-of-run margin polish',
-                                        lap_ms=sum(accepted_witness.ticks)))
-                    polish_margin(accepted_witness,accepted_proof,plant,authority,road,poll,
-                                  budget_s-paid()-3.,record,save_margin,workers)
-                    stop='final fixed-clock margin phase'
-                    break
-                if begin>=budget_s-6:
+                if begin>=budget_s-2.:
                     stop='search budget reserve'
                     break
                 if cut<1:
@@ -230,12 +223,15 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                         stop='smallest literal cut exhausted'
                         break
                     target=sum(accepted_witness.ticks)-1
+                    last_margin_stop=None
                     improved,_=search_floor(accepted_witness,accepted_proof,best['trace_sha'],
                                             floor_clock,floor_paid,floor_censored,
                                             plant,authority,road,poll,lambda:budget_s-paid(),
                                             record,save_margin,save_speed,workers)
                     if improved is None:
-                        stop='no further proof in tested speed and margin candidates'
+                        stop=(last_margin_stop if last_margin_stop in (
+                            'budget exhausted','outer budget censored margin attempt','margin attempt invalid')
+                            else 'no further proof in tested speed and margin candidates')
                         break
                     accepted_witness,accepted_proof=improved
                     ns=accepted_witness.ticks
@@ -252,10 +248,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 k=LiteralPrefixKernel(plant.library,N,workers=workers)
                 z=condition(z,N,k.raw,poll)
                 solve_start=paid()
-                cap=35. if parent is None else (51. if cut<=80 else 45.)
-                reserve_margin=accepted_witness is not None and budget_s>=95.
-                speed_limit=budget_s-(margin_window+4. if reserve_margin else 2.)
-                q,info=projection(z,k,road,poll,reserve=lambda:paid()>=speed_limit or paid()-begin>=cap)
+                q,info=projection(z,k,road,poll,reserve=lambda:budget_s-paid()<=2.)
                 proof_start=paid()
                 row=dict(target_ms=target,cut_ms=cut,**info)
                 checked=None
@@ -268,9 +261,9 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                     except (ValueError,RuntimeError) as err:
                         row['refused']=str(err)
                         if (isinstance(err,ValueError)
-                                and str(err)=='recursive seam' and speed_limit-paid()>=5.):
+                                and str(err)=='recursive seam' and budget_s-paid()>=5.):
                             rescued=rescue_recursive_seam(plant,authority,road,witness,poll,
-                                                          record,seconds=speed_limit-paid())
+                                                          record,seconds=budget_s-paid())
                             if rescued is not None:
                                 witness,checked=rescued
                                 q=np.column_stack((witness.knots[:-1],witness.commands))
@@ -313,7 +306,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
         # from a valid search result in both terminal JSON and exit status.
         failure=str(exc)
         stop='search error'
-    result=dict(best=best,paid_s=paid(),stop=stop,failure=failure,
+    result=dict(best=preferred_result(best,best_margin),paid_s=paid(),stop=stop,failure=failure,
                 budget_s=budget_s,workers=workers,best_same_time_margin=best_margin,last_target_ms=target if 'target' in locals() else None)
     tmp=output/'run-summary.json.tmp'
     with tmp.open('x',encoding='utf-8') as stream:
@@ -328,6 +321,15 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
     record('complete',result)
     if failure is not None:return 2
     return 0 if best is not None else 1
+
+
+def preferred_result(speed,margin):
+    """Report the widest independently proved witness at the fastest clock."""
+    if (speed is not None and margin is not None
+            and round(speed['lap_s']*1000)==round(margin['lap_s']*1000)
+            and margin['extra_mm']>speed['extra_mm']):
+        return margin
+    return speed
 
 
 def main():

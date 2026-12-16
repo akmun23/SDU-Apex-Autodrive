@@ -50,6 +50,8 @@ the witness. The original witness is never modified.
 
 `run.jsonl` records progress, and `run-summary.json` records the best verified
 result and stop reason when the process exits normally or handles an error.
+At the fastest verified lap time, `best` points to the widest independently
+verified witness, if a better same-time margin was found.
 The time budget is elapsed seconds for the whole run, including build and
 replay, with a final proof reserve. A killed process may have a progress log
 and complete witnesses but no final summary.

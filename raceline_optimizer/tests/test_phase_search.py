@@ -17,7 +17,7 @@ class PhaseSearchTest(unittest.TestCase):
         t=[0.]
         def prove(w,*args,**kwargs):
             if expire_at=='proof' and t[0]==0.:
-                t[0]=23.
+                t[0]=150.1
                 return {'trace':np.ones((5,21)),'extra_mm':.2}
             return verifies(w,*args,**kwargs)
         plant=SimpleNamespace(library='unused',prove=prove)
@@ -27,16 +27,15 @@ class PhaseSearchTest(unittest.TestCase):
             return q,(1,3),dict(fingerprint=key)
         def margin(reference,verified,plant,authority,road,poll,budget,emit,store,workers):
             if new_margin is None:
-                next(defects)  # Account for the unsuccessful margin probe.
-                return None
+                return None,'smallest tested margin goal returned no verified gain'
             check=verifies(new_margin)
             store(new_margin,check)
-            return new_margin,check
+            return (new_margin,check),'smallest tested margin goal returned no verified gain'
 
         def projection(z,kernel,road,poll,reserve,**kwargs):
             d=next(defects)
             if expire_at=='projection' and t[0]==0.:
-                t[0]=21.5
+                t[0]=150.1
                 poll()
                 self.fail('inner projection exceeded phase reserve')
             return z,{'solver':'proof reserve' if d else 'target local residual','last_defect':d}
@@ -47,7 +46,7 @@ class PhaseSearchTest(unittest.TestCase):
              patch.object(s,'polish_margin',side_effect=margin), \
              patch.object(s,'cycle'),patch.object(s,'make_fixture',return_value='fast-witness'):
             return s.search_floor(self.base,self.verified,'a'*64,'weighted',1.,True,
-                plant,None,road,lambda:None,lambda:150.,
+                plant,None,road,lambda:None,lambda:150.-t[0],
                 lambda kind,row:self.events.append((kind,row)),
                 lambda w,p:self.stashed.append(w),lambda w,p:self.stashed.append(w),1)
     def test_margin_reopens_matched_speed_and_is_saved_first(self):
@@ -58,13 +57,13 @@ class PhaseSearchTest(unittest.TestCase):
             if w is candidate:return new_proof
             self.assertEqual(self.stashed,[candidate])
             return fast_proof
-        improved,margin=self.run_search(candidate,iter([.1,.1,0]),verify)
+        improved,margin=self.run_search(candidate,iter([0]),verify)
         self.assertEqual(improved,('fast-witness',fast_proof))
         self.assertIs(margin[0],candidate)
         self.assertIs(margin[1],new_proof)
-        self.assertEqual(self.calls,[{'weighted'},{'weighted','0'},{'weighted','0'}])
+        self.assertEqual(self.calls,[{'weighted'}])
         self.assertEqual([r['phase'] for k,r in self.events if k=='phase'],['margin','speed'])
-    def test_valid_speed_witness_survives_timeout_on_second_parent(self):
+    def test_first_proved_speed_witness_ends_paired_search(self):
         candidate=SimpleNamespace(**vars(self.base))
         new_proof={'trace':np.ones((6,21)),'extra_mm':1.3}
         fast_proof={'trace':np.ones((5,21)),'extra_mm':.2}
@@ -72,7 +71,7 @@ class PhaseSearchTest(unittest.TestCase):
             if w is candidate:return new_proof
             if 'fast-witness' in self.stashed:raise TimeoutError('budget while checking second parent')
             return fast_proof
-        improved,_=self.run_search(candidate,iter([.1,0,0]),verify)
+        improved,_=self.run_search(candidate,iter([0]),verify)
         self.assertEqual(self.stashed,[candidate,'fast-witness'])
         self.assertEqual(improved,('fast-witness',fast_proof))
 
@@ -81,20 +80,20 @@ class PhaseSearchTest(unittest.TestCase):
         self.assertIsNone(improved)
         self.assertIsNone(margin)
         phases=[r for k,r in self.events if k=='phase']
-        self.assertIn('not a lower bound',phases[0]['reason'])
+        self.assertEqual(phases[0]['phase'],'margin')
         self.assertEqual(phases[1]['phase'],'speed')
-        self.assertEqual(self.calls,[{'weighted'},{'weighted','0'},{'weighted','0','1'},{'weighted','0','1','2'}])
+        self.assertEqual(self.calls,[{'weighted'}])
     def test_completed_but_late_proof_is_not_published(self):
         improved,_=self.run_search(None,iter([0,.1,.1,.1,.1]),None,expire_at='proof')
         self.assertIsNone(improved)
         self.assertFalse(self.stashed)
-        self.assertEqual(self.events[0][1]['outcome'],'censored')
+        self.assertEqual([r for k,r in self.events if k=='speed_retry'][-1]['outcome'],'censored')
 
     def test_inner_projection_respects_arm_reserve(self):
         improved,_=self.run_search(None,iter([0,.1,.1,.1,.1]),None,expire_at='projection')
         self.assertIsNone(improved)
         self.assertFalse(self.stashed)
-        self.assertEqual(self.events[0][1]['outcome'],'censored')
+        self.assertEqual([r for k,r in self.events if k=='speed_retry'][-1]['outcome'],'censored')
 
     def test_margin_polish_promotes_more_than_once_without_changing_clock(self):
         road=SimpleNamespace(gates=[],footprint=None,winding=-1)
@@ -112,6 +111,7 @@ class PhaseSearchTest(unittest.TestCase):
             best=s.polish_margin(self.base,self.verified,plant,None,road,lambda:None,45.,
                   lambda *_:None,lambda w,p:self.stashed.append(p['extra_mm']),1)
         self.assertEqual(self.stashed,[1.3,1.7])
-        self.assertIs(best[0],stage2)
+        self.assertIs(best[0][0],stage2)
 
 if __name__=='__main__':unittest.main()
+
