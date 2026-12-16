@@ -45,11 +45,15 @@ under a wall-clock budget, even with identical candidate arithmetic.
 
 ## Adaptive speed and margin phases
 
-On clockwise Practice, the optimizer tests different timing allocations
-if speed search stalls and uses remaining time for a fixed-clock clearance
-search. It never lowers the 50 mm requirement or changes the independent
-replay. Each accepted margin candidate is separately
-verified and stored without replacing the speed witness. See
+On clockwise Practice, a stalled one-tick cut enters fixed-clock clearance
+search before retrying speed. Each verified gain becomes the next clearance
+starting point, within the remaining run budget. If an attempt stalls or
+times out, the search tries a smaller clearance increment when there is time.
+If the smallest tested increment resolves without an improvement, at most
+one speed probe is tried from each verified parent. A timed-out margin
+attempt is not treated as a plateau. The 50 mm requirement and independent
+replay are unchanged. Each accepted margin candidate is separately verified
+and stored without replacing the speed witness. See
 `best_same_time_margin` in the summary for the best separately saved
 margin candidate at the fastest clock, when one was verified.
 
