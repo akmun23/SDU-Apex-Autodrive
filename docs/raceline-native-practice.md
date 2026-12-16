@@ -1,6 +1,6 @@
 # Native Practice cold optimizer
 
-An opt-in, standalone Linux optimizer command. It starts from the supplied ROS map and never reads a prior raceline or witness. Only clockwise routes have been qualified. The existing optimizer, MPC, Studio, and Unity defaults remain unchanged.
+An opt-in, standalone Linux optimizer command. By default it starts from the supplied ROS map and does not read a prior raceline or witness. Only clockwise routes have been qualified. The existing optimizer, MPC, Studio, and Unity defaults remain unchanged.
 
 Requirements: the pinned Python dependencies in `raceline_optimizer/requirements.txt`, a C++17 `g++`, and the system GEOS C library with `GEOSPreparedDistance_r`. The first run builds the existing native plant into its new output directory. Keep that directory private.
 
@@ -18,3 +18,18 @@ python raceline_optimizer/optimizer_literal_cold.py \
 Choose a new output directory for each run. Logs report actual validated lap time, extra wall clearance above 50 mm, and the witness filename. A witness is input to a fresh independent 1 ms native replay, not an attestation or a controller export. Proposals and close-but-unverified candidates do not replace the last verified line. A timed-out candidate is not evidence that the target is impossible.
 
 The cloud release check derived a 4.867 s lap from the tracked Practice map in one autonomous run, with +0.98 mm above the 50 mm wall requirement. The proof completed after 582 s including native compilation. A separate fresh replay reproduced the full trajectory exactly. This is a result on Practice, not a guarantee of other maps, timing, or a global minimum.
+
+## Continue a verified run
+
+Rerun the same command with a new output directory and add
+`--resume-witness practice-native-run-01/practice-orbit-4815.npz` (use the actual
+filename from your earlier run). The optimizer independently replays the
+baseline before accepting it. Resume requires the same map, directed route,
+and native build identity, including compiler; use the same setup that wrote
+the witness. The original witness is never modified.
+
+`run.jsonl` records progress, and `run-summary.json` records the best verified
+result and stop reason when the process exits normally or handles an error.
+The time budget is elapsed seconds for the whole run, including build and
+replay, with a final proof reserve. A killed process may have a progress log
+and complete witnesses but no final summary.

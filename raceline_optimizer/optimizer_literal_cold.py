@@ -3,6 +3,9 @@ import argparse
 import hashlib
 import json
 import math
+import os
+import subprocess
+from zipfile import BadZipFile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,7 +24,7 @@ from optimizer_literal_kernel import LiteralPrefixKernel
 from optimizer_spatial_proposal import propose
 from optimizer_periodic_replay import SCALES
 from optimizer_route_contract import ordered_crossings
-from optimizer_variable_witness import make_fixture,save_fixture
+from optimizer_variable_witness import load_fixture,make_fixture,save_fixture
 
 def seed(profile,target,dynamics,lim):
     X=profile[:,:2]
@@ -89,7 +92,22 @@ def advance(previous,N,target,lim):
     z[:,22]=np.clip(z[:,22]+tf(z,np.asarray(ns)*.001)-tf(previous,dt),.001,1.)
     return (z,ns,0) if admissible(z) else None
 
-def run(repo,image,metadata,output,direction,selected_route_id,budget_s):
+def save_durable_witness(dst, witness):
+    """Publish a complete file exclusively; interruption cannot expose a partial witness."""
+    tmp=dst.with_suffix('.tmp')
+    try:
+        save_fixture(tmp,witness,scales=SCALES)
+        with tmp.open('rb') as stream:
+            os.fsync(stream.fileno())
+        os.link(tmp,dst)
+    finally:
+        tmp.unlink(missing_ok=True)
+    fd=os.open(dst.parent,os.O_RDONLY|os.O_DIRECTORY)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+
+
+def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_witness=None):
     start=time.monotonic()
     if not math.isfinite(budget_s) or not 1<=budget_s<=3600:
         raise ValueError('invalid wall clock budget')
@@ -99,35 +117,67 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s):
     def poll():
         if paid()>=budget_s:
             raise TimeoutError('native optional search budget exhausted')
-    poll()
-    authority=prepare_authority(image,metadata,direction=direction,selected_route_id=selected_route_id)
-    plant=NativeOrbit(repo,output/'native-cache')
-    lim=tire_seed.limits(repo)
-    grid=authority.grid
-    lo,hi=_FOOTPRINT_LOCAL.min(axis=0),_FOOTPRINT_LOCAL.max(axis=0)
-    body=tuple(map(float,(lo[0],hi[0],lo[1],hi[1])))
-    h,w=grid.image.shape
-    ii,jj=np.where(~grid.free)
-    sat=IndexedRoad(w,h,grid.resolution,grid.origin,grid.yaw,
-                    tuple((int(j),h-1-int(i)) for i,j in zip(ii,jj,strict=True)),body)
-    cross=lambda p:ordered_crossings(p,authority.route.gates)
     best=None
     failure=None
     stop='search exhausted'
+    log_path=output/'run.jsonl'
     def record(event,value):
-        print(json.dumps(dict(event=event,**value),allow_nan=False),flush=True)
+        line=json.dumps(dict(event=event,**value),allow_nan=False)
+        with log_path.open('a',encoding='utf-8') as stream:
+            stream.write(line+'\n')
+            stream.flush()
+        print(line,flush=True)
     try:
+        poll()
+        authority=prepare_authority(image,metadata,direction=direction,selected_route_id=selected_route_id)
+        plant=NativeOrbit(repo,output/'native-cache')
+        lim=tire_seed.limits(repo)
+        grid=authority.grid
+        lo,hi=_FOOTPRINT_LOCAL.min(axis=0),_FOOTPRINT_LOCAL.max(axis=0)
+        body=tuple(map(float,(lo[0],hi[0],lo[1],hi[1])))
+        h,w=grid.image.shape
+        ii,jj=np.where(~grid.free)
+        sat=IndexedRoad(w,h,grid.resolution,grid.origin,grid.yaw,
+                        tuple((int(j),h-1-int(i)) for i,j in zip(ii,jj,strict=True)),body)
+        cross=lambda p:ordered_crossings(p,authority.route.gates)
         with geos_footprint_session(grid.free,grid.resolution,grid.origin,grid.yaw,body) as wall:
             road=SimpleNamespace(winding=authority.route.winding,gates=authority.route.gates,footprint=wall)
-            profile,score,signature=propose(authority,wall,sat,lim,cross,poll,lambda:budget_s-paid())
-            record('proposal',dict(score=score,profile_sha=signature,paid_s=paid()))
-            proxy_ms=1000.*score
-            target=int(np.ceil(1.32*proxy_ms/50.))*50
-            cut=max(10,int(np.rint(target*.04/10.))*10)
-            parent=None;ns=None
+            if resume_witness is None:
+                profile,score,signature=propose(authority,wall,sat,lim,cross,poll,lambda:budget_s-paid())
+                record('proposal',dict(score=score,profile_sha=signature,paid_s=paid()))
+                proxy_ms=1000.*score
+                target=int(np.ceil(1.32*proxy_ms/50.))*50
+                cut=max(10,int(np.rint(target*.04/10.))*10)
+                parent=None;ns=None
+            else:
+                resume=Path(resume_witness)
+                rec=load_fixture(resume,expected_map=authority.map_digest,
+                    expected_route=authority.route.sha256,expected_model=plant.digest,
+                    expected_winding=authority.route.winding,scales=SCALES)
+                # Filename, tick count, and any prior log are never sufficient.
+                # Treat as a candidate until fresh replay succeeds.
+                proof=plant.prove(rec,authority,poll=poll)
+                proof_paid=paid()
+                poll()
+                ns=rec.ticks
+                parent=np.column_stack((np.asarray(rec.knots)[:-1],rec.commands))
+                cut=max(1,min(10,sum(ns)//1000))
+                target=sum(ns)-cut
+                dst=output/f'practice-orbit-{sum(ns)}.npz'
+                save_durable_witness(dst,rec)
+                best=dict(lap_s=proof['lap_s'],extra_mm=proof['extra_mm'],
+                    trace_sha=hashlib.sha256(np.asarray(proof['trace'],dtype='<f8').tobytes()).hexdigest(),
+                    witness=dst.name,witness_sha=hashlib.sha256(dst.read_bytes()).hexdigest(),
+                    proof_paid_s=proof_paid,paid_s=paid())
+                record('resume',dict(baseline=best,target_ms=target))
             for _ in range(50):
                 begin=paid()
-                if begin>=budget_s-6 or cut<1:break
+                if begin>=budget_s-6:
+                    stop='search budget reserve'
+                    break
+                if cut<1:
+                    stop='smallest literal cut exhausted'
+                    break
                 warm=advance(parent,ns,target,lim) if parent is not None else None
                 if warm is None and parent is not None:
                     cut//=2
@@ -152,7 +202,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s):
                 proof_paid=paid()
                 if checked is not None and proof_paid<=budget_s:
                     dst=output/f'practice-orbit-{target}.npz'
-                    save_fixture(dst,witness,scales=SCALES)
+                    save_durable_witness(dst,witness)
                     row['verified']=dict(lap_s=checked['lap_s'], extra_mm=checked['extra_mm'],
                                          trace_sha=hashlib.sha256(np.asarray(checked['trace'],dtype='<f8').tobytes()).hexdigest(),
                                          witness=dst.name,witness_sha=hashlib.sha256(dst.read_bytes()).hexdigest())
@@ -161,7 +211,9 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s):
                 record('candidate',row)
                 if parent is None:
                     target+=max(20,cut)
-                    if target>1.8*proxy_ms:break
+                    if target>1.8*proxy_ms:
+                        stop='no admissible initial lap'
+                        break
                 elif 'verified' in row:
                     margin=checked['extra_mm']
                     if margin<3.:cut=min(cut,80)
@@ -174,12 +226,24 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s):
                     target=sum(ns)-cut
     except TimeoutError:
         stop='search budget'
-    except (ValueError,RuntimeError,AssertionError,OSError) as exc:
+    except (ValueError,RuntimeError,AssertionError,OSError,BadZipFile,EOFError,subprocess.SubprocessError) as exc:
         # Keep prior durable verified witnesses; distinguish unexpected errors
         # from a valid search result in both terminal JSON and exit status.
         failure=str(exc)
         stop='search error'
-    record('complete',dict(best=best,paid_s=paid(),stop=stop,failure=failure))
+    result=dict(best=best,paid_s=paid(),stop=stop,failure=failure,
+                budget_s=budget_s,last_target_ms=target if 'target' in locals() else None)
+    tmp=output/'run-summary.json.tmp'
+    with tmp.open('x',encoding='utf-8') as stream:
+        json.dump(result,stream,indent=2,allow_nan=False)
+        stream.write('\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(tmp,output/'run-summary.json')
+    fd=os.open(output,os.O_RDONLY|os.O_DIRECTORY)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+    record('complete',result)
     if failure is not None:return 2
     return 0 if best is not None else 1
 
@@ -192,13 +256,14 @@ def main():
     parser.add_argument('--direction',choices=('clockwise',),required=True)
     parser.add_argument('--route-id')
     parser.add_argument('--budget-s',type=float,default=600.)
+    parser.add_argument('--resume-witness',type=Path,help='freshly verify and continue a saved orbit from this map and native model')
     args=parser.parse_args()
     import yaml
     md=args.map.resolve(strict=True)
     cfg=yaml.safe_load(md.read_text())
     image=(md.parent/cfg['image']).resolve(strict=True)
     return run(args.repo_root.resolve(strict=True),image,md,args.output_dir,
-               args.direction,args.route_id,args.budget_s)
+               args.direction,args.route_id,args.budget_s,args.resume_witness)
 
 
 if __name__=='__main__':raise SystemExit(main())
