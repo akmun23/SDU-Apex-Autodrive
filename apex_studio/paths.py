@@ -10,7 +10,8 @@ from typing import BinaryIO, Iterator
 
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_WORKSPACE = REPO / "studio-data"
-WORKSPACE_DIRS = ("maps", "racelines/accepted", "racelines/candidates", "jobs", "replays", "reports", "overlays")
+OPTIMIZER_DIR = "optimizer-searches"
+WORKSPACE_DIRS = ("maps", "racelines/accepted", "racelines/candidates", "jobs", "replays", "reports", "overlays", OPTIMIZER_DIR)
 TEXT_LIMIT = 1024 * 1024
 IMAGE_LIMIT = 16 * 1024 * 1024
 
@@ -39,7 +40,7 @@ def display_path(root: Path, raw: object) -> str | None:
     return path.as_posix() if path.name else None
 
 
-def safe_join(root: Path, rel: str) -> Path:
+def safe_join(root: Path, rel: str, *, follow_links: bool = True) -> Path:
     """Resolve a relative path inside root and reject Git internals."""
     relative = Path(rel)
     if relative.is_absolute() or "\0" in rel or ".." in relative.parts:
@@ -61,7 +62,8 @@ def safe_join(root: Path, rel: str) -> Path:
             raise ApiError(404, "path_not_found", "Path does not exist.") from exc
     except (OSError, RuntimeError) as exc:
         raise ApiError(403, "forbidden_path", "Unable to resolve this path.") from exc
-    if not path.is_relative_to(root) or ".git" in path.relative_to(root).parts:
+    if (not path.is_relative_to(root) or ".git" in path.relative_to(root).parts
+            or (not follow_links and path != root / relative)):
         raise ApiError(403, "forbidden_path", "Path is outside the accessible root.")
     return path
 
@@ -95,19 +97,19 @@ def _directory_fd(root: Path, directory: Path) -> Iterator[int]:
 
 
 @contextmanager
-def open_directory(root: Path, rel: str) -> Iterator[tuple[int, Path]]:
+def open_directory(root: Path, rel: str, *, follow_links: bool = True) -> Iterator[tuple[int, Path]]:
     """Pin a directory and return its descriptor and resolved path."""
     root = root.resolve()
-    path = safe_join(root, rel)
+    path = safe_join(root, rel, follow_links=follow_links)
     with _directory_fd(root, path) as fd:
         yield fd, path
 
 
 @contextmanager
-def open_file(root: Path, rel: str) -> Iterator[tuple[BinaryIO, os.stat_result]]:
+def open_file(root: Path, rel: str, *, follow_links: bool = True) -> Iterator[tuple[BinaryIO, os.stat_result]]:
     """Pin a regular file before reading, even if a path changes during lookup."""
     root = root.resolve()
-    path = safe_join(root, rel)
+    path = safe_join(root, rel, follow_links=follow_links)
     if path == root:
         raise ApiError(403, "not_a_file", "Choose a regular file.")
     with _directory_fd(root, path.parent) as parent, ExitStack() as stack:
@@ -125,8 +127,8 @@ def open_file(root: Path, rel: str) -> Iterator[tuple[BinaryIO, os.stat_result]]
         yield stream, info
 
 
-def read_bounded(root: Path, rel: str, cap: int) -> bytes:
-    with open_file(root, rel) as (stream, info):
+def read_bounded(root: Path, rel: str, cap: int, *, follow_links: bool = True) -> bytes:
+    with open_file(root, rel, follow_links=follow_links) as (stream, info):
         if not 0 < info.st_size <= cap:
             raise ValueError("File exceeds its read limit or is empty.")
         raw = stream.read(cap + 1)

@@ -1,29 +1,42 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { lapSeries, pollDelay, practiceTargets, prepareBody, routeLayers } from '../js/pages/optimizer-model.js';
+import { describeSearch, lapProgress, searchDelay, seedKey, seedLabel, startBody } from '../js/pages/optimizer-model.js';
 
-test('polls live optimizer phases at 2 s and idle phases at 10 s', () => {
-  for (const phase of ['running', 'pausing']) assert.equal(pollDelay(phase), 2000);
-  for (const phase of ['empty', 'ready', 'paused', 'finished', 'failed']) assert.equal(pollDelay(phase), 10000);
+test('distinguishes preparation, search errors, stopped jobs and missing evidence', () => {
+  assert.match(describeSearch({ phase: 'starting' }), /proposing a lap/);
+  assert.match(describeSearch({ phase: 'starting', resume_source: 'file' }), /replay/);
+  assert.match(describeSearch({ phase: 'failed' }), /failed without a summary/);
+  assert.match(describeSearch({ phase: 'stopped' }), /stopped without a summary/);
+  assert.match(describeSearch({ phase: 'unknown' }), /unknown/);
+  const failure = 'map, model or route identity mismatch';
+  assert.match(describeSearch({ stop: 'search error', failure, resume_source: 'lap.npz' }), /Witness rejected.*identity mismatch/);
+  for (const [stop, message] of [
+    ['search budget', /ran out/], ['search budget reserve', /final verification/],
+    ['smallest literal cut exhausted', /1 ms/], ['no admissible initial lap', /No initial lap/],
+    ['search exhausted', /50 steps/], ['search error', /error/],
+  ]) assert.match(describeSearch({ stop }), message);
+  assert.equal(searchDelay([{ phase: 'starting' }]), 2000);
+  assert.equal(searchDelay([{ phase: 'finished' }, { phase: 'searching' }]), 2000);
+  assert.equal(searchDelay([{ phase: 'stopped' }]), 10000);
 });
 
-test('sends the revision with the selected inputs and scopes Practice target lines', () => {
-  assert.deepEqual(prepareBody({ route: 'r', direction: 'clockwise', seed: '' }, { id: 'revision' }),
-    { route_id: 'r', direction: 'clockwise', seed_id: null, expected_revision: 'revision' });
-  assert.equal(prepareBody({ route: 'r', direction: 'clockwise', seed: 'witness' }).expected_revision, null);
-  assert.deepEqual(practiceTargets({ practice_reference: true, direction: 'clockwise' }).map(({ value }) => value), [4.825, 4.8]);
-  assert.deepEqual(practiceTargets({ practice_reference: true, direction: 'counterclockwise' }), []);
-  assert.deepEqual(practiceTargets({ practice_reference: false, direction: 'clockwise' }), []);
+test('counts attempts separately from the verified baseline and plots only checked laps', () => {
+  const baseline = { verified: true, paid_s: 15, lap_s: 4.815 };
+  const progress = lapProgress({ baseline, candidates: [
+    { verified: false, paid_s: 26, lap_s: 4.7 }, { verified: true, paid_s: 52, lap_s: 4.811 },
+  ] });
+  assert.equal(progress.count, '1 / 2');
+  assert.deepEqual(progress.series.x, [15, 52]);
+  assert.deepEqual(progress.series.y, [4.815, 4.811]);
 });
 
-test('closes preview polylines, reverses direction markers, and holds the last verified lap', () => {
-  const routes = [{ id: 'r', preview: [[0, 0], [0, 1], [1, 0]] }];
-  const clockwise = routeLayers(routes, 'r', 'clockwise');
-  const opposite = routeLayers(routes, 'r', 'counterclockwise');
-  assert.deepEqual(clockwise.layers[0].x, [0, 0, 1, 0]);
-  assert.equal(clockwise.markers[0].yaw, Math.PI / 2);
-  assert.equal(opposite.markers[0].yaw, 0);
-  assert.deepEqual(routeLayers(routes, null, 'clockwise').markers, []);
-  assert.deepEqual(lapSeries([{ t: 1, lap_s: 4.9 }, { t: 3, lap_s: 4.8 }], 5),
-    { name: 'Best lap', mode: 'step', x: [1, 3, 5], y: [4.9, 4.8, 4.8] });
+test('launches with a map or hash-pinned witness using logged measurements', () => {
+  const seed = { witness: 'practice-orbit-1234.npz', run: 'cli', witness_sha: 'abc', lap_s: 4.805, extra_mm: .975 };
+  assert.match(seedLabel(seed), /4.805 s · \+0.975 mm/);
+  assert.notEqual(seedKey(seed), seedKey({ ...seed, witness_sha: 'def' }));
+  assert.deepEqual(startBody('practice', 600), { map_id: 'practice', budget_s: 600, direction: 'clockwise', workers: 1 });
+  assert.deepEqual(startBody('practice', 1, seed).resume, { witness: seed.witness, witness_sha: 'abc', run: 'cli' });
+  for (const budget of [0, NaN, 3601]) assert.throws(() => startBody('map', budget));
+  for (const workers of [0, 17, 1.5, NaN]) assert.throws(() => startBody('map', 600, undefined, workers));
+  assert.equal(startBody('map', 600, undefined, 4).workers, 4);
 });

@@ -1,7 +1,7 @@
 # Development
 
-Use [Raceline Studio](raceline-studio.md) for the desktop workflow,
-[the optimizer guide](raceline-optimization.md) for Python setup and campaigns,
+Use [Apex Studio](studio.md) for the desktop workflow,
+[the optimizer guide](raceline-native-practice.md) for Python setup and lap searches,
 and [trials](trials.md) to drive in Unity and record results.
 
 ## Build and test
@@ -22,17 +22,17 @@ Set `SDU_APEX_MPC_NATIVE_TUNING=ON` to tune for the build CPU and
 `SDU_APEX_MPC_LTO` to control link-time optimization.
 `SDU_APEX_MPC_HORIZON` sets the number of 25 ms stages at compile time.
 
-With the optimizer Python environment active:
+From the repository root, activate the [optimizer environment](raceline-native-practice.md#python-setup)
+and run the Python and Node.js checks.
 
 ```bash
-python3 -m pytest raceline_optimizer/tests tools/studio/tests tools/tests
+python -m pytest raceline_optimizer/tests apex_studio/tests tools/tests
+node --test apex_studio/web/tests
 python3 tools/verify_runtime_topic_policy.py
 ```
 
-The Python checks exercise the optimizer, checkpoint recovery, Studio and
-run controls. With a display, the Studio suite also opens the native Tk
-window. The [CI workflow](../.github/workflows/ci.yml) runs the CPU build and
-Python checks.
+The [CI workflow](../.github/workflows/ci.yml) runs the CPU build, optimizer
+and host tool tests, topic policy checks and Apex Studio server and web tests.
 
 ## Frozen MPC benchmarks
 

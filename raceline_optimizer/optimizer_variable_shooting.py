@@ -4,23 +4,20 @@ import numpy as np
 from scipy import sparse
 from scipy.sparse.linalg import splu
 from optimizer_geos_footprint import PoseDomainError
+from optimizer_periodic_replay import SCALES, STEER_MAX, need
 
 UNIT=np.array([.018,.018,.018,.22,.025,.32, *([6.]*4), .002,.13,.025,.9,.025,.9,
                .044,*([.004]*4),.065,.025])
-def need(ok,msg):
-    if not ok:raise ValueError(msg)
+
 def finite(v):
     a=np.asarray(v,dtype=float)
     need(np.isfinite(a).all(),'nonfinite array')
     return a
-def fbytes(v):
-    return finite(v).astype('<f8',copy=False).tobytes()
 
 def condition(z,ns,raw,poll):
     # The first six coordinates are prescribed *only for this initializer*.
     z=z.copy()
     carry=z[0,6:21].copy()
-    settling=[]
     for _ in range(3):
         start=carry.copy()
         for i,n in enumerate(ns):
@@ -28,21 +25,17 @@ def condition(z,ns,raw,poll):
             z[i,6:21]=carry
             x=finite(raw([*z[i],n*.001])).reshape(21)
             carry=x[6:]
-        settling.append(float(max(abs(carry-start)/UNIT[6:21])))
-        if settling[-1]<1.e-7:break
-    return z,settling
+        if max(abs(carry-start)/UNIT[6:21])<1.e-7:break
+    return z
 
-def cycle(z,winding=-1):
-    x=z[:,:21].copy()
+def cycle(z,winding):
+    x=z[:,:21]
     y=np.vstack((x,x[:1]));y[-1,2]=y[0,2]+math.tau*winding
     return y
 
 def admissible(z):
-    return bool(z.ndim==2 and z.shape[1]==23 and np.isfinite(z).all() and
-       (z[:,3]>=.35).all() and (z[:,3]<=16).all() and (abs(z[:,10])<=.1).all()
-       and (abs(z[:,[12,14]])<=math.pi/3).all() and
-       (abs(z[:,[16,21]])<=.52359877559829887308).all() and
-       (z[:,22]>=.001).all() and (z[:,22]<=1.).all())
+    return bool(z.ndim==2 and z.shape[1]==23 and np.isfinite(z).all()
+                and (z>=lo).all() and (z<=hi).all())
 
 def residual(z,y,winding):
     # Last block targets first knot + exactly one negative yaw revolution.
@@ -87,18 +80,16 @@ def residual_vector(e,c):
     return np.r_[(e/UNIT[:21]).ravel(),(c[c<GUIDE]-GUIDE)/.01]
 
 lo=np.full(23,-np.inf);hi=np.full(23,np.inf)
-rack=.52359877559829887308
 levels={3:(.35,16.),10:(-.1,.1),12:(-math.pi/3,math.pi/3),14:(-math.pi/3,math.pi/3),
-        16:(-rack,rack),21:(-rack,rack),22:(.001,1.)}
+        16:(-STEER_MAX,STEER_MAX),21:(-STEER_MAX,STEER_MAX),22:(.001,1.)}
 for i,(a,b) in levels.items():lo[i],hi[i]=a,b
 
 def correction(A,f,lam,z,poll):
     lower=((lo-z)/UNIT).ravel()
     upper=((hi-z)/UNIT).ravel()
     active=np.zeros(len(lower),np.int8)
-    d=np.zeros_like(lower);fixed=np.zeros_like(d)
-    converged=False
-    for it in range(8):
+    fixed=np.zeros_like(lower)
+    for _ in range(8):
         poll()
         F=A.multiply((active==0)[None,:]).tocsr()
         normal=(F@F.T).tocsc()
@@ -113,34 +104,27 @@ def correction(A,f,lam,z,poll):
             fixed[left]=lower[left];fixed[right]=upper[right]
             continue
         if not np.any(active):
-            converged=True
             break
         g=(A.T@(f+A@d))+lam*d
         release=((active==-1)&(g < -1e-8))|((active==1)&(g > 1e-8))
         if not np.any(release):
-            converged=True
             break
         active[release]=0;fixed[release]=0.
     # A finite best trial is guarded by the exact nonlinear model evaluation
     # below; if the active loop reaches its cap this is not a QP optimality claim.
-    unclipped=d.copy()
-    d=np.clip(d,lower,upper)
-    return d.reshape(-1,23)*UNIT,dict(active_rack=int(np.sum(active.reshape(-1,23)[:,16]!=0)),
-        inner_sweeps=it+1,inner_converged=converged,max_inner_clip=float(np.max(np.abs(unclipped-d))))
+    return np.clip(d,lower,upper).reshape(-1,23)*UNIT
 
 def projection(z,model,road,poll,reserve):
     assert admissible(z)
-    z=z.copy();y=model.run(z);log=[];damping=1.e-7;why='bounded local stall'
+    z=z.copy();y=model.run(z);iterations=0;damping=1.e-7;why='bounded local stall'
     c=None
     while True:
         poll()
         if c is None:
             c=clearance(road,y)
         e=residual(z,y,road.winding);f=residual_vector(e,c)
-        cost=float(f@f);err=float(np.max(abs(e)/model.scale))
-        info=dict(iteration=len(log),max_scaled=err,cost=cost,min_probe_m=float(c.min()),
-                  peak_coordinate=int(np.argmax(abs(e)/model.scale)%21))
-        log.append(info)
+        cost=float(f@f);err=float(np.max(abs(e)/SCALES))
+        iterations+=1
         if err<=1.e-10 and min(c)>=.05:
             why='target local residual'
             break
@@ -151,7 +135,7 @@ def projection(z,model,road,poll,reserve):
         if W is not None:A=sparse.vstack((A,W),format='csr')
         accepted=False
         for reg in (damping,max(damping*1000.,1.e-4),max(damping*1.e5,.01)):
-            dz,active_record=correction(A,f,reg,z,poll)
+            dz=correction(A,f,reg,z,poll)
             for power in range(8):
                 poll()
                 v=z+dz/(2**power)
@@ -165,14 +149,12 @@ def projection(z,model,road,poll,reserve):
                     trial_c=clearance(road,value)
                     trial=residual_vector(residual(v,value,road.winding),trial_c)
                 except PoseDomainError:
-                    info['out_of_scope_pose_trials']=info.get('out_of_scope_pose_trials',0)+1
                     continue
                 if float(trial@trial)<cost*(1.-1.e-5/2**power):
-                    info.update(step=2.**(-power),damping=reg,**active_record)
                     z,y,c=v,value,trial_c
                     damping=max(1.e-12,min(reg*.05,1.e-5))
                     accepted=True
                     break
             if accepted:break
         if not accepted:break
-    return z,dict(stop=why,log=log,work=dict(model.stats))
+    return z,dict(solver=why,last_defect=err,iterations=iterations)

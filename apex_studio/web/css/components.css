@@ -163,10 +163,6 @@
 .switch span { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; border-radius: var(--radius-control); }
 .switch span::before { content: ""; width: 32px; height: 18px; border-radius: var(--radius-pill); background: radial-gradient(circle at 9px 50%, var(--text-2) 5px, var(--surface-3) 6px); }
 .switch input:checked + span::before { background: radial-gradient(circle at 23px 50%, var(--accent-ink) 5px, var(--accent) 6px); }
-.stepper { display: flex; flex-wrap: wrap; gap: 8px; }
-.step { display: inline-flex; gap: 8px; align-items: center; padding: 6px 8px; border: 0; border-radius: var(--radius-control); color: var(--text-2); background: var(--surface-2); }
-.step[aria-current="step"] { color: var(--accent); background: var(--accent-soft); }
-.step-number { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--surface-3); font-size: 12px; }
 
 .toast-region { position: fixed; z-index: 12; right: 16px; bottom: 16px; display: grid; gap: 8px; width: min(360px, calc(100vw - 32px)); }
 .toast { display: grid; grid-template-columns: max-content 1fr max-content; gap: 8px; align-items: center; padding: 6px 8px 6px 12px; border-radius: var(--radius-control); color: var(--text); background: var(--surface-3); border: 1px solid var(--line); }

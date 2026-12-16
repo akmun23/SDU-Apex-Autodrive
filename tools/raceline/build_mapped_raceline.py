@@ -11,17 +11,19 @@ import csv
 import json
 import math
 import sys
-import tempfile
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import yaml
 
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-MAP_TRACK_DIR = REPO_ROOT / "raceline_optimizer"
+MAP_TRACK_DIR = Path(__file__).resolve().parents[2] / "raceline_optimizer"
 if str(MAP_TRACK_DIR) not in sys.path:
     sys.path.insert(0, str(MAP_TRACK_DIR))
+
+if TYPE_CHECKING:
+    from map_track import MapGrid, Track
 
 
 STEERING_LIMIT_RAD = 0.523598
@@ -126,7 +128,7 @@ def _infer_trace_direction(track: Track, trace: np.ndarray) -> tuple[str, dict]:
     for x, y in trace:
         projection = track.project(float(x), float(y), previous_s=previous_s)
         if projection is not None:
-            previous_s = float(projection[0])
+            previous_s = projection
             projections.append(previous_s)
     if len(projections) < 4:
         raise ValueError("Driven trace does not project reliably onto the extracted loop")
@@ -162,6 +164,8 @@ def _signed_direction(xy: np.ndarray) -> str:
 
 
 def _dense_footprint_check(grid: MapGrid, track: Track) -> dict:
+    from map_track import DEFAULT_WALL_MARGIN_M
+
     # Check poses no farther apart than one third of a map cell. Subtract a
     # motion bound between poses (translation plus corner rotation), in addition
     # to map_track's conservative correction between its footprint probes.
@@ -176,8 +180,7 @@ def _dense_footprint_check(grid: MapGrid, track: Track) -> dict:
     yaw_step = np.abs((next_heading - heading + math.pi) % (2. * math.pi) - math.pi)
     motion_bound = .5 * (pose_step + .5 * np.max(yaw_step))
     clearance = np.asarray([
-        grid.footprint_clearance(float(x), float(y), float(yaw),
-                                 margin=DEFAULT_WALL_MARGIN_M)
+        grid.footprint_clearance(float(x), float(y), float(yaw))
         for (x, y), yaw in zip(xy, heading)
     ]) - motion_bound
     min_clearance = float(np.min(clearance))
@@ -196,11 +199,12 @@ def _dense_footprint_check(grid: MapGrid, track: Track) -> dict:
     }
 
 
-def _extract_map_track(grid: MapGrid, image_path: Path, spacing: float):
+def _extract_map_track(grid: MapGrid, spacing: float):
     """Use map_track's normal extraction, then a wall-eroded skeleton fallback."""
+    import map_track
+
     try:
-        return map_to_track(grid, spacing=spacing, repo_root=REPO_ROOT,
-                            map_path=image_path), {
+        return map_track.map_to_track(grid, spacing=spacing), {
             "method": "map_track.map_to_track",
             "eroded_clearance_threshold_m": None,
         }
@@ -208,10 +212,10 @@ def _extract_map_track(grid: MapGrid, image_path: Path, spacing: float):
         try:
             # Removing wall-adjacent pixels before skeletonization prevents
             # one-cell gaps and wall tips from joining the medial skeleton.
-            pixels = map_track_module._skeleton_cycle(
+            pixels = map_track._skeleton_cycle(
                 grid.clearance >= ERODED_CENTERLINE_CLEARANCE_M)
             centerline_xy = grid.pixel_to_world(pixels[:, 0], pixels[:, 1])
-            track = map_track_module._validate_initial_track(
+            track = map_track._validate_initial_track(
                 grid, centerline_xy, spacing,
                 f"eroded-free-space skeleton ({ERODED_CENTERLINE_CLEARANCE_M:.2f} m)")
             return track, {
@@ -219,66 +223,11 @@ def _extract_map_track(grid: MapGrid, image_path: Path, spacing: float):
                 "eroded_clearance_threshold_m": ERODED_CENTERLINE_CLEARANCE_M,
                 "map_track_rejection": str(primary_error),
             }
-        except (ValueError, map_track_module.nx.NetworkXException) as fallback_error:
+        except (ValueError, map_track.nx.NetworkXException) as fallback_error:
             raise ValueError(
                 "map_track extraction rejected its raw-free-space cycle and the "
                 f"{ERODED_CENTERLINE_CLEARANCE_M:.2f} m eroded skeleton failed: "
                 f"{fallback_error}; original: {primary_error}") from fallback_error
-
-
-def _minimum_curvature_track(grid: MapGrid, image_path: Path, track: Track,
-                             spacing: float, speed: float) -> tuple[Track, dict]:
-    """Refine an over-steering seed with the existing footprint-bounded helper."""
-    side = grid.side_clearances(track.xy, track.heading)
-    if np.any(~np.isfinite(side)) or np.any(side <= 0.):
-        raise ValueError("Cannot optimize geometry with invalid raw map wall distances")
-    with tempfile.TemporaryDirectory(prefix="mapped-raceline-") as temp_name:
-        temp_dir = Path(temp_name)
-        source = temp_dir / "map_seed.csv"
-        output = temp_dir / "minimum_curvature.csv"
-        source_rows = np.column_stack((
-            track.s, track.xy, track.heading, track.kappa,
-            np.full(len(track.s), speed), np.zeros(len(track.s)), side))
-        with source.open("w", newline="", encoding="utf-8") as stream:
-            stream.write("# " + ",".join(CSV_HEADER) + "\n")
-            np.savetxt(stream, source_rows, delimiter=",")
-
-        import min_curvature_seed
-
-        optimization = min_curvature_seed.generate(
-            image_path, source, output, spacing=spacing,
-            margin=DEFAULT_WALL_MARGIN_M, max_offset=2.5,
-            offset_step=0.025, harmonics=16, midline_smoothing_m=0.24,
-            preserve_source_geometry=True)
-        values = np.loadtxt(output, delimiter=",", comments="#", dtype=float)
-        if values.ndim != 2 or values.shape[1] < 9 or len(values) < 12:
-            raise ValueError("Minimum-curvature helper returned an invalid trajectory CSV")
-        if not np.isfinite(values[:, :9]).all() or np.any(np.diff(values[:, 0]) <= 0.):
-            raise ValueError("Minimum-curvature helper returned nonfinite or unordered geometry")
-        length = float(optimization["mesh"]["length_m"])
-        if not math.isfinite(length) or length <= values[-1, 0]:
-            raise ValueError("Minimum-curvature helper returned an invalid closed-loop length")
-        refined = Track(values[:, 1:3].copy(), values[:, 0].copy(), length,
-                        values[:, 3].copy(), values[:, 4].copy(),
-                        map_track_module.cKDTree(values[:, 1:3]))
-        length_penalty = float(optimization["length_penalty_per_m2"])
-        objective = "minimum curvature within explicit full-footprint-safe offsets"
-        if length_penalty > 0.:
-            objective += " with a path-length penalty"
-        summary = {
-            "method": "min_curvature_seed.generate",
-            "objective": objective,
-            "length_penalty_per_m2": length_penalty,
-            "preserve_source_geometry": True,
-            "optimizer_status": optimization["offset_solve"]["status"],
-            "peak_abs_curvature_inv_m": float(
-                optimization["curvature"]["seed_peak_abs_per_m"]),
-            "input_peak_abs_curvature_inv_m": float(
-                optimization["curvature"]["input_raceline_peak_abs_per_m"]),
-            "helper_footprint_check": optimization["map_footprint_check"],
-            "helper_mesh": optimization["mesh"],
-        }
-    return refined, summary
 
 
 def _save_map_plot(grid: MapGrid, track: Track, path: Path, direction: str) -> None:
@@ -313,27 +262,16 @@ def _save_map_plot(grid: MapGrid, track: Track, path: Path, direction: str) -> N
 
 
 def build(args: argparse.Namespace) -> dict:
-    # Also support importing this reusable stage from the track optimizer.
-    global DEFAULT_WALL_MARGIN_M, MapGrid, Track, map_to_track, map_track_module
-    import map_track as map_track_module
-    from map_track import DEFAULT_WALL_MARGIN_M, MapGrid, Track, map_to_track
+    from map_track import MapGrid, Track
+
     yaml_path = args.map.expanduser().resolve()
     config = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
     image_path = Path(config["image"])
     if not image_path.is_absolute():
         image_path = yaml_path.parent / image_path
-    grid = MapGrid.load(image_path, yaml_path)
+    grid = MapGrid.load(image_path, config)
     spacing = min(.12, grid.resolution * 2.4)
-    selected_route = getattr(args, 'selected_route_xy', None)
-    if selected_route is None:
-        track, extraction = _extract_map_track(grid, image_path, spacing)
-    else:
-        points = np.asarray(selected_route, dtype=float)
-        if (points.ndim != 2 or points.shape[1] != 2 or len(points) < 12
-                or not np.isfinite(points).all() or args.driven_trace or args.direction == 'auto'):
-            raise ValueError('Selected route needs finite geometry and explicit driving direction')
-        track = Track.from_xy(points, spacing=spacing)
-        extraction = dict(method='user-selected-map-route', supplied_vertices=len(points))
+    track, extraction = _extract_map_track(grid, spacing)
 
     direction_evidence: dict = {}
     if args.direction == "auto":
@@ -354,42 +292,12 @@ def build(args: argparse.Namespace) -> dict:
     if _signed_direction(track.xy) != chosen:
         track = Track.from_xy(track.xy[::-1].copy(), spacing=spacing)
 
-    # A footprint-safe geometric seed is required before optimizing within its
-    # explicit safe offset corridor. The optimized result is checked again below.
-    _dense_footprint_check(grid, track)
-    output_dir = args.output_dir.expanduser().resolve()
-    output_dir.mkdir(parents=True, exist_ok=True)
-    # Keep the extracted centerline separate from its curvature refinement.
-    # Other geometry basins must not be seeded from an already wall-hugging
-    # minimum-curvature result that has lost its two-sided offset corridor.
-    centerline_path = output_dir / "centerline.csv"
-    centerline_rows = np.column_stack((
-        track.s, track.xy, track.heading, track.kappa,
-        np.full(len(track.s), float(args.speed)), np.zeros(len(track.s)),
-        grid.side_clearances(track.xy, track.heading)))
-    np.savetxt(centerline_path, centerline_rows, delimiter=",",
-               fmt="%.12g", header=",".join(CSV_HEADER))
-    kappa_limit = math.tan(STEERING_LIMIT_RAD) / STEERING_WHEELBASE_M
-    steering_required = np.arctan(STEERING_WHEELBASE_M * track.kappa)
-    max_steering = float(np.max(np.abs(steering_required)))
     max_abs_kappa = float(np.max(np.abs(track.kappa)))
-    steering_ok = max_steering <= STEERING_LIMIT_RAD + 1.e-9
-    if not steering_ok:
-        track, optimization = _minimum_curvature_track(
-            grid, image_path, track, spacing, float(args.speed))
-        if _signed_direction(track.xy) != chosen:
-            raise ValueError("Minimum-curvature helper changed the selected loop direction")
-        max_abs_kappa = float(np.max(np.abs(track.kappa)))
-        max_steering = float(np.max(np.abs(
-            np.arctan(STEERING_WHEELBASE_M * track.kappa))))
-        steering_ok = max_steering <= STEERING_LIMIT_RAD + 1.e-9
-        if not steering_ok:
-            raise ValueError(
-                f"minimum-curvature geometry still requires {max_steering:.6f} rad "
-                f"steering; source limit is {STEERING_LIMIT_RAD:.6f} rad "
-                f"(|kappa| <= {kappa_limit:.6f} 1/m)")
-    else:
-        optimization = None
+    max_steering = math.atan(STEERING_WHEELBASE_M * max_abs_kappa)
+    if not math.isfinite(max_steering) or max_steering > STEERING_LIMIT_RAD + 1.e-9:
+        raise ValueError(
+            f"extracted geometry requires {max_steering:.6f} rad steering, "
+            f"source limit is {STEERING_LIMIT_RAD:.6f} rad")
     clearance_result = _dense_footprint_check(grid, track)
 
     side = grid.side_clearances(track.xy, track.heading)
@@ -411,13 +319,11 @@ def build(args: argparse.Namespace) -> dict:
         "map_yaml": str(yaml_path),
         "map_image": str(image_path.resolve()),
         "raceline_csv": str(csv_path),
-        "extracted_centerline_csv": str(centerline_path),
         "map_plot_png": str(plot_path),
         "direction": chosen,
         "direction_reason": direction_reason,
         "direction_evidence": direction_evidence,
         "geometry_extraction": extraction,
-        "geometry_optimization": optimization,
         "track_length_m": float(track.length),
         "sample_count": int(len(track.s)),
         "map_resolution_m": float(grid.resolution),
@@ -428,10 +334,10 @@ def build(args: argparse.Namespace) -> dict:
         "steering_check": {
             "source_steering_limit_rad": STEERING_LIMIT_RAD,
             "source_steering_wheelbase_m": STEERING_WHEELBASE_M,
-            "equivalent_abs_curvature_limit_inv_m": kappa_limit,
+            "equivalent_abs_curvature_limit_inv_m": math.tan(STEERING_LIMIT_RAD) / STEERING_WHEELBASE_M,
             "maximum_abs_curvature_inv_m": max_abs_kappa,
             "maximum_required_bicycle_steering_rad": max_steering,
-            "within_source_steering_limit": steering_ok,
+            "within_source_steering_limit": True,
         },
         "physical_limits": "No tire, acceleration, friction, or lap-time limits guessed or applied.",
         **clearance_result,
@@ -464,11 +370,6 @@ def main() -> int:
     if args.driven_trace and args.direction != "auto":
         parser.error("--driven-trace is only used with --direction auto")
     try:
-        # Keep --help usable in lean environments where map-processing
-        # dependencies have not been installed.
-        global DEFAULT_WALL_MARGIN_M, MapGrid, Track, map_to_track, map_track_module
-        import map_track as map_track_module
-        from map_track import DEFAULT_WALL_MARGIN_M, MapGrid, Track, map_to_track
         report = build(args)
     except (OSError, ImportError, KeyError, RuntimeError, TypeError,
             ValueError, yaml.YAMLError) as exc:

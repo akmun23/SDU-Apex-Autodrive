@@ -1,0 +1,184 @@
+"""Read optimizer evidence without loading witness archives."""
+
+from __future__ import annotations
+
+from datetime import datetime
+import hashlib
+from itertools import islice
+import json
+import os
+from pathlib import Path
+import re
+import time
+
+from .paths import ApiError, TEXT_LIMIT, open_directory, open_file, read_bounded
+
+WITNESS_LIMIT = 2_000_000  # optimizer_variable_witness.load_fixture
+WITNESS = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,119}\.npz")
+LOG_LIMIT = 64 << 10
+ACTIVE = ("running", "queued")
+
+
+def _number(value):
+    if type(value) in (float, int) and -1e100 < value < 1e100:
+        return value
+    return None
+
+
+def _text(value):
+    return value[:2048] if isinstance(value, str) else None
+
+
+def _object(raw: bytes) -> dict:
+    try:
+        value = json.loads(raw)
+        return value if isinstance(value, dict) else {}
+    except (ValueError, RecursionError):
+        return {}
+
+
+def receipt(workspace, path):
+    try:
+        return _object(read_bounded(workspace, str(path), LOG_LIMIT, follow_links=False))
+    except (ApiError, OSError, ValueError):
+        return {}
+
+
+def _proof(value):
+    if not isinstance(value, dict):
+        value = {}
+    return dict(lap_s=_number(value.get("lap_s")), extra_mm=_number(value.get("extra_mm")),
+                witness=_text(value.get("witness")), witness_sha=_text(value.get("witness_sha")))
+
+
+def _elapsed(job, fallback):
+    if job and job.get("started"):
+        try:
+            start = datetime.fromisoformat(job["started"]).timestamp()
+            end = datetime.fromisoformat(job["ended"]).timestamp() if job.get("ended") else time.time()
+            if job.get("ended") or job["state"] in ACTIVE:
+                return max(0, end - start)
+        except (ValueError, TypeError, OSError, OverflowError):
+            pass
+    return fallback
+
+
+class OptimizerObserver:
+    """One append-only log. Only consume through the last complete newline."""
+
+    def __init__(self, workspace: Path, folder: Path):
+        self.workspace, self.folder = workspace, folder
+        self.identity = self.stamp = None
+        self.offset = 0
+        self.events = []
+        self.digests = {}
+
+    def _poll(self):
+        try:
+            with open_file(self.workspace, str(self.folder / "run.jsonl"), follow_links=False) as (stream, info):
+                identity = (info.st_dev, info.st_ino)
+                if (identity != self.identity or info.st_size < self.offset
+                        or (info.st_size == self.offset and self.stamp != info.st_ctime_ns)):
+                    self.events.clear()
+                    self.offset = 0
+                self.identity, self.stamp = identity, info.st_ctime_ns
+                stream.seek(self.offset)
+                data = stream.read(min(info.st_size, TEXT_LIMIT) - self.offset)
+                end = data.rfind(b"\n") + 1
+                self.offset += end
+                for line in data[:end].splitlines():
+                    if len(self.events) >= 64:  # CLI emits at most 50 attempts plus initial and terminal records.
+                        break
+                    if len(line) <= LOG_LIMIT and (event := _object(line)):
+                        self.events.append(event)
+        except (ApiError, OSError):
+            self.identity = None
+            self.events.clear()
+
+    def _files(self):
+        with open_directory(self.workspace, str(self.folder), follow_links=False) as (fd, _):
+            with os.scandir(fd) as entries:
+                return sorted(e.name for e in islice(entries, 512)
+                              if WITNESS.fullmatch(e.name) and e.is_file(follow_symlinks=False))
+
+    def _digest(self, name):
+        with open_file(self.workspace, str(self.folder / name), follow_links=False) as (stream, info):
+            if not 0 < info.st_size <= WITNESS_LIMIT:
+                return None
+            key = info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns
+            cached = self.digests.get(name)
+            if cached and cached[0] == key:
+                return cached[1]
+            data = stream.read(WITNESS_LIMIT + 1)
+            if len(data) != info.st_size or os.fstat(stream.fileno()).st_ctime_ns != info.st_ctime_ns:
+                return None
+            digest = hashlib.sha256(data).hexdigest()
+            self.digests[name] = key, digest
+            return digest
+
+    def snapshot(self, job=None, metadata=None):
+        metadata = metadata or {}
+        self._poll()
+        summary = receipt(self.workspace, self.folder / "run-summary.json")
+        proposal = baseline = target = paid = None
+        candidates = []
+        for event in self.events:
+            kind = event.get("event")
+            if kind == "proposal":
+                paid = _number(event.get("paid_s"))
+                proposal = dict(score=_number(event.get("score")), profile_sha=_text(event.get("profile_sha")),
+                                paid_s=paid)
+            elif kind == "resume" and isinstance(event.get("baseline"), dict):
+                row = event["baseline"]
+                paid = _number(row.get("paid_s"))
+                baseline = dict(_proof(row), proof_paid_s=_number(row.get("proof_paid_s")), paid_s=paid)
+                target = _number(event.get("target_ms"))
+            elif kind == "candidate":
+                target, paid = _number(event.get("target_ms")), _number(event.get("paid_s"))
+                candidates.append(dict(_proof(event.get("verified")), target_ms=target, paid_s=paid,
+                                       cut_ms=_number(event.get("cut_ms")), solver=_text(event.get("solver")),
+                                       iterations=_number(event.get("iterations")), refused=_text(event.get("refused")),
+                                       last_defect=_number(event.get("last_defect"))))
+            elif kind == "complete" and not summary:
+                summary = event
+
+        try:
+            names = self._files()
+        except (ApiError, OSError):
+            names = []
+        self.digests = {name: self.digests[name] for name in names if name in self.digests}
+        files = {}
+        for name in names:
+            try:
+                digest = self._digest(name)
+            except (ApiError, OSError):
+                continue
+            files[name] = dict(witness=name, witness_sha=digest, verified=False)
+        for row in ([baseline] if baseline else []) + candidates:
+            entry = files.get(row.get("witness"))
+            row["verified"] = bool(entry and entry["witness_sha"] and row["witness_sha"] == entry["witness_sha"]
+                                   and (row["lap_s"] or 0) > 0 and row["extra_mm"] is not None)
+            if row["verified"]:
+                entry.update(verified=True, lap_s=row["lap_s"], extra_mm=row["extra_mm"])
+        best = min((f for f in files.values() if f["verified"]), key=lambda f: f["lap_s"], default=None)
+        state = job["state"] if job else None
+        stop = _text(summary.get("stop"))
+        if stop:
+            phase = "failed" if stop == "search error" else "finished"
+        elif state in ACTIVE:
+            phase = "searching" if proposal or baseline or candidates else "starting"
+        elif state == "failed":
+            phase = "failed"
+        elif state:
+            phase = "stopped"
+        else:
+            phase = "unknown"  # A CLI directory alone cannot establish process liveness.
+        return dict(phase=phase, job_id=job["id"] if job else None, job_state=state,
+                    elapsed_s=_elapsed(job, _number(summary.get("paid_s")) if stop else paid),
+                    budget_s=_number(summary.get("budget_s")) or _number(metadata.get("budget_s")),
+                    workers=_number(summary.get("workers")) or _number(metadata.get("workers")),
+                    map_id=_text(metadata.get("map_id")), map_sha256=_text(metadata.get("map_sha256")),
+                    direction=_text(metadata.get("direction")), resume_source=_text(metadata.get("resume_source")),
+                    proposal=proposal, baseline=baseline, candidates=candidates, best=best,
+                    last_target_ms=_number(summary.get("last_target_ms")) if stop else target,
+                    stop=stop, failure=_text(summary.get("failure")), witnesses=list(files.values()))

@@ -17,7 +17,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from queue import Empty, Full, Queue
+from queue import Empty, Queue
 from typing import Any, Sequence
 
 from .paths import ApiError, TEXT_LIMIT, open_file
@@ -126,6 +126,10 @@ class JobManager:
         if not _KIND.fullmatch(kind) or not argv or isinstance(argv, str):
             raise ApiError(400, "invalid_job", "Provide a valid job kind and command.")
         with self._lock:
+            # Recheck under admission control in case both preflights passed together.
+            conflict = {"trial": "optimizer", "optimizer": "trial"}.get(kind)
+            if conflict and any(j["kind"] == conflict and j["state"] in _ACTIVE for j in self.list()):
+                raise ApiError(409, "resource_busy", "Unity trials and optimizer jobs cannot run together.")
             lease = _lock_resource(kind)
             try:
                 stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")

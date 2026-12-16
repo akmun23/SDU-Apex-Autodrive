@@ -200,7 +200,8 @@ class Sim:
 
         running = [c["name"] for c in snapshot["docker"]["containers"] if c["status"].startswith("Up")
                    and re.search(r"_controller$|_sim$|^rec_|^sdu_apex_", c["name"])]
-        busy = [job for job in self.app.jobs.list() if job["kind"] in {"trial", "analysis-docker"} and job["state"] in ACTIVE]
+        active = {job["kind"] for job in self.app.jobs.list() if job["state"] in ACTIVE}
+        busy = active & {"trial", "analysis-docker"}
         runs = (self.root / "live_runs").resolve()
         writable = os.access(runs if runs.is_dir() else runs.parent, os.W_OK)
         free = shutil.disk_usage(runs if runs.is_dir() else runs.parent).free
@@ -210,6 +211,9 @@ class Sim:
         checks = [
             inherited("docker"), inherited("dev"), inherited(TRACKS[track]["image"]),
             inherited("power", "Run `powerprofilesctl set performance` in a terminal, then re-check."),
+            _check("optimizer", "Optimizer idle", "optimizer" not in active,
+                   "An optimizer job is running" if "optimizer" in active else "No optimizer job running",
+                   "Wait for the optimizer job to finish or stop it from Jobs."),
             _check("trial_lock", "No other trial running", idle,
                    "The simulator is free" if idle else "A trial or analysis is using the simulator",
                    "Wait for the running trial or analysis to finish, or stop it from Jobs."),

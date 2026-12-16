@@ -3,9 +3,9 @@
 Apex Studio is the local application for working with this repository: it starts Unity batch trials,
 runs the raceline optimizer, opens recorded runs, compares racelines and maps, edits controller
 parameter overlays, and shows every package, document and test suite with the connections between them.
-It runs on your machine, binds only to `127.0.0.1`, and has no dependencies beyond Python with NumPy,
-PyYAML and Pillow, plus WebKitGTK for the window. The front end is plain ES modules and CSS served from the
-repository; nothing is downloaded or built.
+Studio binds only to `127.0.0.1`. It needs Python with NumPy, PyYAML and Pillow, plus WebKitGTK for
+the window. Studio loads ES modules and CSS directly from the repository. See
+[Optimizer](#optimizer) for the search toolchain.
 
 ```bash
 ./apex                     # start the server and open the application window
@@ -43,7 +43,7 @@ also carries the Studio packages). `--port` chooses the first port to try, `--wo
 |---|---|
 | Overview | See host readiness (Python, packages, CasADi, Docker images, power profile, GPU), the Practice best lap against its reference, the latest runs, and start the common tasks. |
 | Simulator | Plan and start a Unity batchmode trial: track, laps, raceline, controller overlay, wall timeout and the advanced runtime options. A pre-flight list shows what blocks a launch. Progress, stages, the live lap table and the log follow the job. |
-| Optimizer | Prepare a map and route, start the offline raceline search, watch IPOPT progress, the verified best lap and the acceptance gates, then preview, download or copy a verified candidate to the workspace. |
+| Optimizer | Set a time budget and search from a map or replay a witness. Inspect solver progress, verified lap times and wall clearance. |
 | Runs | Open a recorded run: laps, tracking error, solver and localization quality, the driven path over the map, the ROS bag topics and a time-synchronised replay. Compare runs and open the generated report. |
 | Maps & lines | Add a map (PNG or PGM with its ROS YAML) or a raceline CSV from your files, and remove what you added. Inspect every map and raceline: corners, straights, sectors, speed, curvature and acceleration profiles, and the difference between two lines. |
 | Controller | Read every parameter profile of the MPC, localization and bridge packages, compare two profiles, and save a named overlay that a trial can use. |
@@ -64,9 +64,9 @@ before storing it; recordings stay where the trial wrote them.
 | Directory | Contents |
 |---|---|
 | `maps/` | ROS map pairs: one `.pgm` and the `.yaml` whose `image:` names it. *Add map* stores a PNG or PGM as the eight-bit PGM the optimizer reads and rewrites `image:` to match. |
-| `racelines/accepted/`, `racelines/candidates/` | Raceline CSVs, added with *Add raceline* or written by the optimizer. Choosing *Accepted* is not evidence that a line qualifies. |
+| `racelines/accepted/`, `racelines/candidates/` | Raceline CSVs imported with *Add raceline*. Choosing *Accepted* is not evidence that a line qualifies. |
 | `overlays/` | MPC parameter overlays written by the Controller page, in the format `tools/sim/run_trial.sh` validates. |
-| `optimizer-v3/` | The optimizer's private catalog: frozen inputs, run archives and verified exports. |
+| `optimizer-searches/` | Private search folders with a frozen map, optional input witness, `studio.json` settings and an `output/` directory for logs and witnesses. |
 | `jobs/` | One record and one log per job. |
 | `replays/`, `reports/` | Recordings and reports you want to keep beside the other data. |
 
@@ -74,9 +74,10 @@ before storing it; recordings stay where the trial wrote them.
 
 On Maps & lines, *Add map* takes the image (PNG or binary PGM, eight-bit, at most 1,048,576 pixels and
 2048 per side) and the ROS YAML (`resolution`, `origin`, `negate`, `occupied_thresh`, `free_thresh`,
-optional `mode: trinary`). The YAML is read with the optimizer's own reader, so a map that is added is
-a map the optimizer can use. *Add raceline* takes a CSV with `s_m`, `x_m` and `y_m` columns and files it
-as a candidate or accepted line; it is attached to the map whose drivable cells hold the whole line.
+optional `mode: trinary`). Studio uses the optimizer's YAML reader. The optimizer also checks route
+geometry and occupancy settings when it reads the map. *Add raceline* takes a CSV with `s_m`, `x_m` and
+`y_m` columns. Choose a candidate or accepted line. Studio matches the line to the map whose
+drivable cells hold the whole line.
 Names are unique: an existing name is never overwritten. *Remove* appears only on workspace items;
 repository maps and racelines are read-only.
 
@@ -84,18 +85,39 @@ repository maps and racelines are read-only.
 
 A trial runs `tools/sim/run_trial.sh` in batchmode. Studio starts it as a job, follows the logs and
 the recorder to show the current stage, and opens the run when it finishes. Only one trial or Docker
-analysis owns the simulator at a time. Launch is refused unless the host uses the `performance`
-power profile and the pre-flight list passes. A chosen overlay is copied into the run's inputs so the
-run records exactly which parameters it used.
+analysis owns the simulator at a time. Studio prevents optimizer jobs and Unity trials from running together.
+Trials require the `performance` power profile and a passing pre-flight check. Studio copies any
+chosen overlay into the run's inputs to record exactly which parameters it used.
 
 ## Optimizer
 
-The Optimizer page drives the offline raceline search in three steps: choose a map pair, select the closed
-route and driving direction (and optionally a native command-witness NPZ as the seed), then freeze the revision.
-**Start** launches a detached worker that keeps running when the browser closes; **Pause** requests a checkpoint and
-**Resume** continues it. Every lap time on the page is an offline source-model measurement, not a Unity
-result: copy a verified candidate to the workspace, then run it in the Simulator to measure it. The
-targets of 4.825 s and 4.800 s apply to the clockwise Practice route only.
+The optimizer searches for faster laps in the offline source model. Use a Simulator trial to measure
+Unity lap times.
+
+1. Choose a catalog map with one unambiguous route. Add a ROS map in **Maps & lines** if needed.
+   Only clockwise routes have been qualified. Follow the [optimizer setup](raceline-native-practice.md#python-setup)
+   for Python, C++ and GEOS.
+2. Leave **Map only** selected, choose a verified workspace witness or import a witness file (`.npz`)
+   up to 2,000,000 bytes. The optimizer replays the input at 1 ms. The map, directed route and
+   model build must match, including the compiler.
+3. Set **Wall-clock budget** to 1–3600 seconds (default 600). Build and replay consume part of it.
+   With six seconds or less left, the optimizer skips further attempts to reserve time for proof.
+   Check the power profile beside the budget. A throttled CPU can finish fewer attempts.
+   **Evaluation workers** (1–16, default 1) work in parallel on one candidate at a time.
+   The number of attempts can vary between runs with the same budget.
+4. Choose **Start search**. Inspect the proposal or replay baseline, then follow targets, solver stops,
+   residuals, verified laps and extra clearance above 50 mm. The attempt count excludes the baseline.
+   A timeout leaves the target’s feasibility open. **Stop** interrupts the job and can leave no summary.
+   Reopen the job log in **Jobs** or select the search again under **Search runs**.
+5. **Continue from best** or **Continue** selects a witness for another search. Review the map and
+   budget, then choose **Start search**. Each run has its own directory. **Download** saves a witness
+   for fresh replay. Witnesses provide neither controller exports nor attestations.
+
+To inspect [command-line searches](raceline-native-practice.md), copy each output directory directly
+into `optimizer-searches/` or the workspace root. Keep `run.jsonl`, any `run-summary.json` and the NPZ
+files together. Studio checks the logged witness name and SHA-256 against the file before offering
+**Continue**. Files without matching evidence remain unverified. For a CLI folder without a summary,
+Studio can show the last logged elapsed time but cannot determine whether the process is still running.
 
 ## Security model
 

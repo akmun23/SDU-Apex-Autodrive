@@ -204,5 +204,6 @@ Scripts in [tools/analysis](../tools/analysis/) decode bags, score runs and writ
 [tools/sim/watch_sim_run.sh](../tools/sim/watch_sim_run.sh) stops supervised runs.
 [Development](development.md) covers frozen-problem diagnostics in
 [f1tenth_mpc/util](../f1tenth_mpc/util/).
-Optimizer workspaces, caches and outputs are generated artifacts; their source
-and export contract are described in [raceline optimization](raceline-optimization.md).
+The [offline optimizer](raceline-native-practice.md) verifies laps by replaying
+the source model at 1 ms. It saves NPZ witnesses for replay and continued search.
+The [controller](trials.md#run-a-closed-loop-trial) reads a separate raceline CSV.

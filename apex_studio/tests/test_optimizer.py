@@ -1,262 +1,245 @@
-"""Use catalog fakes and source-export receipts to exercise Studio optimizer routes."""
+"""Optimizer API with synthetic evidence and a recording job launcher."""
 
-from __future__ import annotations
-
+import base64
 import hashlib
 import json
 from pathlib import Path
+import sys
 from types import SimpleNamespace
-import time
+from unittest.mock import Mock
 
 import pytest
 
-from apex_studio.api import optimizer
+from apex_studio.api import optimizer, register_all
+from apex_studio.jobs import JobManager
 from apex_studio.maps import MapCatalog
+from apex_studio.optimizer import OptimizerObserver, WITNESS_LIMIT
 from apex_studio.paths import ApiError, REPO, init_workspace
 from apex_studio.server import Router
 from apex_studio.tests.test_server import local_request
-from raceline_optimizer.optimizer_export import input_route_contract
-from raceline_optimizer.optimizer_input_catalog import _input_storage
+from raceline_optimizer.ros_map_io import read_ros_yaml
 
-ROUTE = "b" * 64
-REVISION = "d" * 32
-ROUTES = [dict(id=ROUTE, preview=[[0, 0], [1, 0], [0, 1]], length_m=3)]
-REV = dict(id=REVISION, phase="ready", mode="cold", source_only=True, stage="input_ready",
-           actions=["start"], can_create=True, selected_route_id=ROUTE, direction="clockwise",
-           routes=ROUTES, practice_reference=True)
+INPUT = dict(map_id="practice", direction="clockwise")
+FILE = "practice-orbit-1234.npz"
+DATA = b"fixture"
+PROOF = dict(witness=FILE, witness_sha=hashlib.sha256(DATA).hexdigest(), lap_s=4.811, extra_mm=.975)
+ATTEMPT = dict(event="candidate", target_ms=4811, cut_ms=4, last_defect=3.12e-14,
+               solver="target local residual", iterations=86, verified=PROOF, paid_s=51.98)
 
 
-class Catalog:
-    def __init__(self, path: Path):
-        self.path = path
-        self.raw = dict(id=None, phase="empty", mode=None, actions=[], source_only=True, can_create=True)
-        self.work: Path | None = None
-        self.calls = []
-
-    def observation(self) -> tuple[dict, Path | None]:
-        return self.raw, self.work
-
-    def status(self) -> dict:
-        return self.raw
-
-    def preview_for_create(self, pgm: bytes, metadata: bytes) -> dict:
-        self.calls.append(("preview", pgm, metadata))
-        return dict(routes=ROUTES, selected_route_id=ROUTE)
-
-    def create(self, pgm: bytes, metadata: bytes, seed: bytes | None, **selection) -> dict:
-        self.calls.append(("prepare", pgm, metadata, seed, selection))
-        self.raw = REV.copy()
-        return self.raw
-
-    def action(self, name: str, *, expected_revision: str) -> dict:
-        self.calls.append((name, expected_revision))
-        if expected_revision != self.raw["id"]:
-            raise RuntimeError("The selected input revision changed.")
-        phase, stage, actions = {
-            "start": ("running", "starting", ["pause"]),
-            "pause": ("pausing", "starting", []),
-            "resume": ("running", "starting", ["pause"]),
-        }[name]
-        self.raw = dict(self.raw, phase=phase, actions=actions, stage=stage)
-        return self.raw
+def line(row):
+    return json.dumps(row) + "\n"
 
 
 @pytest.fixture
 def app(tmp_path, monkeypatch):
     init_workspace(tmp_path)
-    maps = MapCatalog(REPO, tmp_path)
-    monkeypatch.setattr(optimizer, "InputCampaignCatalog", Catalog)
-    monkeypatch.setattr(optimizer.Optimizer, "capability", staticmethod(
-        lambda: dict(python="/local/python", casadi=True, native_kernel=True)
-    ))
-    control = optimizer.Optimizer(tmp_path, maps)
     router = Router()
-    optimizer.register(router)
-    yield SimpleNamespace(router=router, token="fixture-token", server_port=8700, optimizer=control)
-    control.close()
+    register_all(router)
+    jobs = Mock()
+    jobs.list.return_value = []
+    jobs.start.return_value = dict(id="job", kind="optimizer", state="running")
+    monkeypatch.setattr(optimizer, "preflight", Mock())
+    return SimpleNamespace(router=router, token="fixture", server_port=8700, jobs=jobs,
+                           optimizer=optimizer.Optimizer(tmp_path, MapCatalog(REPO, tmp_path), jobs))
 
 
-def request(app, path: str, body: dict | None = None) -> tuple[int, dict]:
-    route = optimizer.BASE + path
-    if body is None:
-        status, _, data = local_request(app, "GET", route)
-    else:
-        raw = json.dumps(body).encode()
-        headers = {"Content-Type": "application/json", "Content-Length": str(len(raw)),
-                   "Origin": "http://127.0.0.1:8700", "X-Apex-Token": app.token}
-        status, _, data = local_request(app, "POST", route, headers, raw)
-    return status, json.loads(data)
+def request(app, body=None, query="", status=200):
+    raw = json.dumps(body).encode()
+    headers = {"Content-Type": "application/json", "Content-Length": str(len(raw)),
+               "Origin": "http://127.0.0.1:8700", "X-Apex-Token": app.token}
+    response = (local_request(app, "GET", "/api/optimizer" + query) if body is None else
+                local_request(app, "POST", "/api/optimizer/start", headers, raw))
+    assert response[0] == status, response[2]
+    return json.loads(response[2])
 
 
-def change(app, path: str, body: dict) -> tuple[int, dict]:
-    status, result = request(app, path, body)
-    assert status == 202
-    ident, future = app.optimizer.operations[-1]
-    assert ident == result["operation"]
-    try:
-        future.result(timeout=3)
-    except ApiError:
-        pass
-    return request(app, f"/operations/{ident}")
+def test_private_map_launch_and_recovered_job(app, tmp_path):
+    ident = request(app, INPUT, status=202)["id"]
+    folder = tmp_path / "optimizer-searches" / ident
+    assert folder.stat().st_mode & 0o777 == 0o700
+    assert not (folder / "output").exists()
+    yaml = (folder / "map.yaml").read_bytes()
+    assert read_ros_yaml(yaml, require_mode=True)["image"] == "map.pgm"
+    metadata = json.loads((folder / "studio.json").read_bytes())
+    assert metadata["map_id"] == "practice" and metadata["direction"] == "clockwise"
+    assert metadata["map_sha256"] == hashlib.sha256((folder / "map.pgm").read_bytes() + b"\0" + yaml).hexdigest()
+    args, kwargs = app.jobs.start.call_args
+    assert args[0] == "optimizer" and args[3] == REPO
+    assert args[2] == [sys.executable, str(optimizer.SCRIPT), "--map", str(folder / "map.yaml"), "--direction",
+                       "clockwise", "--output-dir", str(folder / "output"), "--budget-s", "600", "--workers", "1"]
+    assert kwargs["links"] == {"optimizer": ident}
+    assert kwargs["env"] == dict(OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
+    app.jobs.list.return_value = [dict(app.jobs.start.return_value, links=kwargs["links"],
+                                      started="2026-01-01T10:00:00+00:00")]
+    run = request(app)["current"]
+    assert run["phase"] == "starting" and run["budget_s"] == 600 and run["job_id"] == "job"
+    app.jobs.list.return_value[0].update(state="stopped", ended="2026-01-01T10:00:09+00:00")
+    out = folder / "output"
+    out.mkdir()
+    (out / FILE).write_bytes(DATA)
+    (out / "run.jsonl").write_text(line(ATTEMPT))
+    app.optimizer = optimizer.Optimizer(tmp_path, app.optimizer.maps, app.jobs)
+    run = request(app, query="?run=" + ident)["current"]
+    assert run["phase"] == "stopped" and run["elapsed_s"] == 9
+    assert run["stop"] is None and run["best"]["lap_s"] == 4.811
+    app.jobs.list.return_value[0]["state"] = "failed"
+    assert request(app)["current"]["phase"] == "failed"
 
 
-def test_open_preview_prepare_and_revision_checked_actions(app):
-    code, initial = request(app, "/state")
-    assert code == 200 and not initial["opened"] and initial["status"] is None
-    assert not Path(initial["catalog_dir"]).exists()
-    assert initial["capable"] == dict(python="/local/python", casadi=True, native_kernel=True)
-    code, opened = change(app, "/open", {})
-    assert code == 200 and opened["opened"] and opened["status"]["phase"] == "empty"
-    catalog = app.optimizer.catalog
-    assert catalog.path == Path(initial["catalog_dir"])
-
-    code, preview = change(app, "/preview", {"map_id": "practice"})
-    assert code == 200 and preview["selected_route_id"] == ROUTE and preview["routes"] == ROUTES
-    base = REPO / "f1tenth_planning/maps/practice"
-    pgm, yaml = base.with_suffix(".pgm").read_bytes(), base.with_suffix(".yaml").read_bytes()
-    assert catalog.calls == [("preview", pgm, yaml)]
-    seed = app.optimizer.workspace / "racelines/accepted/witness.npz"
-    seed.write_bytes(b"fixture witness")
-    code, seeds = request(app, "/seeds")
-    assert code == 200 and len(seeds["seeds"]) == 1
-    code, result = change(app, "/prepare", dict(route_id=ROUTE, direction="clockwise",
-                          seed_id=seeds["seeds"][0]["id"], expected_revision=None))
-    assert code == 200 and result["id"] == REVISION and result["actions"] == ["start"]
-    assert catalog.calls[-1] == ("prepare", pgm, yaml, b"fixture witness",
-                                 dict(route_id=ROUTE, direction="clockwise", expected_revision=None))
-    assert change(app, "/action", dict(name="start", expected_revision="0" * 32))[0] == 409
-    assert change(app, "/action", dict(name="start", expected_revision=REVISION))[1]["phase"] == "running"
-    assert change(app, "/action", dict(name="pause", expected_revision=REVISION))[1]["phase"] == "pausing"
-    catalog.raw.update(phase="paused", actions=["resume"])
-    assert change(app, "/action", dict(name="resume", expected_revision=REVISION))[1]["phase"] == "running"
-    assert catalog.calls[-1] == ("resume", REVISION)
+def test_incremental_log_partial_line_and_replacement(tmp_path):
+    observer = OptimizerObserver(tmp_path, Path("."))
+    job = dict(id="job", state="running")
+    proposal = dict(event="proposal", score=4.9, profile_sha="a" * 64, paid_s=4)
+    log = tmp_path / "run.jsonl"
+    log.write_text(line(proposal) + "broken\n" + line(ATTEMPT)[:-1])
+    (tmp_path / FILE).write_bytes(DATA)
+    first = observer.snapshot(job)
+    assert first["phase"] == "searching" and first["proposal"]["score"] == 4.9
+    assert first["proposal"]["profile_sha"] == "a" * 64 and not first["candidates"]
+    assert not first["witnesses"][0]["verified"]
+    with log.open("a") as stream:
+        stream.write("\n")
+    second = observer.snapshot(job)
+    assert second["last_target_ms"] == 4811 and second["best"]["extra_mm"] == .975
+    assert second["candidates"] == [dict({k: v for k, v in ATTEMPT.items() if k not in ("event", "verified")},
+                                         **PROOF, verified=True, refused=None)]
+    assert observer.snapshot(job) == second
+    log.write_text(line(dict(event="candidate", paid_s=7, refused="outside road")))
+    assert observer.snapshot(job)["best"] is None
+    assert observer.snapshot(job)["candidates"][0]["refused"] == "outside road"
 
 
-def test_rejected_selections_and_private_storage(app, tmp_path):
-    assert change(app, "/open", {"state_dir": "../private"})[0] == 400
-    assert change(app, "/open", {"state_dir": str(REPO / ".git")})[0] == 400
-    (tmp_path / "attached").mkdir(mode=0o700)
-    assert change(app, "/open", {"state_dir": "attached"})[0] == 200
-    assert change(app, "/preview", {"map_id": "../path"})[0] == 400
-    assert change(app, "/prepare", dict(route_id=ROUTE, direction="clockwise", expected_revision=None))[0] == 400
-    assert change(app, "/action", {"name": "start"})[0] == 400
-    assert change(app, "/action", {"name": "arbitrary", "expected_revision": None})[0] == 400
-    with pytest.raises(ValueError):
-        _input_storage(REPO / "f1tenth_planning/optimizer-v3")
-    with pytest.raises(ValueError):
-        _input_storage(REPO / ".git/optimizer-v3")
-    for rel in ("studio-data/optimizer-v3", "studio-data/private-catalog"):
-        assert _input_storage(REPO / rel) == REPO / rel
+def test_cli_baseline_continue_download_and_tamper(app, tmp_path):
+    folder = tmp_path / "cli"
+    folder.mkdir()
+    (folder / "run.jsonl").write_text(line(dict(event="resume", target_ms=4807,
+        baseline=dict(PROOF, proof_paid_s=14.82, paid_s=14.83))))
+    (folder / FILE).write_bytes(DATA)
+    (folder / "orphan.npz").write_bytes(DATA)
+    (folder / "run-summary.json").write_text(line(dict(best=PROOF, stop="search budget reserve", budget_s=600,
+                                                       paid_s=597.5, last_target_ms=4805)))
+    state = request(app)
+    run = state["current"]
+    assert run["phase"] == "finished" and run["elapsed_s"] == 597.5
+    assert run["baseline"]["proof_paid_s"] == 14.82 and run["last_target_ms"] == 4805
+    assert run["best"]["lap_s"] == 4.811 and len(state["seeds"]) == 1
+    assert not next(w for w in run["witnesses"] if w["witness"] == "orphan.npz")["verified"]
+    url = f'/api/optimizer/{run["id"]}/witness/{FILE}'
+    status, headers, data = local_request(app, "GET", url)
+    assert status == 200 and data == DATA and "attachment" in headers["Content-Disposition"]
+    resume = {k: state["seeds"][0][k] for k in ("run", "witness", "witness_sha")}
+    result = request(app, dict(INPUT, resume=resume, budget_s=3600, workers=4), status=202)
+    copy = tmp_path / optimizer.ROOT / result["id"] / "resume.npz"
+    assert copy.read_bytes() == DATA
+    assert app.jobs.start.call_args.args[2][-4:] == ["--workers", "4", "--resume-witness", str(copy)]
+    assert request(app, query="?run=" + result["id"])["current"]["workers"] == 4
+    (folder / FILE).write_bytes(b"changed")
+    state = request(app, query="?run=" + run["id"])
+    assert state["current"]["best"] is None and not state["seeds"]
+    request(app, dict(INPUT, resume=resume), status=409)
+    request(app, dict(INPUT, resume=dict(resume, witness="orphan.npz")), status=409)
 
 
-def test_preview_tells_why_the_optimizer_refused_a_map(app, monkeypatch):
-    assert change(app, "/open", {})[0] == 200
-
-    def refuse(pgm, metadata):
-        raise ValueError("More than eight occupied interior islands are present; topology is ambiguous.")
-
-    monkeypatch.setattr(app.optimizer.catalog, "preview_for_create", refuse)
-    code, body = change(app, "/preview", {"map_id": "practice"})
-    assert code == 400 and body["error"]["code"] == "optimizer_input"
-    assert body["error"]["message"] == ("The optimizer cannot use this map: "
-                                        "More than eight occupied interior islands are present; topology is ambiguous.")
-    monkeypatch.setattr(app.optimizer.catalog, "preview_for_create", lambda pgm, metadata: dict(routes=[], selected_route_id=None))
-    assert "closed driveable circuit" in change(app, "/preview", {"map_id": "practice"})[1]["error"]["message"]
-
-
-def write(path: Path, payload: dict) -> None:
-    path.write_text(json.dumps(payload))
-
-
-def digest(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+def test_import_and_setup_error_without_events(app, tmp_path):
+    upload = dict(name="lap.npz", data=base64.b64encode(DATA).decode())
+    ident = request(app, dict(INPUT, upload=upload, budget_s=1), status=202)["id"]
+    folder = tmp_path / optimizer.ROOT / ident
+    assert (folder / "resume.npz").read_bytes() == DATA
+    output = folder / "output"
+    output.mkdir()
+    failure = "map, model or route identity mismatch"
+    (output / "run-summary.json").write_text(line(dict(stop="search error", failure=failure, paid_s=.6)))
+    run = request(app)["current"]
+    assert run["phase"] == "failed" and run["failure"] == failure and run["resume_source"] == "lap.npz"
+    assert not run["candidates"] and run["elapsed_s"] == .6
+    for name in ("../escape.npz", "/tmp/input.npz", "file.csv"):
+        request(app, dict(INPUT, upload=dict(upload, name=name)), status=400)
+    request(app, dict(INPUT, upload=dict(upload, data="!")), status=400)
+    large = base64.b64encode(b"x" * (WITNESS_LIMIT + 1)).decode()
+    request(app, dict(INPUT, upload=dict(upload, data=large)), status=413)
+    app.jobs.start.assert_called_once()
 
 
-def make_export_fixture(workspace: Path, catalog: Catalog) -> tuple[str, bytes, Path]:
-    job = workspace / "optimizer-v3" / "run-fixture" / "job"
-    bundle, run = job / "inputs", job / "run"
-    bundle.mkdir(parents=True)
-    source = REPO / "f1tenth_planning/maps/practice"
-    image = source.with_suffix(".pgm").read_bytes()
-    (bundle / "map.pgm").write_bytes(image)
-    (bundle / "map.yaml").write_bytes(source.with_suffix(".yaml").read_bytes())
-    map_sha, source_sha = digest(image), "c" * 64
-    inputs = dict(direction="clockwise", route_gates=[[0, i, 1, i] for i in range(4)],
-                  files={"map.pgm": map_sha, "selected_route.csv": "a" * 64})
-    write(bundle / "manifest.json", inputs)
-    route, route_sha = input_route_contract(inputs)
-    trace = run / "starts" / "seed" / "source_trace.npz"
-    trace.parent.mkdir(parents=True)
-    trace.write_bytes(b"fixture source trace")
-    witness = b"fixture witness"
-    ident = digest(witness)[:16]
-    export = run / "exports" / ident
-    export.mkdir(parents=True)
-    csv = b"s_m,x_m,y_m,body_forward_speed_mps\n0,0,0,4\n1,1,0,5\n2,0,1,6\n"
-    csv_path = export / "reference.csv"
-    csv_path.write_bytes(csv)
-    (export / "witness.npz").write_bytes(witness)
-    write(export / "report.json", dict(status="source_witness_passed", source_plant_sha256=source_sha,
-        required_margin_m=.05, map_sha256=map_sha, trial_lap_s=4.8, max_periodicity_defect=1e-8,
-        max_local_dynamic_defect=1e-8, clearance_numerical_tolerance_m=1e-6,
-        reference_export=dict(sha256=digest(csv)), rollout=dict(minimum_1ms_footprint_slack_m=.008, full_lap_xy_max_m=.012, source_trace=str(trace)),
-        map_route_validation=dict(schema="sdu-native-map-route-proof/v1", status="passed",
-            direction="clockwise", route_sha256=route_sha, crossing_ticks=[1, 2, 3, 4],
-            trace_sha256=digest(trace.read_bytes()))))
-    manifest = export / "manifest.json"
-    write(manifest, dict(files=dict(witness=str(export / "witness.npz"), validation=str(export / "report.json"),
-                                   raceline=str(csv_path)), source_only=True, witness_sha256=digest(witness),
-                         lap_s=4.8, direction="clockwise", map_route_sha256=route_sha,
-                         source_plant_sha256=source_sha, unity_validated=False, mpc_validated=False, runtime_promoted=False))
-    write(run / "optimizer.json", dict(best_manifest=str(manifest), stage="adaptive_minimum_time_search",
-        contract=dict(source_sha256=source_sha, map_route=route, map_route_sha256=route_sha)))
-    write(job / "clock.json", dict(id=REVISION, start_wall_ns=time.time_ns() - 3_000_000_000))
-    (job / "worker.log").write_text('{"stage":"periodic_bootstrap"}\n  2 3.2 0.0004 1.0 next\n')
-    catalog.work = run
-    catalog.raw = dict(REV, phase="running", stage="adaptive_minimum_time_search", actions=["pause"],
-                       best_lap_s=4.8, best_reserve_m=.008)
-    return ident, csv, csv_path
+def test_symlinks_and_path_escape(app, tmp_path):
+    root = tmp_path / optimizer.ROOT
+    folder = root / "example"
+    folder.mkdir()
+    (folder / "run.jsonl").write_text(line(ATTEMPT))
+    (tmp_path / "asset.npz").write_bytes(DATA)
+    (folder / FILE).symlink_to(tmp_path / "asset.npz")
+    (tmp_path / "summary").write_text(line(dict(stop="search error", failure="secret")))
+    (folder / "run-summary.json").symlink_to(tmp_path / "summary")
+    (root / "alias").symlink_to(folder)
+    state = request(app)
+    assert len(state["runs"]) == 1 and not state["current"]["witnesses"] and not state["current"]["stop"]
+    assert local_request(app, "GET", "/api/optimizer/example/witness/" + FILE)[0] == 409
+    (folder / FILE).unlink()
+    (folder / FILE).write_bytes(DATA)
+    (folder / "run.jsonl").rename(tmp_path / "events")
+    (folder / "run.jsonl").symlink_to(tmp_path / "events")
+    assert request(app)["current"]["best"] is None
+    request(app, query="?run=..", status=404)
+    request(app, dict(INPUT, resume=dict(run="example", witness="../asset.npz", witness_sha="x")), status=400)
+    root.rename(tmp_path / "redirect")
+    root.symlink_to(tmp_path / "redirect")
+    request(app, INPUT, status=403)
+    app.jobs.start.assert_not_called()
 
 
-def test_snapshot_tracks_verified_exports_and_promotion(app, tmp_path):
-    assert change(app, "/open", {})[0] == 200
-    ident, csv, csv_path = make_export_fixture(tmp_path, app.optimizer.catalog)
-    app.optimizer.observe()
-    status, snapshot = request(app, "/snapshot")
-    assert status == 200 and snapshot["best_id"] == ident
-    assert snapshot["history"][0]["lap_s"] == 4.8
-    assert snapshot["ipopt_history"][0]["primal_infeasibility"] == .0004
-    assert snapshot["stages"] == ["periodic_bootstrap", "adaptive_minimum_time_search"]
-    assert all(gate["status"] == "passed" for gate in snapshot["acceptance"]["gates"])
-    assert request(app, "/track")[1]["layers"][-1]["v"] == [4., 5., 6.]
-    assert request(app, "/exports")[1]["exports"][0]["sha256"] == digest(csv)
-    assert local_request(app, "GET", optimizer.BASE + f"/exports/{ident}/download")[2] == csv
-    assert local_request(app, "GET", optimizer.BASE + f"/map/{REVISION}/image?theme=light")[2].startswith(b"\x89PNG")
-    endpoint = f"/exports/{ident}/promote"
-    assert change(app, endpoint, {"as": "accepted"})[0] == 400
-    status, promoted = change(app, endpoint, {"as": "candidate"})
-    assert status == 200 and (tmp_path / promoted["path"]).read_bytes() == csv
-    assert app.optimizer.maps.raceline(promoted["id"])["sha256"] == digest(csv)
-    assert change(app, endpoint, {"as": "candidate"}) == (200, promoted)
-    csv_path.write_bytes(b"changed")
-    assert change(app, endpoint, {"as": "candidate"})[0] == 404
+def test_invalid_inputs_and_trial_conflict(app):
+    for changes in (dict(direction="counterclockwise"), dict(map_id="../map"), dict(budget_s=True),
+                    dict(budget_s=0), dict(budget_s=3601), dict(workers=0), dict(workers=17), dict(workers=True), dict(workers=2.0), dict(output_dir="/tmp")):
+        request(app, {**INPUT, **changes}, status=400)
+    app.jobs.list.return_value = [dict(kind="trial", state="running")]
+    assert request(app)["trial_active"]
+    assert request(app, INPUT, status=409)["error"]["code"] == "resource_busy"
+    app.jobs.start.assert_not_called()
 
 
-def test_promotion_rejects_source_and_destination_symlinks(app, tmp_path):
-    assert change(app, "/open", {})[0] == 200
-    ident, csv, csv_path = make_export_fixture(tmp_path, app.optimizer.catalog)
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    target = outside / "tracked.csv"
-    target.write_bytes(csv)
-    csv_path.unlink()
-    csv_path.symlink_to(target)
-    endpoint = f"/exports/{ident}/promote"
-    assert change(app, endpoint, {"as": "candidate"})[0] == 404
-    csv_path.unlink()
-    csv_path.write_bytes(csv)
-    candidates = tmp_path / "racelines/candidates"
-    candidates.rmdir()
-    candidates.symlink_to(outside, target_is_directory=True)
-    assert change(app, endpoint, {"as": "candidate"})[0] == 403
-    assert list(outside.iterdir()) == [target]
+@pytest.mark.parametrize("kind,active", [("optimizer", "trial"), ("trial", "optimizer")])
+def test_job_admission_rechecks_conflict(tmp_path, monkeypatch, kind, active):
+    jobs = JobManager(tmp_path)
+    monkeypatch.setattr(jobs, "list", lambda: [dict(kind=active, state="queued")])
+    with pytest.raises(ApiError, match="cannot run together"):
+        jobs.start(kind, "test", ["unused"], tmp_path)
+
+
+def test_preflight_checks_toolchain_and_exact_interpreter(monkeypatch):
+    monkeypatch.setattr(optimizer.shutil, "which", lambda _: None)
+    with pytest.raises(ApiError, match="C\\+\\+17"):
+        optimizer.preflight()
+    monkeypatch.setattr(optimizer.shutil, "which", lambda _: "/usr/bin/g++")
+    monkeypatch.setattr(optimizer, "find_library", lambda _: "libgeos_c.so")
+    library = SimpleNamespace()
+    monkeypatch.setattr(optimizer.ctypes, "CDLL", lambda _: library)
+    with pytest.raises(ApiError, match="GEOSPreparedDistance_r"):
+        optimizer.preflight()
+    library.GEOSPreparedDistance_r = object()
+    monkeypatch.setattr(sys, "prefix", sys.base_prefix)
+    with pytest.raises(ApiError, match="venv"):
+        optimizer.preflight()
+    monkeypatch.setattr(sys, "prefix", "/venv")
+    probe = Mock(return_value=SimpleNamespace(returncode=1, stderr="missing module"))
+    monkeypatch.setattr(optimizer.subprocess, "run", probe)
+    with pytest.raises(ApiError, match="missing module"):
+        optimizer.preflight()
+    assert probe.call_args.args[0] == [sys.executable, str(optimizer.SCRIPT), "--help"]
+
+
+def test_cli_files_without_log_and_complete_event(app, tmp_path):
+    folder = tmp_path / optimizer.ROOT / "copied"
+    folder.mkdir()
+    (folder / FILE).write_bytes(DATA)
+    run = request(app)["current"]
+    assert run["phase"] == "unknown" and run["best"] is None
+    assert run["witnesses"][0]["verified"] is False
+    (folder / "run-summary.json").write_text('{"stop":')
+    (folder / "run.jsonl").write_text("x" * (80 << 10) + "\n" + line(ATTEMPT) +
+        line(dict(event="complete", stop="search exhausted", paid_s=62, budget_s=70, last_target_ms=4810)))
+    run = request(app)["current"]
+    assert run["phase"] == "finished" and run["last_target_ms"] == 4810
+    assert run["best"]["witness_sha"] == PROOF["witness_sha"]
+    assert run["elapsed_s"] == 62 and run["budget_s"] == 70
+    (folder / FILE).write_bytes(b"x" * (WITNESS_LIMIT + 1))
+    assert local_request(app, "GET", "/api/optimizer/copied/witness/" + FILE)[0] == 409

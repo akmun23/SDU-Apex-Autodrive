@@ -83,10 +83,9 @@ export function tip(tooltip, x, y, title, lines) {
   tooltip.style.top = `${Math.max(4, Math.min(y + 12, area.clientHeight - tooltip.offsetHeight - 4))}px`;
 }
 
-export function axes(ctx, width, height, style, xDomain, yDomain, { xTime = false, xLabel, right = 18, xTicks, yLogFloor } = {}) {
+export function axes(ctx, width, height, style, xDomain, yDomain, { xTime = false, xLabel, right = 18, xTicks } = {}) {
   const box = { l: 56, t: 15, r: Math.max(60, width - right), b: height - (xLabel ? 42 : 27) };
-  const x = linear(xDomain, [box.l, box.r]), yScale = linear(yDomain, [box.b, box.t]);
-  const y = yLogFloor ? (value) => yScale(Math.log10(Math.max(yLogFloor, value))) : yScale;
+  const x = linear(xDomain, [box.l, box.r]), y = linear(yDomain, [box.b, box.t]);
   ctx.font = '12px system-ui';
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'right';
@@ -94,9 +93,9 @@ export function axes(ctx, width, height, style, xDomain, yDomain, { xTime = fals
   ctx.strokeStyle = style.getPropertyValue('--line-soft');
   ctx.lineWidth = 1;
   for (const value of niceTicks(yDomain, height < 220 ? 4 : 5)) {
-    const py = Math.round(yScale(value)) + 0.5;
+    const py = Math.round(y(value)) + 0.5;
     ctx.beginPath(); ctx.moveTo(box.l, py); ctx.lineTo(box.r, py); ctx.stroke();
-    ctx.fillText(yLogFloor ? (10 ** value).toExponential(0) : tickText(value), box.l - 9, py);
+    ctx.fillText(tickText(value), box.l - 9, py);
   }
   ctx.textAlign = 'center';
   const ticks = xTicks ?? (xTime ? durationTicks(xDomain, Math.max(2, width / 100))
@@ -140,7 +139,7 @@ function trace(ctx, series, plot, ceiling = Infinity) {
   segment();
 }
 
-export function lineChart({ title, unit, series, xLabel, xTime, bands = [], regions = [], references = [], markers = [], signal, status, yCeiling, yLogFloor }) {
+export function lineChart({ title, unit, series, xLabel, xTime, bands = [], regions = [], references = [], markers = [], signal, status, yCeiling }) {
   const hidden = new Set(), listeners = new Set();
   const names = [...new Map(series.map((row) => [row.name, row])).values()];
   const label = (item) => item.label ?? item.name;
@@ -187,14 +186,12 @@ export function lineChart({ title, unit, series, xLabel, xTime, bands = [], regi
   const paint = (ctx, width, height, style, theme) => {
     const shown = series.filter((item) => !hidden.has(item.name));
     const visibleY = shown.map(({ x, y }) => domain ? y.filter((_, i) => x[i] >= domain[0] && x[i] <= domain[1]) : y);
-    const bounds = [...visibleY, bands.flatMap((band) => [band.from, band.to]), references.map((ref) => ref.value)];
-    const yDomain = extent(...(yLogFloor ? bounds.map((values) => values.map((value) =>
-      Number.isFinite(value) ? Math.log10(Math.max(yLogFloor, value)) : null)) : bounds));
+    const yDomain = extent(...visibleY, bands.flatMap((band) => [band.from, band.to]), references.map((ref) => ref.value));
     const lo = yCeiling == null ? yDomain[0] : Math.min(yDomain[0], yCeiling * 0.9);
     const hi = yCeiling ?? yDomain[1];
     const pad = (hi - lo) * 0.08;
     plot = axes(ctx, width, height, style, domain ?? full, [lo - pad, yCeiling ?? hi + pad],
-      { xLabel, xTime, yLogFloor, right: width > 380 && names.length <= 4 ? 82 : 18 });
+      { xLabel, xTime, right: width > 380 && names.length <= 4 ? 82 : 18 });
     const { box, x, y } = plot;
     clipped = [];
     ctx.save(); ctx.beginPath(); ctx.rect(box.l, box.t, box.r - box.l, box.b - box.t); ctx.clip();

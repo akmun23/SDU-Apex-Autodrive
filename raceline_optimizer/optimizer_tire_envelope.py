@@ -76,17 +76,17 @@ def limits(repo):
                     .5*wheel_mass*radius**2, scalar('kMotorTorqueNm'), fx[0], slip_offset)
 
 
-def positive_throttle(p, speed, omega, request_ax, kappa, rho, dt):
+def positive_throttle(p, speed, omega, request_ax, kappa, dt):
     """Approximate pre-peak torque, strict positive gas; use actual actuator state.
 
     omega is mean of four current wheel angular rates; request_ax is the desired
     longitudinal acceleration including feedback (but excluding drag).
     """
-    if not (all(math.isfinite(x) for x in (speed,omega,request_ax,kappa,rho,dt))
-            and speed > 0 and dt > 0 and 0 < rho <= 1):
-        raise ValueError('invalid pilot control')
+    if not (all(math.isfinite(x) for x in (speed,omega,request_ax,kappa,dt))
+            and speed > 0 and dt > 0):
+        raise ValueError('invalid throttle input')
     lateral = kappa*speed*speed/p.ay
-    room = math.sqrt(max(0., rho*rho-lateral*lateral))
+    room = math.sqrt(max(0., 1.-lateral*lateral))
     x = max(-room, min(room, (request_ax+p.drag*speed)/p.ax))
     low, high = 0., 1.
     for _ in range(16):

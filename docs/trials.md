@@ -139,7 +139,7 @@ On the competition track the measured speed follows the reference through
 the lap. The lateral error is mostly within 5 cm, with larger excursions at
 the hairpins. Averaged over laps, the solver completes 4 to 9 SQP iterations
 per 25 ms cycle depending on position. The comparisons below
-report separate campaigns and settings; their run logs are local and not tracked, so they cannot be recomputed from this lap-time extract.
+use separate trial sets and settings. Reproducing them requires the local run logs.
 
 ### Reported tuning comparisons
 
@@ -185,50 +185,7 @@ Among 22 first rejections, six follow state gaps at 16.4–22.1 m and 36.0 m.
 The other ten hairpin failures occur at 14.3–17.5 m, and six chicane failures
 at 34.1–37.5 m. [MPC](mpc.md) explains the margins and gates.
 
-## Automatic export validation
-
-[optimizer_mpc_validation.py](../tools/raceline/optimizer_mpc_validation.py)
-watches source-certified optimizer exports only. On initial startup it queues
-the latest certified reference and marks others seen; later exports enter a
-serialized FIFO. Every attempt uses an immutable trajectory identified by its
-SHA-256 hash,
-the IROS map and eleven official laps. Failed trials require an explicit retry.
-
-Set `workspace` to the existing optimizer output directory. Stop any managed
-supervisor before running a second foreground instance:
-
-```bash
-source tools/docker_env.sh
-python3 tools/raceline/optimizer_mpc_validation.py --workspace "$workspace" --once
-python3 tools/raceline/optimizer_mpc_validation.py --workspace "$workspace" --watch
-python3 tools/raceline/optimizer_mpc_validation.py --workspace "$workspace" --retry "$witness_id"
-```
-
-Use the failed attempt's `witness_sha256` from
-`$workspace/mpc_validation/state.json` as `witness_id`.
-For a systemd-managed instance, set `validation_service` to its installed unit:
-
-```bash
-systemctl --user status "$validation_service"
-tail -F "$workspace/mpc_validation/supervisor.log"
-systemctl --user stop "$validation_service"
-```
-
-During builds, driving and analysis, the supervisor freezes the optimizer
-systemd cgroup after checking its identity. It then resumes the optimizer from
-its iterate. It saves a pause lease, releases it on shutdown and recovers it on
-restart. If Unity, controller or recorder containers already exist, it defers
-the trial. The automatic watcher defaults to 900 s and has a separate outer
-watchdog; MPC startup has a 75 s watchdog. Candidate heading is checked against the
-[IROS spawn reference](../f1tenth_planning/trajectories/competition/initial_raceline.csv).
-Keep simulator spawn and AMCL heading consistent with that direction.
-
-Each attempt creates a run directory. The workspace retains immutable witness
-snapshots and launch logs in its validation inputs. If validation supplies an
-`mpc_parameter_overlay.yaml`, the supervisor copies and hashes it and records
-it with the actual base parameters. Practice-only parameters do not implicitly
-apply to IROS. Builds use current source; trials do not promote a reference or
-modify the optimizer's best manifest.
+## Run analysis
 
 Analysis runs inside the controller ROS image identified by
 `runtime.controller_image.local_image_id` in `run_manifest.json`. That exact
@@ -243,11 +200,9 @@ horizon, and paths exceeding 5 cm measure this replay. They do not evaluate an
 unexecuted MPC plan. Overlapping windows are correlated. Missing analysis means
 the metric is unavailable, not zero; metrics end at the first fault.
 
-A successful attempt requires the watcher to complete without abort, the
+A successful trial requires the watcher to complete without abort, the
 process to return successfully, and the bag to contain ten completed scored lap
 events after warm-up. The report flags missing diagnostics or laps.
-The supervisor writes its current status and attempt history to
-`mpc_validation/state.json`.
 
 ## Estimator hairpin gate
 

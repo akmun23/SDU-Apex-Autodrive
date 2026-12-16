@@ -36,9 +36,10 @@ COMPONENTS = (
     ("msgs", "ROS interfaces", "sdu_apex_msgs", "ros",
      "Defines the message contracts for the driving stack.", ("ROS 2",), ("CMakeLists.txt", "package.xml"), (), ("bridge", "mpc")),
     ("optimizer", "Raceline optimizer", "raceline_optimizer", "offline",
-     "Generates minimum-time raceline candidates from track and vehicle models.", ("Python", "C++", "CasADi"), ("track_optimizer.py", "optimizer_input_catalog.py"), ("docs/raceline-optimization.md",), ("planning", "tools")),
+     "Searches for faster laps from a map or witness and verifies them by 1 ms replay.", ("Python", "C++", "CasADi"),
+     ("optimizer_literal_cold.py",), ("docs/raceline-native-practice.md", "docs/studio.md"), ("planning", "studio")),
     ("studio", "Apex Studio", "apex_studio", "offline",
-     "Presents host readiness, repository components, and execution logs.", ("Python", "JavaScript", "CSS"), ("__main__.py", "web/index.html"), (), ("tools", "docs")),
+     "Runs Unity trials and optimizer searches, inspects recordings and explores the repository.", ("Python", "JavaScript", "CSS"), ("__main__.py", "web/index.html"), ("docs/studio.md",), ("tools", "docs")),
     ("tools", "Engineering tools", "tools", "offline",
      "Contains simulator trial, analysis, mapping, and raceline utilities.", ("Python", "Shell", "ROS 2"), ("sim/run_trial.sh", "analysis/export_mpc_run_report.py"), ("docs/trials.md", "docs/development.md"), ("docker", "optimizer")),
     ("docs", "Documentation", "docs", "data",
@@ -99,7 +100,7 @@ def _test_runner(component: str, folder: str, total: int) -> tuple[str | None, s
     if component in {"mpc", "localization", "control"}:
         return "colcon", f"colcon test --packages-select {folder}"
     if component == "optimizer":
-        return "pytest", "cd raceline_optimizer && .venv/bin/python -m pytest"
+        return "pytest", "raceline_optimizer/.venv/bin/python -m pytest raceline_optimizer/tests"
     test_dir = {"bridge": "test", "studio": "tests", "tools": "tests"}.get(component)
     return ("pytest", f"python3 -m pytest {folder}/{test_dir}") if test_dir else (None, None)
 

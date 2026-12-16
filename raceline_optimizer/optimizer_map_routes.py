@@ -7,24 +7,23 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import io
 import json
 import math
+from pathlib import Path
 
 import networkx as nx
 import numpy as np
 from scipy import ndimage
 from skimage.morphology import skeletonize
 
-if __package__:
-    from .ros_map_io import MAX_PGM, MAX_YAML, decode_pgm as _decode_pgm, read_ros_yaml
-else:
-    from ros_map_io import MAX_PGM, MAX_YAML, decode_pgm as _decode_pgm, read_ros_yaml
+from map_track import MapGrid
+from optimizer_route_contract import MapRoute
+from ros_map_io import decode_pgm, read_ros_yaml
 
 MAX_ROUTES = 8
-MAX_PREVIEW = 96
 MAX_SKELETON_NODES = 30_000
 MAX_LOOP_NODES = 4096
-PRACTICE_PARENT = '0c39e17b3ae88ca70067c76c830c6de542af08c149f0616c06c9de227d79d016'
 SCHEMA = 'sdu-map-route-proposals/v1'
 FIXED = {'mode':'trinary','negate':0,'occupied_thresh':.65,'free_thresh':.25}
 
@@ -37,13 +36,6 @@ def _encode(obj):
     return (json.dumps(obj,sort_keys=True,separators=(',',':'),allow_nan=False)+'\n').encode()
 
 
-def decode_pgm(data):
-    pixels, canonical = _decode_pgm(data)
-    if min(pixels.shape) < 20:
-        raise ValueError('PGM shape or payload is outside limits')
-    return pixels, canonical
-
-
 def parse_ros_yaml(raw, shape):
     cfg = read_ros_yaml(raw, require_mode=True)
     if (any(cfg[k] != v for k, v in FIXED.items())
@@ -53,26 +45,6 @@ def parse_ros_yaml(raw, shape):
                          'a resolution of 0.005 to 0.20 m, an extent of at most 160 m and an origin within 1000 m')
     cfg['image'] = 'map.pgm'
     return cfg
-
-
-def _mask(pixels):
-    # Fixed .25 free threshold and negate=0 matches production ROS MapGrid.
-    return pixels>=192
-
-
-def _metric_xy(cfg, shape, rc):
-    r,c=np.asarray(rc).T
-    h=shape[0]
-    x,y=(c+.5)*cfg['resolution'],(h-r-.5)*cfg['resolution']
-    cos,sin=math.cos(cfg['origin'][2]),math.sin(cfg['origin'][2])
-    return np.column_stack((cfg['origin'][0]+cos*x-sin*y,cfg['origin'][1]+sin*x+cos*y))
-
-
-def _metric_rc(cfg, shape, xy):
-    x,y=(np.asarray(xy)-np.asarray(cfg['origin'][:2])).T
-    cos,sin=math.cos(cfg['origin'][2]),math.sin(cfg['origin'][2])
-    k=cfg['resolution']
-    return np.column_stack((shape[0]-(cos*y-sin*x)/k-.5,(cos*x+sin*y)/k-.5))
 
 
 def _hole_anchors(raw):
@@ -153,7 +125,7 @@ def _gate(mask,res,p,tangent):
     return np.asarray(ends)
 
 
-def _oriented_gate(mask,cfg,xy,edge):
+def _oriented_gate(grid,xy,edge):
     # Pick a nonvertex crossing of local route segment. Averaging over the
     # neighboring tangent direction avoids drawing two gates at pixel corners.
     xy0,xy1=xy[edge],xy[(edge+1)%len(xy)]
@@ -161,14 +133,14 @@ def _oriented_gate(mask,cfg,xy,edge):
     p=(xy0+xy1)*.5
     tangent=t1-t0
     if np.linalg.norm(tangent)<1.e-6: return None
-    center=_metric_rc(cfg,mask.shape,[p,p+tangent])
+    center=grid.world_to_pixel([p,p+tangent])
     r,c=center[1]-center[0]
     # In raster row/column coordinates the metric world transform reflects
     # parity of row with respect to XY; R,C right-normal is (dc,-dr) with
     # R,C vector written row-first. Verify by counted signed crossings below.
-    ends=_gate(mask,cfg['resolution'],center[0],np.array([r,c]))
+    ends=_gate(grid.free,grid.resolution,center[0],np.array([r,c]))
     if ends is None: return None
-    a,b=_metric_xy(cfg,mask.shape,ends)
+    a,b=grid.pixel_to_world(ends[:,1],ends[:,0])
     v=b-a
     cross=v[0]*(xy[:,1]-a[1])-v[1]*(xy[:,0]-a[0])
     if np.any(np.abs(cross)<1.e-8): return None
@@ -185,7 +157,7 @@ def _oriented_gate(mask,cfg,xy,edge):
     return tuple(np.r_[a,b].round(9).tolist())
 
 
-def _gate_plan(mask,cfg,xy):
+def _gate_plan(grid,xy):
     seg=np.linalg.norm(np.roll(xy,-1,axis=0)-xy,axis=1)
     stations=np.r_[0.,np.cumsum(seg)]
     total=stations[-1]
@@ -197,7 +169,7 @@ def _gate_plan(mask,cfg,xy):
         gate=None
         for edge in edges[:96]:
             if abs(stations[edge]-target)>total/12.: break
-            gate=_oriented_gate(mask,cfg,xy,edge)
+            gate=_oriented_gate(grid,xy,edge)
             if gate is not None: break
         if gate is None: return ()
         result.append(gate)
@@ -205,78 +177,56 @@ def _gate_plan(mask,cfg,xy):
 
 
 @dataclass(frozen=True)
-class Route:
-    id: str
-    xy_csv: bytes
-    length_m: float
-    preview: tuple
-    gates: tuple
-
-    def public(self):
-        return dict(id=self.id,length_m=self.length_m,preview=[list(p) for p in self.preview])
+class MapAuthority:
+    grid: MapGrid
+    route: MapRoute
+    map_digest: str
 
 
-@dataclass(frozen=True)
-class InputMap:
-    pgm: bytes
-    yaml: bytes
-    width: int
-    height: int
-    routes: tuple[Route,...]
-    route_error: str | None
-    practice_raster: bool
+def prepare_authority(image, metadata, *, direction, selected_route_id=None):
+    """Derive the grid and the selected route from the same immutable map bytes."""
+    if direction != 'clockwise':
+        raise ValueError('only clockwise routes have been qualified')
+    pixels, image = decode_pgm(Path(image).read_bytes())
+    if min(pixels.shape) < 20:
+        raise ValueError('PGM shape or payload is outside limits')
+    cfg = parse_ros_yaml(Path(metadata).read_bytes(), pixels.shape)
+    metadata = _encode(cfg)
+    grid = MapGrid.from_pixels(pixels, cfg)
+    eroded = grid.clearance >= .15 + math.sqrt(2)*grid.resolution
+    routes = []
+    # Compare actual occupied islands in the raw raster with buffered
+    # skeleton cycles one-to-one. Clearance must not erase alternatives.
+    anchors=_hole_anchors(grid.free)
+    cycles=_simple_loops(eroded)
+    correspondence=[[i for i,a in enumerate(anchors) if _encloses(loop,a)] for loop in cycles]
+    if any(len(r)!=1 for r in correspondence) or sorted(i for r in correspondence for i in r)!=list(range(len(anchors))):
+        raise ValueError('Closed routes change topology under the clearance screen; no route was selected.')
+    if not cycles:
+        raise ValueError('No closed traversable loop found in the map.')
+    for rc in cycles:
+        xy=grid.pixel_to_world(rc[:,1],rc[:,0])
+        area2=float(np.sum(xy[:,0]*np.roll(xy[:,1],-1)-xy[:,1]*np.roll(xy[:,0],-1)))
+        if abs(area2)<1.: raise ValueError('A possible loop is too small to identify a driveable route.')
+        if area2>0: xy=np.vstack((xy[:1],xy[1:][::-1]))
+        length=float(np.sum(np.linalg.norm(np.roll(xy,-1,axis=0)-xy,axis=1)))
+        if not 4.<=length<=220.: raise ValueError('A possible loop is outside supported physical path lengths.')
+        csv=''.join('%.9f,%.9f\n'%tuple(p) for p in xy).encode()
+        gates=_gate_plan(grid,xy)
+        if not gates:
+            raise ValueError('A closed route lacks four unambiguous physical crossing gates.')
+        if selected_route_id is not None:
+            identifier = _hash(_encode(dict(schema=SCHEMA, map_sha256=_hash(image),
+                                            metadata_sha256=_hash(metadata), route_sha256=_hash(csv), gates=gates)))
+            if identifier != selected_route_id:
+                continue
+        routes.append((csv, gates))
 
-    def public(self):
-        return dict(routes=[r.public() for r in self.routes],
-                    selected_route_id=self.routes[0].id if len(self.routes)==1 else None,
-                    route_error=self.route_error,width=self.width,height=self.height)
-
-
-def prepare_map(map_pgm, map_yaml):
-    pixels,image=decode_pgm(map_pgm)
-    cfg=parse_ros_yaml(map_yaml,pixels.shape)
-    metadata=_encode(cfg)
-    practice=(_hash(image)==PRACTICE_PARENT and cfg['resolution']==.05
-              and cfg['origin']==[-3.68,-8.49,0.])
-    raw=_mask(pixels)
-    raw[[0,-1],:]=False
-    raw[:,[0,-1]]=False
-    distance=ndimage.distance_transform_edt(raw)*cfg['resolution']
-    # Center point proposal only. The 50 mm vehicle-footprint gate is
-    # checked by the independent reset-free source replay, never relaxed here.
-    eroded=distance>=.15+math.sqrt(2)*cfg['resolution']
-    routes=[]
-    error=None
-    try:
-        # Compare actual occupied islands in the raw raster with buffered
-        # skeleton cycles one-to-one. Clearance must not erase alternatives.
-        anchors=_hole_anchors(raw)
-        cycles=_simple_loops(eroded)
-        correspondence=[[i for i,a in enumerate(anchors) if _encloses(loop,a)] for loop in cycles]
-        if any(len(r)!=1 for r in correspondence) or sorted(i for r in correspondence for i in r)!=list(range(len(anchors))):
-            raise ValueError('Closed routes change topology under the clearance screen; no route was selected.')
-        if not cycles:
-            raise ValueError('No closed traversable loop found in the map.')
-        for rc in cycles:
-            xy=_metric_xy(cfg,pixels.shape,rc)
-            area2=float(np.sum(xy[:,0]*np.roll(xy[:,1],-1)-xy[:,1]*np.roll(xy[:,0],-1)))
-            if abs(area2)<1.: raise ValueError('A possible loop is too small to identify a driveable route.')
-            if area2>0: xy=np.vstack((xy[:1],xy[1:][::-1]))
-            length=float(np.sum(np.linalg.norm(np.roll(xy,-1,axis=0)-xy,axis=1)))
-            if not 4.<=length<=220.: raise ValueError('A possible loop is outside supported physical path lengths.')
-            csv=''.join('%.9f,%.9f\n'%tuple(p) for p in xy).encode()
-            gates=_gate_plan(raw,cfg,xy)
-            if not gates:
-                raise ValueError('A closed route lacks four unambiguous physical crossing gates.')
-            inds=np.linspace(0,len(xy),min(MAX_PREVIEW,len(xy)),endpoint=False,dtype=int)
-            preview=tuple(tuple(r) for r in xy[inds].round(5).tolist())
-            identifier=_hash(_encode(dict(schema=SCHEMA,map_sha256=_hash(image),
-                                         metadata_sha256=_hash(metadata),route_sha256=_hash(csv),gates=gates)))
-            routes.append(Route(identifier,csv,length,preview,gates))
-        routes.sort(key=lambda r:r.id)
-    except ValueError as exc:
-        # Return reason to the UI without giving a partial false-choice/default.
-        error=str(exc)
-        routes.clear()
-    h,w=pixels.shape
-    return InputMap(image,metadata,w,h,tuple(routes),error,practice)
+    if len(routes) != 1:
+        raise ValueError('an unambiguous selected route is required')
+    csv, gates = routes[0]
+    xy = np.loadtxt(io.BytesIO(csv), delimiter=',', ndmin=2)
+    for field in (xy, grid.image, grid.free, grid.origin, grid.clearance):
+        field.setflags(write=False)
+    route = MapRoute(xy, _hash(csv), gates)
+    return MapAuthority(grid, route, _hash(image + b'\0' + metadata))

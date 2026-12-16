@@ -9,21 +9,20 @@ from zipfile import BadZipFile
 import time
 from pathlib import Path
 from types import SimpleNamespace
-import casadi as ca
 import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.ndimage import gaussian_filter1d
 
 import optimizer_tire_envelope as tire_seed
-from map_track import _FOOTPRINT_LOCAL
-from optimizer_native_orbit import NativeOrbit,prepare_authority
+from map_track import BODY_LIMITS
+from optimizer_native_orbit import NativeOrbit
+from optimizer_map_routes import prepare_authority
 from optimizer_closed_cells import IndexedRoad
 from optimizer_geos_footprint import geos_footprint_session
 from optimizer_variable_shooting import condition,cycle,admissible,projection
 from optimizer_literal_kernel import LiteralPrefixKernel
 from optimizer_spatial_proposal import propose
-from optimizer_periodic_replay import SCALES
-from optimizer_route_contract import ordered_crossings
+from optimizer_periodic_replay import STEER_MAX, TOL
 from optimizer_variable_witness import load_fixture,make_fixture,save_fixture
 
 def seed(profile,target,dynamics,lim):
@@ -36,15 +35,16 @@ def seed(profile,target,dynamics,lim):
     course=np.unwrap(np.arctan2(d[:,1],d[:,0]))
     k=(d[:,0]*dd[:,1]-d[:,1]*dd[:,0])/np.linalg.norm(d,axis=1)**3
     k=gaussian_filter1d(k,1.3,mode='wrap')
-    w=np.minimum(9.3**2,8.5/np.maximum(abs(k),1.e-7))
     ds=np.linalg.norm(np.roll(xy,-1,axis=0)-xy,axis=1)
-    for it in range(3):
-        for i in range(len(nod)):w[(i+1)%len(nod)]=min(w[(i+1)%len(nod)],w[i]+10*ds[i])
-        for i in reversed(range(len(nod))):w[i]=min(w[i],w[(i+1)%len(nod)]+14*ds[i])
-    v=np.sqrt(w)
     if np.isfinite(profile[:,3]).all():
         curve_speed=CubicSpline(S,profile[:,3],bc_type='periodic')
         v=np.clip(curve_speed(nod),1.2,9.3)
+    else:
+        w=np.minimum(9.3**2,8.5/np.maximum(abs(k),1.e-7))
+        for _ in range(3):
+            for i in range(len(nod)):w[(i+1)%len(nod)]=min(w[(i+1)%len(nod)],w[i]+10*ds[i])
+            for i in reversed(range(len(nod))):w[i]=min(w[i],w[(i+1)%len(nod)]+14*ds[i])
+        v=np.sqrt(w)
     un=2*ds/(v+np.roll(v,-1)); factor=un.sum()/(target*.001)
     ns=tuple(map(int,np.diff(np.rint(np.r_[0.,np.cumsum(un)]*target/un.sum()).astype(int))))
     assert sum(ns)==target and min(ns)>=1
@@ -57,15 +57,14 @@ def seed(profile,target,dynamics,lim):
     u=v*np.cos(beta)
     vc=v*np.sin(beta)+.15532*r
     k_mid=.5*(k+np.roll(k,-1))
-    unconstrained=np.arctan(.33*k_mid)
-    steer=np.clip(unconstrained,-.52359877559829887308,.52359877559829887308)
+    steer=np.clip(np.arctan(.33*k_mid),-STEER_MAX,STEER_MAX)
     accel=(np.roll(u,-1)-u)/dt
-    g=np.array([tire_seed.positive_throttle(lim,V,V/lim.radius,acc,h,1.,d)
+    g=np.array([tire_seed.positive_throttle(lim,V,V/lim.radius,acc,h,d)
         for V,acc,h,d in zip(u,accel,k_mid,dt,strict=True)])
     z=np.array([(*dynamics.initial_state(float(V),float(steer[i-1]),lim.radius),steer[i],g[i]) for i,V in enumerate(u)])
     z[:,:6]=np.column_stack([xy,yaw,u,vc,r])
     assert admissible(z)
-    return z,ns,int(np.count_nonzero(unconstrained!=steer))
+    return z,ns
 
 
 def advance(previous,N,target,lim):
@@ -87,16 +86,16 @@ def advance(previous,N,target,lim):
     z[:,3:10]*=np.minimum(rate,16./z[:,3])[:,None]
     def tf(x,h):
         a=(np.roll(x[:,3],-1)-x[:,3])/h
-        return np.array([tire_seed.positive_throttle(lim,U,H,A,K,1.,T)
+        return np.array([tire_seed.positive_throttle(lim,U,H,A,K,T)
              for U,H,A,K,T in zip(x[:,3],np.mean(x[:,6:10],axis=1),a,x[:,5]/x[:,3],h,strict=True)])
     z[:,22]=np.clip(z[:,22]+tf(z,np.asarray(ns)*.001)-tf(previous,dt),.001,1.)
-    return (z,ns,0) if admissible(z) else None
+    return (z,ns) if admissible(z) else None
 
 def save_durable_witness(dst, witness):
     """Publish a complete file exclusively; interruption cannot expose a partial witness."""
     tmp=dst.with_suffix('.tmp')
     try:
-        save_fixture(tmp,witness,scales=SCALES)
+        save_fixture(tmp,witness)
         with tmp.open('rb') as stream:
             os.fsync(stream.fileno())
         os.link(tmp,dst)
@@ -118,7 +117,15 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
     paid=lambda:time.monotonic()-start
     def poll():
         if paid()>=budget_s:
-            raise TimeoutError('native optional search budget exhausted')
+            raise TimeoutError('search budget exhausted')
+    def publish(witness, proof):
+        dst = output / f'practice-orbit-{sum(witness.ticks)}.npz'
+        save_durable_witness(dst, witness)
+        trace = np.asarray(proof['trace'], dtype='<f8')
+        return dict(lap_s=proof['lap_s'], extra_mm=proof['extra_mm'],
+                    trace_sha=hashlib.sha256(trace.tobytes()).hexdigest(),
+                    witness=dst.name, witness_sha=hashlib.sha256(dst.read_bytes()).hexdigest())
+
     best=None
     failure=None
     stop='search exhausted'
@@ -135,17 +142,11 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
         plant=NativeOrbit(repo,output/'native-cache')
         lim=tire_seed.limits(repo)
         grid=authority.grid
-        lo,hi=_FOOTPRINT_LOCAL.min(axis=0),_FOOTPRINT_LOCAL.max(axis=0)
-        body=tuple(map(float,(lo[0],hi[0],lo[1],hi[1])))
-        h,w=grid.image.shape
-        ii,jj=np.where(~grid.free)
-        sat=IndexedRoad(w,h,grid.resolution,grid.origin,grid.yaw,
-                        tuple((int(j),h-1-int(i)) for i,j in zip(ii,jj,strict=True)),body)
-        cross=lambda p:ordered_crossings(p,authority.route.gates)
-        with geos_footprint_session(grid.free,grid.resolution,grid.origin,grid.yaw,body,binary_candidates=True) as wall:
-            road=SimpleNamespace(winding=authority.route.winding,gates=authority.route.gates,footprint=wall)
+        with geos_footprint_session(grid.free,grid.resolution,grid.origin,grid.yaw,BODY_LIMITS,binary_candidates=True) as wall:
+            road=SimpleNamespace(winding=authority.route.winding,footprint=wall)
             if resume_witness is None:
-                profile,score,signature=propose(authority,wall,sat,lim,cross,poll,lambda:budget_s-paid())
+                sat=IndexedRoad(grid,BODY_LIMITS)
+                profile,score,signature=propose(authority.route,wall,sat,lim,poll,lambda:budget_s-paid())
                 record('proposal',dict(score=score,profile_sha=signature,paid_s=paid()))
                 proxy_ms=1000.*score
                 target=int(np.ceil(1.32*proxy_ms/50.))*50
@@ -155,7 +156,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 resume=Path(resume_witness)
                 rec=load_fixture(resume,expected_map=authority.map_digest,
                     expected_route=authority.route.sha256,expected_model=plant.digest,
-                    expected_winding=authority.route.winding,scales=SCALES)
+                    expected_winding=authority.route.winding)
                 # Filename, tick count, and any prior log are never sufficient.
                 # Treat as a candidate until fresh replay succeeds.
                 proof=plant.prove(rec,authority,poll=poll)
@@ -165,12 +166,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 parent=np.column_stack((np.asarray(rec.knots)[:-1],rec.commands))
                 cut=max(1,min(10,sum(ns)//1000))
                 target=sum(ns)-cut
-                dst=output/f'practice-orbit-{sum(ns)}.npz'
-                save_durable_witness(dst,rec)
-                best=dict(lap_s=proof['lap_s'],extra_mm=proof['extra_mm'],
-                    trace_sha=hashlib.sha256(np.asarray(proof['trace'],dtype='<f8').tobytes()).hexdigest(),
-                    witness=dst.name,witness_sha=hashlib.sha256(dst.read_bytes()).hexdigest(),
-                    proof_paid_s=proof_paid,paid_s=paid())
+                best=dict(publish(rec,proof),proof_paid_s=proof_paid,paid_s=paid())
                 record('resume',dict(baseline=best,target_ms=target))
             for _ in range(50):
                 begin=paid()
@@ -185,29 +181,24 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                     cut//=2
                     target=sum(ns)-cut
                     continue
-                z,N,_=warm if warm is not None else seed(profile,target,plant,lim)
-                k=LiteralPrefixKernel(ca,plant.library,N,SCALES,admissible,workers=workers)
-                z,_=condition(z,N,k.raw,poll)
+                z,N=warm if warm is not None else seed(profile,target,plant,lim)
+                k=LiteralPrefixKernel(plant.library,N,workers=workers)
+                z=condition(z,N,k.raw,poll)
                 cap=35. if parent is None else (51. if cut<=80 else 45.)
                 q,info=projection(z,k,road,poll,reserve=lambda:paid()>=budget_s-2 or paid()-begin>=cap)
-                end=info['log'][-1]
-                row=dict(target_ms=target,cut_ms=cut,last_defect=end['max_scaled'],solver=info['stop'],iterations=len(info['log']))
+                row=dict(target_ms=target,cut_ms=cut,**info)
                 checked=None
-                if row['last_defect']<=1.e-5:
+                if row['last_defect']<=TOL:
                     witness=make_fixture(N,q[:,21:],cycle(q,road.winding),winding=road.winding,
                         map_sha256=authority.map_digest,route_sha256=authority.route.sha256,
-                        model_sha256=plant.digest,scales=SCALES)
+                        model_sha256=plant.digest)
                     try:
                         checked=plant.prove(witness,authority,poll=poll)
                     except (ValueError,RuntimeError) as err:
                         row['refused']=str(err)
                 proof_paid=paid()
                 if checked is not None and proof_paid<=budget_s:
-                    dst=output/f'practice-orbit-{target}.npz'
-                    save_durable_witness(dst,witness)
-                    row['verified']=dict(lap_s=checked['lap_s'], extra_mm=checked['extra_mm'],
-                                         trace_sha=hashlib.sha256(np.asarray(checked['trace'],dtype='<f8').tobytes()).hexdigest(),
-                                         witness=dst.name,witness_sha=hashlib.sha256(dst.read_bytes()).hexdigest())
+                    row['verified']=publish(witness,checked)
                     parent,ns=q,N;best=dict(row['verified'],proof_paid_s=proof_paid,paid_s=paid())
                 row['paid_s']=paid()
                 record('candidate',row)
@@ -254,7 +245,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repo-root',type=Path,default=Path(__file__).resolve().parents[1])
     parser.add_argument('--map',type=Path,required=True,help='ROS map YAML path')
-    parser.add_argument('--output-dir',type=Path,required=True,help='new output directory')
+    parser.add_argument('--output-dir',type=Path,required=True,help='unused output directory')
     parser.add_argument('--direction',choices=('clockwise',),required=True)
     parser.add_argument('--route-id')
     parser.add_argument('--budget-s',type=float,default=600.)

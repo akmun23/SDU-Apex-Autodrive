@@ -40,29 +40,12 @@ async function downloadFile(line, signal) {
   await systemState.load();
   if (signal.aborted) return null;
   const system = systemState.value.data;
-  let rawError;
-  if (system) {
-    const repo = system.repo.root.replace(/\/$/, '');
-    const workspace = system.workspace.root;
-    if (workspace === repo || workspace.startsWith(repo + '/')) {
-      const prefix = workspace.slice(repo.length).replace(/^\//, '');
-      try {
-        const file = await rawFile([prefix, line.path].filter(Boolean).join('/'), signal);
-        if (file) return file;
-      } catch (error) {
-        if (signal.aborted) throw error;
-        rawError = error;
-      }
-    }
-  }
-  const { exports } = await api.get('/api/optimizer/exports', { signal });
-  const match = exports.find((item) => item.raceline_id === line.id && item.sha256 === line.sha256);
-  if (match) {
-    const response = await fetch(`/api/optimizer/exports/${encodeURIComponent(match.id)}/download`, { signal });
-    if (response.ok && response.headers.get('Content-Type')?.startsWith('text/csv')) return response.blob();
-  }
-  if (rawError) throw rawError;
-  return null;
+  if (!system) return null;
+  const repo = system.repo.root.replace(/\/$/, '');
+  const workspace = system.workspace.root;
+  if (workspace !== repo && !workspace.startsWith(repo + '/')) return null;
+  const prefix = workspace.slice(repo.length).replace(/^\//, '');
+  return rawFile([prefix, line.path].filter(Boolean).join('/'), signal);
 }
 
 function downloadButton(line, signal) {

@@ -48,7 +48,7 @@ def test_publish_witness_exclusive(tmp_path):
     x=np.zeros((3,21))
     x[-1,2]=-2*np.pi
     w=runner.make_fixture([1,2],[[0.,.01],[0.,.01]],x,winding=-1,map_sha256='a'*64,
-                           route_sha256='b'*64,model_sha256='c'*64,scales=runner.SCALES)
+                           route_sha256='b'*64,model_sha256='c'*64)
     runner.save_durable_witness(p,w)
     before=p.read_bytes()
     with pytest.raises(FileExistsError):runner.save_durable_witness(p,w)

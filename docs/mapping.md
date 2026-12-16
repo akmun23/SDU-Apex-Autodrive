@@ -69,20 +69,24 @@ directory; consult its `--help` for arguments. Replay uses only LiDAR,
 `odom → base_link` and static sensor transforms. It excludes recorded
 `map → odom` corrections and actuator commands and never publishes commands.
 
-After map inspection, set `trace` to the recording's generated
-`sensor_odom_trace.csv` and run:
+To build a constant-speed geometric baseline, activate the
+[optimizer environment](raceline-native-practice.md#python-setup). Choose a
+separate output directory for each map. This example uses Practice.
 
 ```bash
 python3 tools/raceline/build_mapped_raceline.py \
-  --map f1tenth_planning/maps/competition.yaml \
-  --driven-trace "$trace" \
-  --output-dir f1tenth_planning/trajectories/competition
+  --map f1tenth_planning/maps/practice.yaml \
+  --output-dir "$(mktemp -d)"
 ```
 
-Use the optimizer Python environment. The builder extracts a closed corridor,
-densely checks the rear-axle footprint plus 5 cm wall margin, checks geometric
-steering demand, and exports CSV, plot and report. Its constant-speed profile
-is a tracking baseline. The checked-in [extraction report](../f1tenth_planning/trajectories/competition/map_report.json)
+Add `--driven-trace "$trace"` with the matching recording's `sensor_odom_trace.csv`
+to infer travel direction. The builder extracts a closed loop, checks steering
+demand and sweeps the rear-axle footprint with a 5 cm wall margin. It writes
+`initial_raceline.csv`, `map.png` and `report.json` only if the geometry passes.
+
+The raw Competition loop exceeds the steering limit. Use the checked-in
+[Competition baseline](../f1tenth_planning/trajectories/competition/initial_raceline.csv)
+for that track. Its [extraction report](../f1tenth_planning/trajectories/competition/map_report.json)
 records 779 points, length 46.732 m, peak
 equivalent steering 0.444 rad and requested speed 1.2 m/s. The reported
 two-lap comparison at this speed gives forward-velocity RMSE of 0.0031 m/s,
@@ -93,11 +97,10 @@ Truth supplies offline scoring only.
 
 ## Dynamics optimization and driving
 
-[Raceline optimization](raceline-optimization.md) takes the map pair, extracts
-its own centerline and searches periodic source-model command trajectories.
-It uses checkpoints and independent footprint, constraint and rollout checks,
-without a requested lap-time cutoff. A source certificate does not establish
-Unity model accuracy or controller performance.
+[Raceline optimization](raceline-native-practice.md) takes the map pair and
+searches for periodic laps within a wall-clock budget. It independently replays
+each candidate through the source model at 1 ms. The resulting NPZ witness can
+seed another search. Unity trials require a separate controller CSV.
 
 The development launch loads the controller base configuration before overlays.
 [Trials](trials.md) lists both runtime profiles and references and describes

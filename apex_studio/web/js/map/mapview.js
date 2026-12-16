@@ -5,7 +5,9 @@ import { seriesColor, speedRamp } from '../charts/colors.js';
 import { extent, finiteRange, tickText } from '../charts/scale.js';
 import { fitBounds, pixelToWorld, project, trackViewport, unproject, zoomAt } from './transform.js';
 
-export function mapView({ map, layers = [], markers = [], signal, imageUrl, title = 'Track map', cropToTrack = false, onHover }) {
+export const mapImageUrl = (id, theme) => `/api/maps/${encodeURIComponent(id)}/image?theme=${theme}`;
+
+export function mapView({ map, layers = [], markers = [], signal, title = 'Track map', cropToTrack = false, onHover }) {
   let image, imageKey, camera, drag, width, height;
   const viewport = cropToTrack ? trackViewport(layers) : null;
   const rotation = viewport?.rotated ? Math.PI / 2 : 0;
@@ -94,7 +96,7 @@ export function mapView({ map, layers = [], markers = [], signal, imageUrl, titl
   function load() {
     if (!map) return;
     const theme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
-    const key = imageUrl?.(theme) ?? `/api/maps/${encodeURIComponent(map.id)}/image?theme=${theme}`;
+    const key = mapImageUrl(map.id, theme);
     if (imageKey === key) return;
     imageKey = key;
     const next = new Image();
@@ -222,7 +224,7 @@ export function mapView({ map, layers = [], markers = [], signal, imageUrl, titl
     }
   }, signal, load);
   load();
-  return { el, destroy: graphics.destroy, fit, focusBounds,
+  return { el, fit, focusBounds,
     setLayers(next) { layers = next; graphics.redraw(); },
     setMarkers(next) { markers = next; graphics.redraw(); } };
 }

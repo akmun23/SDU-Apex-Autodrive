@@ -69,11 +69,10 @@ def test_summary_lines_become_counts(log, expected):
 
 def test_every_suite_points_at_existing_files(app):
     for suite in app.suites._all():
-        assert (REPO / suite.cwd).is_dir()
         for part in suite.argv:
-            if part.startswith(("apex_studio/", "tools/")):
+            if part.startswith(("apex_studio/", "tools/", "raceline_optimizer/")):
                 assert (REPO / part).exists(), (suite.id, part)
-    assert {suite.id for suite in app.suites._all()} == {"studio-py", "studio-js", "optimizer", "tools", "topic-policy", "raceline-studio"}
+    assert {suite.id for suite in app.suites._all()} == {"studio-py", "studio-js", "optimizer", "tools", "topic-policy"}
 
 
 def test_run_starts_one_job_with_the_isolated_environment(app):
@@ -85,7 +84,8 @@ def test_run_starts_one_job_with_the_isolated_environment(app):
     with pytest.raises(ApiError) as error:
         app.suites.run({"suite": "studio-py"})
     assert (error.value.status, error.value.code) == (409, "suite_running")
-    app.suites.run({"suite": "raceline-studio"})
+    optimizer = app.suites.run({"suite": "optimizer"})["job"]
+    assert optimizer["cwd"] == str(REPO) and optimizer["argv"][-1] == "raceline_optimizer/tests"
 
 
 @pytest.mark.parametrize("body, code", [({"suite": "nope"}, "unknown_suite"), ({"suite": ["a"]}, "unknown_suite"), ({}, "invalid_request"),
@@ -123,15 +123,15 @@ def test_last_results_and_history_come_from_the_logs(app):
 
 def test_history_is_bounded(app):
     for index in range(suites.HISTORY + 3):
-        job = app.suites.run({"suite": "raceline-studio"})["job"]
+        job = app.suites.run({"suite": "optimizer"})["job"]
         app.jobs.finish(job, "succeeded", PYTEST_LOG)
-    assert len({item["id"]: item for item in app.suites.suites()}["raceline-studio"]["history"]) == suites.HISTORY
+    assert len({item["id"]: item for item in app.suites.suites()}["optimizer"]["history"]) == suites.HISTORY
 
 
 def test_http_contract(app):
     status, _, payload = local_request(app, "GET", "/api/tests/suites")
     assert status == 200 and [item["id"] for item in json.loads(payload)["suites"]][:2] == ["studio-py", "studio-js"]
-    raw = json.dumps({"suite": "raceline-studio"}).encode()
+    raw = json.dumps({"suite": "optimizer"}).encode()
     headers = {"Origin": "http://127.0.0.1:8700", "Content-Type": "application/json", "X-Apex-Token": "fixture", "Content-Length": str(len(raw))}
     status, _, payload = local_request(app, "POST", "/api/tests/run", headers, raw)
-    assert status == 202 and json.loads(payload)["job"]["links"] == {"suite": "raceline-studio"}
+    assert status == 202 and json.loads(payload)["job"]["links"] == {"suite": "optimizer"}

@@ -48,10 +48,6 @@ def _id(name: str) -> str:
     return clean
 
 
-def raceline_id(source: str, rel: str) -> str:
-    return _id(f"{source}-{rel.removesuffix('.csv').replace('/', '-')}")
-
-
 def _signature(root: Path, rel: str) -> tuple[int, int]:
     with open_file(root, rel) as (_, info):
         return info.st_mtime_ns, info.st_size
@@ -69,10 +65,7 @@ def _pixels(root: Path, rel: str, stamp: tuple[int, int]) -> np.ndarray:
 
 @lru_cache(maxsize=24)
 def _png(root: Path, rel: str, stamp: tuple[int, int], cfg: tuple, theme: str) -> bytes:
-    return map_image_png(_pixels(root, rel, stamp), cfg, theme)
-
-
-def map_image_png(pixels: np.ndarray, cfg: tuple, theme: str) -> bytes:
+    pixels = _pixels(root, rel, stamp)
     negate, occupied, free = cfg
     gray = pixels.astype(np.float32) / 255
     probability = gray if negate else 1 - gray
@@ -134,13 +127,7 @@ def parse_raceline(raw: bytes) -> tuple[dict, dict[str, np.ndarray]]:
     return stats, arrays
 
 
-def raceline_geometry(root: Path, rel: str) -> tuple[dict, dict[str, list]]:
-    stats, data = _line(root, rel, _signature(root, rel))
-    picks = np.linspace(0, stats["points"] - 1, min(2000, stats["points"]), dtype=int)
-    return stats, {key: columns(value[picks]) for key, value in data.items()}
-
-
-def _upload(value: object, label: str) -> bytes:
+def decode_upload(value: object, label: str, limit: int = IMPORT_LIMIT) -> bytes:
     """Decode one base64 file of an import body."""
     try:
         data = base64.b64decode(value, validate=True) if isinstance(value, str) else b""
@@ -148,8 +135,8 @@ def _upload(value: object, label: str) -> bytes:
         data = b""
     if not data:
         raise ApiError(400, "invalid_upload", f"Add the {label} file.")
-    if len(data) > IMPORT_LIMIT:
-        raise ApiError(413, "upload_too_large", f"The {label} file exceeds {IMPORT_LIMIT >> 20} MiB.")
+    if len(data) > limit:
+        raise ApiError(413, "upload_too_large", f"The {label} file exceeds {limit:,} bytes.")
     return data
 
 
@@ -293,7 +280,7 @@ class MapCatalog:
                 rel = file.relative_to(root).as_posix()
                 group = file.relative_to(root / TRACK_ROOT).parts[0] if source == "repo" else file.parent.name
                 ident = (group if source == "repo" and file == root / TRACK_ROOT / group / "raceline.csv"
-                         else raceline_id(source, rel))
+                         else _id(f"{source}-{rel.removesuffix('.csv').replace('/', '-')}"))
                 map_id = next((track for track in TRACKS if group == track or group.startswith(track + "_")), None)
                 try:
                     stats, data = _line(root, rel, _signature(root, rel))
@@ -351,7 +338,7 @@ class MapCatalog:
         if unknown := sorted(set(body) - {"name", "image", "yaml"}):
             raise ApiError(400, "unknown_field", f"Unknown field: {unknown[0]}.")
         name = _import_name(body)
-        pixels = _map_pixels(_upload(body.get("image"), "image"))
+        pixels = _map_pixels(decode_upload(body.get("image"), "image"))
         metadata = _map_metadata(body.get("yaml"), f"{name}.pgm")
         height, width = pixels.shape
         image = f"P5\n{width} {height}\n255\n".encode() + pixels.tobytes()

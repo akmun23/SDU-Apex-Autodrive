@@ -1,4 +1,4 @@
-from types import SimpleNamespace
+from unittest.mock import patch
 import unittest
 
 import casadi as ca
@@ -12,14 +12,15 @@ class LiteralWorkerParity(unittest.TestCase):
         x=ca.MX.sym('x',24)
         self.native=ca.Function('test_literal_prefix',[x],
             [x[:21]+x[23]*(x[:21]+x[21])+x[22]])
-        self.casadi=SimpleNamespace(external=lambda *_:self.native, MX=ca.MX,
-            vertcat=ca.vertcat, Function=ca.Function, jacobian=ca.jacobian, DM=ca.DM)
         self.ticks=(15,1,2,250,10,15)
         self.z=np.arange(138,dtype=float).reshape(len(self.ticks),23)/600.+.1
 
+        self.z[:, 3] = 2.
+        self.z[:, 10] = .01
+
     def kernel(self,workers):
-        return LiteralPrefixKernel(self.casadi,'test-only',self.ticks,[1.]*21,
-                                   lambda _:True,workers=workers)
+        with patch.object(ca, "external", return_value=self.native):
+            return LiteralPrefixKernel("test-only", self.ticks, workers=workers)
 
     def test_exact_value_and_jacobian_order(self):
         serial=self.kernel(1); parallel=self.kernel(4)

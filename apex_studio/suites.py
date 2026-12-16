@@ -28,7 +28,6 @@ class Suite:
     component: str
     command: str
     argv: tuple[str, ...]
-    cwd: str = "."
     env: dict[str, str] = field(default_factory=dict)
     missing: str | None = None
 
@@ -75,13 +74,11 @@ class Suites:
             Suite("studio-py", "Studio · Python", "studio", "python -m pytest apex_studio/tests", pytest(python, "apex_studio/tests"), env=PYTEST_ENV),
             Suite("studio-js", "Studio · JavaScript", "studio", "node --test apex_studio/web/tests", ("node", "--test", "apex_studio/web/tests"),
                   missing=None if shutil.which("node") else "node is not on PATH."),
-            Suite("optimizer", "Raceline optimizer", "optimizer", "python -m pytest -q (in raceline_optimizer)", pytest(optimizer),
-                  cwd="raceline_optimizer", env=PYTEST_ENV),
+            Suite("optimizer", "Raceline optimizer", "optimizer", "python -m pytest -q raceline_optimizer/tests",
+                  pytest(optimizer, "raceline_optimizer/tests"), env=PYTEST_ENV),
             Suite("tools", "Tools", "tools", "python -m pytest tools/tests", ros, env=PYTEST_ENV),
             Suite("topic-policy", "Runtime topic policy", "bridge", "python tools/verify_runtime_topic_policy.py",
                   (python, "tools/verify_runtime_topic_policy.py")),
-            Suite("raceline-studio", "Raceline Studio", "tools", "python -m pytest tools/studio/tests",
-                  pytest(python, "tools/studio/tests"), env=PYTEST_ENV),
         ]
 
     def _jobs(self, suite: str) -> list[dict[str, Any]]:
@@ -117,6 +114,6 @@ class Suites:
             raise ApiError(409, "suite_unavailable", suite.missing)
         if any(job["state"] in ("queued", "running") for job in self._jobs(suite.id)):
             raise ApiError(409, "suite_running", f"{suite.label} is already running.")
-        job = self.app.jobs.start("test", f"Tests · {suite.label}", suite.argv, self.root / suite.cwd, env=suite.env,
+        job = self.app.jobs.start("test", f"Tests · {suite.label}", suite.argv, self.root, env=suite.env,
                                   links={"suite": suite.id}, summary=suite.command)
         return {"job": job}

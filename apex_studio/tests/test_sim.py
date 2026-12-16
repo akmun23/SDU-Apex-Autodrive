@@ -458,3 +458,11 @@ def test_docker_daemon_selection_matches_the_launch_scripts(monkeypatch, tmp_pat
         assert sim.os.environ["DOCKER_HOST"] == "tcp://elsewhere:1"
     finally:
         server.close()
+
+
+def test_optimizer_blocks_trial_preflight_and_start(app):
+    app.jobs.items.append(dict(kind="optimizer", state="running"))
+    assert "optimizer" in failing(app.sim.preflight("practice"))
+    with pytest.raises(ApiError, match="optimizer job"):
+        app.sim.start({"track": "practice", "run_id": "busy"})
+    app.jobs.start.assert_not_called()

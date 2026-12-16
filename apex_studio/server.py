@@ -123,7 +123,7 @@ class StudioServer(ThreadingHTTPServer):
             self.repository = Repository(root.resolve())
             self.components = ComponentView(self.repository, lambda: self.router.routes)
             self.maps = MapCatalog(self.repository.root, self.workspace)
-            self.optimizer = Optimizer(self.workspace, self.maps)
+            self.optimizer = Optimizer(self.workspace, self.maps, self.jobs)
             self.runs = Runs(runs_dir or self.repository.root / "live_runs", self.workspace, self.maps)
             self.system = System(self.repository.root, self.workspace)
             self.params = Params(self.repository.root, self.workspace)
@@ -136,11 +136,6 @@ class StudioServer(ThreadingHTTPServer):
         except BaseException:
             self.server_close()
             raise
-
-    def server_close(self) -> None:
-        if hasattr(self, "optimizer"):
-            self.optimizer.close()
-        super().server_close()
 
 
 class StudioRequestHandler(BaseHTTPRequestHandler):

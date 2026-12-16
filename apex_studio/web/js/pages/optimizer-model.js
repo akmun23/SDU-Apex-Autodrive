@@ -1,94 +1,63 @@
-export const directions = [
-  { value: 'clockwise', label: 'Clockwise' },
-  { value: 'counterclockwise', label: 'Counterclockwise' },
-];
-
-export const phases = {
-  ready: ['Prepared', 'info'],
-  running: ['Running', 'ok'],
-  pausing: ['Pausing', 'warn'],
-  paused: ['Paused', 'warn'],
-  finished: ['Finished', 'ok'],
-  failed: ['Failed', 'bad'],
+const reasons = {
+  'search budget': 'The wall-clock budget ran out.',
+  'search budget reserve': 'The search stopped before another attempt to reserve time for final verification.',
+  'smallest literal cut exhausted': 'The search reached the smallest possible time cut of 1 ms.',
+  'no admissible initial lap': 'No initial lap passed the checks within the attempted range.',
+  'search exhausted': 'The search reached its limit of 50 steps.',
+  'search error': 'The optimizer reported an error.',
 };
 
-export const stages = {
-  input_ready: 'Inputs prepared',
-  starting: 'Worker startup',
-  source_seed_validation: 'Source seed validation',
-  centerline_and_geometry: 'Route geometry',
-  periodic_bootstrap: 'Periodic lap bootstrap',
-  adaptive_minimum_time_search: 'Adaptive minimum-time search',
-  paused_at_checkpoint: 'Paused at checkpoint',
-  interrupted: 'Worker interrupted',
-  plateau: 'Reported plateau',
-  search_domain_reached: 'Search boundary reached',
-  no_validated_raceline: 'No verified raceline',
-  engine_failed: 'Worker failed',
-  seed_rejected: 'Source seed rejected',
-  evidence_changed: 'Revision evidence changed',
-  finished: 'Search finished',
-  failed: 'Worker failed',
+export const phaseLabels = {
+  starting: 'Preparing', searching: 'Searching', finished: 'Finished', failed: 'Failed',
+  stopped: 'Stopped', unknown: 'No summary',
 };
 
-export const stageMessages = {
-  input_ready: 'Inputs are frozen. Start begins the offline search.',
-  starting: 'The worker is checking inputs and preparing the native kernel.',
-  source_seed_validation: 'Replaying the seed against the selected map and source model.',
-  centerline_and_geometry: 'Building starting geometry from the selected route.',
-  periodic_bootstrap: 'Searching for a periodic command witness.',
-  adaptive_minimum_time_search: 'Searching for faster independently verifiable laps.',
-  paused_at_checkpoint: 'Resume continues from the saved checkpoint.',
-  seed_rejected: 'The selected seed fails the source replay or route checks.',
-  evidence_changed: 'The catalog cannot verify the revision evidence.',
-  engine_failed: 'The worker reports a failure. See the worker log.',
-};
-
-export const outcomes = {
-  budget_limit_reported: 'The engine reports a work limit. Optimality remains unproven.',
-  interrupted_unknown: 'The attempt is interrupted and its outcome is unknown.',
-  outcome_unverified: 'The search outcome has no independent verification.',
-  no_validated_lap: 'The search reports no verified source-model lap.',
-  configured_boundary: 'The configured search boundary is reached. Optimality remains unproven.',
-};
-
-export function pollDelay(phase) {
-  return ['running', 'pausing'].includes(phase) ? 2000 : 10000;
-}
-
-export function prepareBody({ route, direction, seed }, status) {
-  return { route_id: route, direction, seed_id: seed || null, expected_revision: status?.id ?? null };
-}
-
-export function practiceTargets(status) {
-  return status?.practice_reference && status.direction === 'clockwise'
-    ? [{ value: 4.825, label: '4.825 s' }, { value: 4.800, label: '4.800 s' }] : [];
-}
-
-export function routeLayers(routes, selected, direction) {
-  const close = (values) => [...values, values[0]];
-  const layers = routes.map(({ id, preview }, index) => ({
-    name: `Route ${index + 1}`, color: index, width: id === selected ? 3 : 1.5,
-    opacity: id === selected || !selected ? 1 : .55,
-    x: close(preview.map(([x]) => x)), y: close(preview.map(([, y]) => y)),
-  }));
-  const points = routes.find(({ id }) => id === selected)?.preview ?? [];
-  const step = direction === 'counterclockwise' ? -1 : 1;
-  const markers = points.length ? [0, 1, 2].map((position) => {
-    const index = Math.floor(points.length * position / 3);
-    const [x, y] = points[index];
-    const [endX, endY] = points[(index + step + points.length) % points.length];
-    return { kind: 'car', x, y, yaw: Math.atan2(endY - y, endX - x) };
-  }) : [];
-  return { layers, markers };
-}
-
-export function lapSeries(history, elapsed) {
-  const x = history.map(({ t }) => t);
-  const y = history.map(({ lap_s }) => lap_s);
-  if (y.length && elapsed > x.at(-1)) {
-    x.push(elapsed);
-    y.push(y.at(-1));
+export function describeSearch(run) {
+  if (run.stop === 'search error') {
+    const rejection = run.resume_source && !run.baseline && run.failure?.includes('identity mismatch');
+    return [rejection ? 'Witness rejected. Use the same map, directed route and model build, including compiler.'
+      : reasons[run.stop], run.failure].filter(Boolean).join(' ');
   }
-  return { name: 'Best lap', mode: 'step', x, y };
+  if (run.stop) return Object.hasOwn(reasons, run.stop) ? reasons[run.stop] : run.stop;
+  if (run.phase === 'starting') return run.resume_source
+    ? 'Building the vehicle model and preparing to replay the witness.'
+    : 'Building the vehicle model and proposing a lap.';
+  if (run.phase === 'searching') return 'Searching for faster laps and checking candidates by 1 ms replay.';
+  if (run.phase === 'failed') return 'The job failed without a summary. Check the job log.';
+  if (run.phase === 'stopped') return 'The job stopped without a summary.';
+  return 'No summary or Studio job record. Process state is unknown.';
+}
+
+export function searchDelay(runs) {
+  return runs.some((run) => ['starting', 'searching'].includes(run.phase)) ? 2000 : 10000;
+}
+
+export function lapProgress({ baseline, candidates }) {
+  const verified = candidates.filter((row) => row.verified);
+  const points = [baseline, ...verified].filter((row) => row?.verified && Number.isFinite(row.paid_s))
+    .map((row) => ({ x: row.paid_s, y: row.lap_s }));
+  return {
+    count: `${verified.length} / ${candidates.length}`, points,
+    series: { name: 'Verified', mode: 'step', x: points.map((p) => p.x), y: points.map((p) => p.y) },
+  };
+}
+
+export const fixed = (value, places = 3) => Number.isFinite(value) ? value.toFixed(places) : '—';
+export const margin = (value) => (value > 0 ? '+' : '') + fixed(value, 3);
+export const seedKey = (seed) => `${seed.run}/${seed.witness}/${seed.witness_sha}`;
+
+export function seedLabel(seed) {
+  return `${fixed(seed.lap_s)} s · ${margin(seed.extra_mm)} mm · ${seed.map_id || 'CLI'} · ${seed.run.slice(0, 12)} · ${seed.witness}`;
+}
+
+export function startBody(map, budget, seed, workers = 1) {
+  if (!map) throw new Error('Choose a map from Maps & lines.');
+  if (!Number.isFinite(budget) || budget < 1 || budget > 3600) throw new Error('Choose a budget of 1–3600 seconds.');
+  if (!Number.isInteger(workers) || workers < 1 || workers > 16) throw new Error('Choose 1–16 workers.');
+  const body = { map_id: map, budget_s: budget, direction: 'clockwise', workers };
+  if (seed) {
+    const { run, witness, witness_sha } = seed;
+    body.resume = { run, witness, witness_sha };
+  }
+  return body;
 }

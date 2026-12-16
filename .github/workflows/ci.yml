@@ -35,7 +35,7 @@ jobs:
           python3 -m compileall -q sdu_apex_autodrive/sdu_apex_autodrive sdu_apex_autodrive/launch
 
   raceline-optimizer:
-    name: Optimizer, Studio and host tools
+    name: Raceline optimizer and host tools
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -47,12 +47,12 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-tk
+          sudo apt-get install -y --no-install-recommends libgeos-c1t64
           pip install -r raceline_optimizer/requirements.txt
       - name: Run Python tests
-        run: python -m pytest -q raceline_optimizer/tests tools/studio/tests tools/tests
+        run: python -m pytest -q raceline_optimizer/tests tools/tests
       - name: Check syntax of the Python tools
-        run: python -m compileall -q tools raceline_optimizer
+        run: python -m compileall -q -x '/\.venv/' tools raceline_optimizer
       - name: Check competition topic policy
         run: python tools/verify_runtime_topic_policy.py
 

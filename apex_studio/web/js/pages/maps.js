@@ -2,6 +2,7 @@ import { api } from '../core/api.js';
 import { h } from '../core/dom.js';
 import { formatNumber } from '../core/format.js';
 import { trackReady } from '../core/store.js';
+import { mapImageUrl } from '../map/mapview.js';
 import { badge } from '../ui/badge.js';
 import { button } from '../ui/button.js';
 import { card } from '../ui/card.js';
@@ -13,7 +14,6 @@ import { addMap, addRaceline, removeMap, removeRaceline } from './maps-import.js
 import { detailHref, mapForLine } from './maps-model.js';
 
 export const sourceBadge = (source) => badge(source === 'repo' ? 'Repository' : 'Workspace');
-export const mapImageUrl = (id, theme) => `/api/maps/${encodeURIComponent(id)}/image?theme=${theme}`;
 
 export async function mapCatalog(signal) {
   const [{ maps }, { racelines }] = await Promise.all([
@@ -55,7 +55,7 @@ function racelineTable(lines, maps, navigate, { add, remove }) {
     return map && detailHref(map.id, [line.id]);
   }
   return table({ rows: lines, onRowClick: maps.length ? (line) => navigate(href(line)) : undefined,
-    empty: empty({ icon: 'route', title: 'No racelines', text: 'Add a raceline CSV, or run the optimizer to create one.',
+    empty: empty({ icon: 'route', title: 'No racelines', text: 'Add a raceline CSV to inspect its path and speed profile.',
       action: button({ label: 'Add raceline', icon: 'plus', variant: 'primary', onclick: add }) }),
     columns: [
       { key: 'name', label: 'Raceline', render: (name, line) => href(line)
