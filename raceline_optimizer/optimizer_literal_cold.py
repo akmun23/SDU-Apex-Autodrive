@@ -142,7 +142,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
         sat=IndexedRoad(w,h,grid.resolution,grid.origin,grid.yaw,
                         tuple((int(j),h-1-int(i)) for i,j in zip(ii,jj,strict=True)),body)
         cross=lambda p:ordered_crossings(p,authority.route.gates)
-        with geos_footprint_session(grid.free,grid.resolution,grid.origin,grid.yaw,body) as wall:
+        with geos_footprint_session(grid.free,grid.resolution,grid.origin,grid.yaw,body,binary_candidates=True) as wall:
             road=SimpleNamespace(winding=authority.route.winding,gates=authority.route.gates,footprint=wall)
             if resume_witness is None:
                 profile,score,signature=propose(authority,wall,sat,lim,cross,poll,lambda:budget_s-paid())

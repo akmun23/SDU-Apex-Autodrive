@@ -3,6 +3,7 @@ import ctypes as C
 from ctypes.util import find_library
 from contextlib import contextmanager
 import math
+import struct
 import threading
 import numpy as np
 
@@ -11,7 +12,7 @@ class PoseDomainError(ValueError):
 
 
 @contextmanager
-def geos_footprint_session(free, resolution, origin, map_yaw, body_limits):
+def geos_footprint_session(free, resolution, origin, map_yaw, body_limits, *, binary_candidates=False):
     free=np.array(free,dtype=np.bool_,copy=True)
     if (free.ndim!=2 or min(free.shape)<3 or free.size>4_000_000
             or free[0].any() or free[-1].any() or free[:,0].any() or free[:,-1].any()
@@ -38,6 +39,13 @@ def geos_footprint_session(free, resolution, origin, map_yaw, body_limits):
     create=fn('GEOSWKTReader_create',[P],P)
     read=fn('GEOSWKTReader_read',[P,P,C.c_char_p],P)
     reader_free=fn('GEOSWKTReader_destroy',[P,P],None)
+    binary_candidates=binary_candidates and all(hasattr(L,name) for name in (
+        'GEOSWKBReader_create_r','GEOSWKBReader_read_r','GEOSWKBReader_destroy_r'))
+    if binary_candidates:
+        wkb_create=fn('GEOSWKBReader_create',[P],P)
+        wkb_read=fn('GEOSWKBReader_read',[P,P,C.c_char_p,C.c_size_t],P)
+        wkb_destroy=fn('GEOSWKBReader_destroy',[P,P],None)
+        wkb_polygon=struct.Struct('<BIII10d') # little endian, polygon, one ring, five positions
     destroy=fn('GEOSGeom_destroy',[P,P],None)
     union=fn('GEOSUnaryUnion',[P,P],P)
     prepare=fn('GEOSPrepare',[P,P],P)
@@ -45,12 +53,15 @@ def geos_footprint_session(free, resolution, origin, map_yaw, body_limits):
     dist=fn('GEOSPreparedDistance',[P,P,P,C.POINTER(C.c_double)],C.c_int)
     ctx=init()
     if not ctx: raise RuntimeError('GEOS context failed')
-    rd=source=area=prep=None
+    rd=source=area=prep=binary_rd=None
     def polygon(xy):
         return '(('+','.join(f'{a:.17g} {b:.17g}' for a,b in np.vstack((xy,xy[:1])))+'))'
     try:
         rd=create(ctx)
         if not rd: raise RuntimeError('GEOS reader failed')
+        if binary_candidates:
+            binary_rd=wkb_create(ctx)
+            if not binary_rd:raise RuntimeError('GEOS binary reader failed')
         # Contiguous non-free row runs have the same closed union as individual cells.
         rows=[]
         def bbox(a,b,c,d): return np.array([[a,b],[c,b],[c,d],[a,d]])
@@ -77,7 +88,11 @@ def geos_footprint_session(free, resolution, origin, map_yaw, body_limits):
             xy=x+body@np.array([[c,s],[-s,c]])
             boundary=max(0.,min((xy-[ox,oy]).min(),(edge-xy).min()))
             if boundary==0.:return 0.
-            candidate=read(ctx,rd,('POLYGON '+polygon(xy)).encode())
+            if binary_rd:
+                packed=wkb_polygon.pack(1,3,1,5,*xy.ravel(),*xy[0])
+                candidate=wkb_read(ctx,binary_rd,packed,len(packed))
+            else:
+                candidate=read(ctx,rd,('POLYGON '+polygon(xy)).encode())
             if not candidate: raise RuntimeError('GEOS candidate failed')
             value=C.c_double()
             try:
@@ -103,5 +118,6 @@ def geos_footprint_session(free, resolution, origin, map_yaw, body_limits):
         if prep:prep_free(ctx,prep)
         if area:destroy(ctx,area)
         if source:destroy(ctx,source)
+        if binary_rd:wkb_destroy(ctx,binary_rd)
         if rd:reader_free(ctx,rd)
         finish(ctx)
