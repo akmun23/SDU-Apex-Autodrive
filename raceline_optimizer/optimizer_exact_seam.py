@@ -121,7 +121,7 @@ def improve(plant,q,N,wall,w,poll,emit,remaining):
 def rescue_recursive_seam(plant,authority,road,witness,poll,emit,*,seconds):
     if not math.isfinite(seconds) or seconds<5.:
         return None
-    stop=time.monotonic()+min(seconds,12.)
+    stop=time.monotonic()+seconds
     def remaining():
         return stop-time.monotonic()
     def within():
