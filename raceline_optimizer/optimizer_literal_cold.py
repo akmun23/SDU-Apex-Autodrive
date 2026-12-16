@@ -93,6 +93,16 @@ def advance(previous,N,target,lim):
     z[:,22]=np.clip(z[:,22]+tf(z,np.asarray(ns)*.001)-tf(previous,dt),.001,1.)
     return (z,ns,0) if admissible(z) else None
 
+def resume_first_cut(lap_ms, remaining_s, adaptive_phases):
+    """In shorter adaptive runs, spend the first solve on a one-tick cut.
+
+    Allow time for a distinct schedule or the margin branch instead of
+    exhausting the short speed window on successive large-cut retries.
+    The standard CLI and adaptive runs with more time keep the usual cut.
+    """
+    return 1 if adaptive_phases and remaining_s<145. else max(1,min(10,lap_ms//1000))
+
+
 def save_durable_witness(dst, witness):
     """Publish a complete file exclusively; interruption cannot expose a partial witness."""
     tmp=dst.with_suffix('.tmp')
@@ -198,7 +208,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 poll()
                 ns=rec.ticks
                 parent=np.column_stack((np.asarray(rec.knots)[:-1],rec.commands))
-                cut=max(1,min(10,sum(ns)//1000))
+                cut=resume_first_cut(sum(ns),budget_s-paid(),adaptive_phases)
                 target=sum(ns)-cut
                 accepted_witness,accepted_proof=rec,proof
                 best=save_proof(rec,proof)

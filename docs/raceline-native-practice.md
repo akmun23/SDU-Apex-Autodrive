@@ -63,3 +63,10 @@ time/clearance trade-off.
 Use standard speed search if your only goal is the lowest lap time in a
 short, fixed budget. Spending part of that budget on clearance can leave
 the best speed witness slower than a speed-only run.
+
+When resuming with adaptive phases and less than 145 seconds remaining
+after input verification, the first attempt subtracts just 1 ms. This
+Practice continuation heuristic reserves time for other schedules and
+margin work rather than immediately attempting a larger cut. Longer
+adaptive resumes, cold starts, and the standard mode keep their original
+first target.
