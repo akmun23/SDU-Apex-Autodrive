@@ -107,10 +107,12 @@ def save_durable_witness(dst, witness):
     finally:os.close(fd)
 
 
-def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_witness=None):
+def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_witness=None,workers=1):
     start=time.monotonic()
     if not math.isfinite(budget_s) or not 1<=budget_s<=3600:
         raise ValueError('invalid wall clock budget')
+    if type(workers) is not int or not 1<=workers<=16:
+        raise ValueError('workers must be an integer in [1,16]')
     output=Path(output)
     output.mkdir(mode=0o700,parents=False,exist_ok=False)
     paid=lambda:time.monotonic()-start
@@ -184,7 +186,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                     target=sum(ns)-cut
                     continue
                 z,N,_=warm if warm is not None else seed(profile,target,plant,lim)
-                k=LiteralPrefixKernel(ca,plant.library,N,SCALES,admissible)
+                k=LiteralPrefixKernel(ca,plant.library,N,SCALES,admissible,workers=workers)
                 z,_=condition(z,N,k.raw,poll)
                 cap=35. if parent is None else (51. if cut<=80 else 45.)
                 q,info=projection(z,k,road,poll,reserve=lambda:paid()>=budget_s-2 or paid()-begin>=cap)
@@ -232,7 +234,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
         failure=str(exc)
         stop='search error'
     result=dict(best=best,paid_s=paid(),stop=stop,failure=failure,
-                budget_s=budget_s,last_target_ms=target if 'target' in locals() else None)
+                budget_s=budget_s,workers=workers,last_target_ms=target if 'target' in locals() else None)
     tmp=output/'run-summary.json.tmp'
     with tmp.open('x',encoding='utf-8') as stream:
         json.dump(result,stream,indent=2,allow_nan=False)
@@ -257,13 +259,15 @@ def main():
     parser.add_argument('--route-id')
     parser.add_argument('--budget-s',type=float,default=600.)
     parser.add_argument('--resume-witness',type=Path,help='freshly verify and continue a saved orbit from this map and native model')
+    parser.add_argument('--workers',type=int,default=1,
+                        help='native evaluation workers (1 to 16; default 1)')
     args=parser.parse_args()
     import yaml
     md=args.map.resolve(strict=True)
     cfg=yaml.safe_load(md.read_text())
     image=(md.parent/cfg['image']).resolve(strict=True)
     return run(args.repo_root.resolve(strict=True),image,md,args.output_dir,
-               args.direction,args.route_id,args.budget_s,args.resume_witness)
+               args.direction,args.route_id,args.budget_s,args.resume_witness,args.workers)
 
 
 if __name__=='__main__':raise SystemExit(main())

@@ -33,3 +33,12 @@ result and stop reason when the process exits normally or handles an error.
 The time budget is elapsed seconds for the whole run, including build and
 replay, with a final proof reserve. A killed process may have a progress log
 and complete witnesses but no final summary.
+
+## Parallel native evaluation
+
+Add `--workers 4` to parallelize prefix and Jacobian evaluation inside each
+candidate. The default remains one worker; the optimizer still evaluates one
+candidate at a time and the independent physical replay is unchanged. For
+repeatable throughput comparisons, use the same map, starting witness, budget,
+build and BLAS thread settings. Do not expect identical total search outcomes
+under a wall-clock budget, even with identical candidate arithmetic.
