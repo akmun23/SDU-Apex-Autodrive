@@ -4,6 +4,8 @@ const reasons = {
   'smallest literal cut exhausted': 'The search reached the smallest possible time cut of 1 ms.',
   'no admissible initial lap': 'No initial lap passed the checks within the attempted range.',
   'search exhausted': 'The search reached its limit of 50 steps.',
+  'final fixed-clock margin phase': 'The reserved end-of-run clearance phase finished at the fastest verified lap.',
+  'no further proof in tested speed and margin candidates': 'The tested speed and clearance candidates produced no further verified lap. This is not a lap-time bound.',
   'search error': 'The optimizer reported an error.',
 };
 
@@ -44,17 +46,28 @@ export function lapProgress({ baseline, candidates }) {
 
 export const fixed = (value, places = 3) => Number.isFinite(value) ? value.toFixed(places) : '—';
 export const margin = (value) => (value > 0 ? '+' : '') + fixed(value, 3);
+export const verifiedWitnesses = (run) => run.witnesses.filter((row) => row.verified);
+
+/** The witness whose line is drawn: the user's pick while it is still verified, else the best verified one. */
+export function shownWitness(run, picked) {
+  const rows = verifiedWitnesses(run);
+  return rows.find((row) => row.witness === picked) ?? rows.find((row) => row.witness === run.best?.witness) ?? null;
+}
+
+export const lineUrl = (run, row) =>
+  `/api/optimizer/${encodeURIComponent(run)}/line/${encodeURIComponent(row.witness)}?sha=${row.witness_sha}`;
+
 export const seedKey = (seed) => `${seed.run}/${seed.witness}/${seed.witness_sha}`;
 
 export function seedLabel(seed) {
   return `${fixed(seed.lap_s)} s · ${margin(seed.extra_mm)} mm · ${seed.map_id || 'CLI'} · ${seed.run.slice(0, 12)} · ${seed.witness}`;
 }
 
-export function startBody(map, budget, seed, workers = 1) {
+export function startBody(map, budget, seed, workers = 1, adaptive = false) {
   if (!map) throw new Error('Choose a map from Maps & lines.');
   if (!Number.isFinite(budget) || budget < 1 || budget > 3600) throw new Error('Choose a budget of 1–3600 seconds.');
   if (!Number.isInteger(workers) || workers < 1 || workers > 16) throw new Error('Choose 1–16 workers.');
-  const body = { map_id: map, budget_s: budget, direction: 'clockwise', workers };
+  const body = { map_id: map, budget_s: budget, direction: 'clockwise', workers, adaptive_phases: adaptive };
   if (seed) {
     const { run, witness, witness_sha } = seed;
     body.resume = { run, witness, witness_sha };

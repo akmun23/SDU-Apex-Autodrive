@@ -8,6 +8,7 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 from apex_studio.api import optimizer, register_all
@@ -189,7 +190,7 @@ def test_symlinks_and_path_escape(app, tmp_path):
 
 def test_invalid_inputs_and_trial_conflict(app):
     for changes in (dict(direction="counterclockwise"), dict(map_id="../map"), dict(budget_s=True),
-                    dict(budget_s=0), dict(budget_s=3601), dict(workers=0), dict(workers=17), dict(workers=True), dict(workers=2.0), dict(output_dir="/tmp")):
+                    dict(budget_s=0), dict(budget_s=3601), dict(workers=0), dict(workers=17), dict(workers=True), dict(workers=2.0), dict(adaptive_phases=1), dict(output_dir="/tmp")):
         request(app, {**INPUT, **changes}, status=400)
     app.jobs.list.return_value = [dict(kind="trial", state="running")]
     assert request(app)["trial_active"]
@@ -243,3 +244,48 @@ def test_cli_files_without_log_and_complete_event(app, tmp_path):
     assert run["elapsed_s"] == 62 and run["budget_s"] == 70
     (folder / FILE).write_bytes(b"x" * (WITNESS_LIMIT + 1))
     assert local_request(app, "GET", "/api/optimizer/copied/witness/" + FILE)[0] == 409
+
+
+def test_adaptive_phase_launch_and_verified_events(app, tmp_path):
+    ident = request(app, dict(INPUT, adaptive_phases=True), status=202)["id"]
+    folder = tmp_path / optimizer.ROOT / ident
+    assert json.loads((folder / "studio.json").read_bytes())["adaptive_phases"] is True
+    assert app.jobs.start.call_args[0][2][-1] == "--adaptive-phases"
+    app.jobs.list.return_value = [dict(app.jobs.start.return_value, links=app.jobs.start.call_args[1]["links"])]
+    out = folder / "output"
+    out.mkdir()
+    speed, margin = "practice-adaptive-1.npz", "practice-margin-1.npz"
+    (out / speed).write_bytes(b"speed")
+    (out / margin).write_bytes(b"margin")
+    proof = lambda name, data, lap, extra: dict(witness=name, witness_sha=hashlib.sha256(data).hexdigest(),
+                                                lap_s=lap, extra_mm=extra)
+    (out / "run.jsonl").write_text(
+        line(dict(event="verified_speed", **proof(speed, b"speed", 4.8, .9)))
+        + line(dict(event="phase", phase="margin", reason="two distinct paid speed attempts resolved without proof"))
+        + line(dict(event="verified_margin", **proof(margin, b"margin", 4.8, 1.4))))
+    run = request(app)["current"]
+    assert run["adaptive"] and run["note"] == dict(phase="margin", reason="two distinct paid speed attempts resolved without proof")
+    assert {w["witness"]: w["verified"] for w in run["witnesses"]} == {speed: True, margin: True}
+    assert run["best"]["witness"] == margin
+
+
+def test_verified_witness_line_for_the_map(app, tmp_path):
+    knots = np.zeros((4, 21))
+    knots[:, 0], knots[:, 1], knots[:, 3] = [0, 1, 2, 0], [0, 0, 1, 1], [2.5, 3, 4, 2.5]
+    path = tmp_path / "archive.npz"
+    np.savez(path, knots=knots)
+    data = path.read_bytes()
+    folder = tmp_path / "cli"
+    folder.mkdir()
+    (folder / FILE).write_bytes(data)
+    proof = dict(PROOF, witness_sha=hashlib.sha256(data).hexdigest())
+    (folder / "run.jsonl").write_text(line(dict(ATTEMPT, verified=proof)))
+    url = f"/api/optimizer/workspace:cli/line/{FILE}?sha={proof['witness_sha']}"
+    status, _, body = local_request(app, "GET", url)
+    assert status == 200 and json.loads(body) == dict(x=[0, 1, 2, 0], y=[0, 0, 1, 1], speed=[2.5, 3, 4, 2.5])
+    assert local_request(app, "GET", f"/api/optimizer/workspace:cli/line/{FILE}")[0] == 400
+    assert local_request(app, "GET", f"/api/optimizer/workspace:cli/line/{FILE}?sha={'0' * 64}")[0] == 409
+    (folder / FILE).write_bytes(DATA)
+    (folder / "run.jsonl").write_text(line(dict(ATTEMPT, verified=dict(PROOF, witness_sha=hashlib.sha256(DATA).hexdigest()))))
+    status, _, body = local_request(app, "GET", f"/api/optimizer/workspace:cli/line/{FILE}?sha={hashlib.sha256(DATA).hexdigest()}")
+    assert status == 422 and "readable raceline" in body.decode()

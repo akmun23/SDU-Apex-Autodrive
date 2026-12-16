@@ -3,16 +3,19 @@ import { h } from '../core/dom.js';
 import { dateTime } from '../core/format.js';
 import { systemState, trackReady } from '../core/store.js';
 import { lineChart } from '../charts/chart.js';
+import { mapView } from '../map/mapview.js';
 import { badge } from '../ui/badge.js';
 import { button } from '../ui/button.js';
 import { card } from '../ui/card.js';
-import { field, number, select } from '../ui/form.js';
+import { field, number, select, switch as toggle } from '../ui/form.js';
 import { kpi } from '../ui/kpi.js';
 import { logview } from '../ui/logview.js';
 import { table } from '../ui/table.js';
 import { toBase64 } from './maps-model.js';
+import { referenceLayer } from './runs/common.js';
 import {
-  describeSearch, fixed, lapProgress, margin, phaseLabels, searchDelay, seedKey, seedLabel, startBody,
+  describeSearch, fixed, lapProgress, lineUrl, margin, phaseLabels, searchDelay, seedKey, seedLabel, shownWitness, startBody,
+  verifiedWitnesses,
 } from './optimizer-model.js';
 
 const base = '/api/optimizer';
@@ -62,8 +65,9 @@ function details(run) {
   const { proposal, baseline } = run;
   return h('div', { class: 'opt-stack' },
     h('p', { role: 'status', class: run.phase === 'failed' ? 'opt-error' : 'opt-note' }, describeSearch(run)),
-    note([run.map_id, run.direction, run.workers != null && `${run.workers} ${run.workers === 1 ? 'worker' : 'workers'}`, run.resume_source && `Input · ${run.resume_source}`,
+    note([run.map_id, run.direction, run.workers != null && `${run.workers} ${run.workers === 1 ? 'worker' : 'workers'}`, run.adaptive && 'Adaptive phases', run.resume_source && `Input · ${run.resume_source}`,
       run.last_target_ms != null && `Last target · ${run.last_target_ms} ms`].filter(Boolean).join(' · ')),
+    run.note?.phase ? note(`Phase · ${run.note.phase}${run.note.reason ? ` · ${run.note.reason}` : ''}`) : null,
     proposal ? note(`Proposal at ${fixed(proposal.paid_s, 2)} s · Proxy score ${fixed(proposal.score)} · Profile SHA-256 `,
       h('code', null, proposal.profile_sha)) : null,
     baseline ? note(`Replay baseline · ${fixed(baseline.lap_s)} s · ${margin(baseline.extra_mm)} mm · Proof at ${fixed(baseline.proof_paid_s, 2)} s`,
@@ -75,7 +79,8 @@ function details(run) {
 export default function optimizer({ signal, setTitle }) {
   setTitle('Optimizer');
   let selected, current, timer, epoch = 0, pending = false, log, logJob, stopping;
-  let seeds = [], runs = [], busy = false;
+  let seeds = [], runs = [], busy = false, maps = [], picked, view, viewMap, shownKey, lineEpoch = 0;
+  const lines = new Map();
   const map = select({ options: [], onchange: controls });
   const direction = select({ value: 'clockwise', options: [
     { label: 'Clockwise', value: 'clockwise' },
@@ -83,6 +88,8 @@ export default function optimizer({ signal, setTitle }) {
   ] });
   const budget = number({ min: 1, max: 3600, step: 'any', value: 600, required: true });
   const workers = number({ min: 1, max: 16, step: 1, value: 1, required: true });
+  let adaptive = false;
+  const phases = toggle({ label: 'Adaptive speed and margin phases', onChange: (on) => { adaptive = on; } });
   const power = note();
   systemState.subscribe(({ data }) => {
     power.textContent = `Power profile · ${data?.host?.power_profile || 'Unknown'}. A throttled CPU can complete fewer attempts. Performance is recommended.`;
@@ -105,7 +112,9 @@ export default function optimizer({ signal, setTitle }) {
           field({ label: 'Wall-clock budget (s)', input: budget,
             hint: '1–3600 s including build and replay. The optimizer reserves time for final proof.' }),
           field({ label: 'Evaluation workers', input: workers,
-            hint: '1–16 parallel workers inside each candidate. Candidates are still evaluated one at a time.' }), power,
+            hint: '1–16 parallel workers inside each candidate. Candidates are still evaluated one at a time.' }),
+          h('div', { class: 'field' }, phases, h('span', { class: 'secondary' },
+            'Tries other timing schedules when the speed search stalls and spends the end of the budget on a fixed-clock clearance search. Each result is independently verified. A short budget can end slower than the standard search.')), power,
           field({ label: 'Starting point', input: seed }), upload)),
       h('div', { class: 'opt-actions' }, start, advisory), error) });
   const picker = select({ options: [], onchange: () => { selected = picker.value; refresh(); } });
@@ -113,7 +122,12 @@ export default function optimizer({ signal, setTitle }) {
   const metrics = h('div', { class: 'opt-kpis' });
   const header = h('div'), candidates = h('div'), witnesses = h('div'), output = h('div');
   const chart = graphicSlot();
-  const results = h('div', { class: 'opt-stack', hidden: true }, header, metrics, chart.el,
+  const lineChoice = select({ options: [], onchange: () => { picked = lineChoice.value; showLine(current); } });
+  const lineStatus = note();
+  const lineHost = h('div');
+  const racelineCard = card({ title: 'Raceline on the map', subtitle: 'Path of a verified witness, coloured by planned speed. Pick another verified witness to compare.',
+    body: h('div', { class: 'opt-stack' }, field({ label: 'Witness', input: lineChoice }), lineStatus, lineHost) });
+  const results = h('div', { class: 'opt-stack', hidden: true }, header, metrics, chart.el, racelineCard,
     card({ title: 'Candidates', subtitle: 'Extra clearance is measured above the 50 mm wall requirement. A timeout leaves the target’s feasibility open.',
       body: candidates }),
     card({ title: 'Witnesses', subtitle: 'Each witness is input to a fresh replay. It provides neither a controller export nor an attestation. Verification requires a matching log entry and file hash.',
@@ -122,6 +136,44 @@ export default function optimizer({ signal, setTitle }) {
     h('header', { class: 'page-heading' }, h('h1', null, 'Optimizer'),
       h('p', { class: 'secondary' }, 'Find faster laps in the offline source model. Unity lap times come from Simulator trials.')),
     setup, connection, selection, results);
+
+  async function showLine(run) {
+    const row = run && shownWitness(run, picked);
+    const item = maps.find((m) => m.id === (run?.map_id || map.value));
+    const source = row && `${run.id}/${row.witness}/${row.witness_sha}`;
+    if (row && `${source}/${item?.id}` === shownKey) return;
+    const ticket = ++lineEpoch;
+    shownKey = null;
+    lineChoice.disabled = !row;
+    if (!row) {
+      lineStatus.textContent = 'The raceline appears when the first witness is verified.';
+      lineHost.replaceChildren();
+      view = viewMap = null;
+      return;
+    }
+    lineChoice.value = row.witness;
+    try {
+      if (!item) throw new Error('The map of this search is not in Maps & lines.');
+      if (!lines.has(source)) lines.set(source, api.get(lineUrl(run.id, row), { signal }));
+      const path = await lines.get(source);
+      if (ticket !== lineEpoch || signal.aborted) return;
+      const layers = [referenceLayer(path, path.speed, 'm/s', 'Planned speed')];
+      if (view && viewMap === item.id) view.setLayers(layers);
+      else {
+        view = mapView({ map: item, layers, signal, title: 'Witness raceline', cropToTrack: true });
+        viewMap = item.id;
+        lineHost.replaceChildren(view.el);
+      }
+      shownKey = `${source}/${item.id}`;
+      lineStatus.textContent = `${row.witness} · ${fixed(row.lap_s)} s · ${margin(row.extra_mm)} mm above the 50 mm requirement`;
+    } catch (reason) {
+      lines.delete(source);
+      if (ticket !== lineEpoch || signal.aborted) return;
+      lineStatus.textContent = reason.message;
+      lineHost.replaceChildren();
+      view = viewMap = null;
+    }
+  }
 
   function chooseSeed() {
     upload.hidden = seed.value !== 'import';
@@ -152,7 +204,7 @@ export default function optimizer({ signal, setTitle }) {
     controls();
     try {
       const item = seeds.find((s) => seedKey(s) === seed.value);
-      const body = startBody(map.value, budget.valueAsNumber, item, workers.valueAsNumber);
+      const body = startBody(map.value, budget.valueAsNumber, item, workers.valueAsNumber, adaptive);
       if (seed.value === 'import') {
         const input = file.files[0];
         if (!input || !/\.npz$/i.test(input.name) || !input.size || input.size > 2000000) {
@@ -199,6 +251,7 @@ export default function optimizer({ signal, setTitle }) {
 
   function render(run) {
     const changed = run?.id !== current?.id;
+    if (changed) picked = undefined;
     current = run;
     results.hidden = !run;
     showLog(run?.job_id);
@@ -225,6 +278,9 @@ export default function optimizer({ signal, setTitle }) {
       title: 'Verified laps over time', xLabel: 'Elapsed wall time (s)', unit: 's', series: [series], markers: points,
       status: points.length ? null : 'No verified laps with elapsed times yet.',
     }), changed);
+    reconcile(lineChoice, JSON.stringify([id, run.witnesses]), () => verifiedWitnesses(run).map((row) => option(row.witness,
+      `${row.witness} · ${fixed(row.lap_s)} s`)));
+    showLine(run);
     reconcile(candidates, JSON.stringify([id, run.candidates]), () => attempts(run.candidates));
     reconcile(witnesses, JSON.stringify([id, run.witnesses]), () => table({
       rows: run.witnesses, empty: note('No witness files yet.'), columns: [
@@ -281,16 +337,18 @@ export default function optimizer({ signal, setTitle }) {
     epoch++;
     showLog(null);
     chart.destroy();
+    lineEpoch++;
   }
 
   async function loadMaps() {
     try {
-      const { maps } = await api.get('/api/maps', { signal });
+      ({ maps } = await api.get('/api/maps', { signal }));
       const value = map.value || 'practice';
       map.replaceChildren(...maps.map((m) => option(m.id, `${m.name} · ${m.source}`)));
       if (!maps.length) map.append(option('', 'Add a map in Maps & lines'));
       if (maps.some((m) => m.id === value)) map.value = value;
       controls();
+      showLine(current);
     } catch (reason) {
       error.textContent = reason.message;
       error.hidden = false;

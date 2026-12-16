@@ -1,15 +1,19 @@
-"""Read optimizer evidence without loading witness archives."""
+"""Read optimizer evidence; witness archives are opened only for their path."""
 
 from __future__ import annotations
 
 from datetime import datetime
 import hashlib
+import io
 from itertools import islice
 import json
 import os
 from pathlib import Path
 import re
 import time
+import zipfile
+
+import numpy as np
 
 from .paths import ApiError, TEXT_LIMIT, open_directory, open_file, read_bounded
 
@@ -17,6 +21,26 @@ WITNESS_LIMIT = 2_000_000  # optimizer_variable_witness.load_fixture
 WITNESS = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,119}\.npz")
 LOG_LIMIT = 64 << 10
 ACTIVE = ("running", "queued")
+
+
+def witness_line(data):
+    """Path and speed from the knot member of a witness archive, for display only.
+
+    The optimizer checks identity and replays; this reads one bounded float array."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            member = archive.getinfo("knots.npy")
+            if member.file_size > WITNESS_LIMIT or member.flag_bits & 1:
+                raise ValueError("knots member")
+            with archive.open(member) as raw:
+                payload = raw.read(member.file_size + 1)
+        knots = np.load(io.BytesIO(payload), allow_pickle=False, max_header_size=1024)
+    except (KeyError, NotImplementedError, OSError, EOFError, zipfile.BadZipFile) as error:
+        raise ValueError("unreadable archive") from error
+    if (knots.dtype.kind != "f" or knots.ndim != 2 or knots.shape[1] != 21 or not 2 <= len(knots) <= 4097
+            or not np.isfinite(knots[:, [0, 1, 3]]).all()):
+        raise ValueError("knot array")
+    return dict(x=knots[:, 0].round(4).tolist(), y=knots[:, 1].round(4).tolist(), speed=knots[:, 3].round(3).tolist())
 
 
 def _number(value):
@@ -87,7 +111,7 @@ class OptimizerObserver:
                 end = data.rfind(b"\n") + 1
                 self.offset += end
                 for line in data[:end].splitlines():
-                    if len(self.events) >= 64:  # CLI emits at most 50 attempts plus initial and terminal records.
+                    if len(self.events) >= 1024:
                         break
                     if len(line) <= LOG_LIMIT and (event := _object(line)):
                         self.events.append(event)
@@ -120,8 +144,8 @@ class OptimizerObserver:
         metadata = metadata or {}
         self._poll()
         summary = receipt(self.workspace, self.folder / "run-summary.json")
-        proposal = baseline = target = paid = None
-        candidates = []
+        proposal = baseline = target = paid = note = None
+        candidates, proofs = [], []
         for event in self.events:
             kind = event.get("event")
             if kind == "proposal":
@@ -139,6 +163,10 @@ class OptimizerObserver:
                                        cut_ms=_number(event.get("cut_ms")), solver=_text(event.get("solver")),
                                        iterations=_number(event.get("iterations")), refused=_text(event.get("refused")),
                                        last_defect=_number(event.get("last_defect"))))
+            elif kind in ("verified_speed", "verified_margin"):
+                proofs.append(_proof(event))
+            elif kind == "phase":
+                note = dict(phase=_text(event.get("phase")), reason=_text(event.get("reason")))
             elif kind == "complete" and not summary:
                 summary = event
 
@@ -154,13 +182,13 @@ class OptimizerObserver:
             except (ApiError, OSError):
                 continue
             files[name] = dict(witness=name, witness_sha=digest, verified=False)
-        for row in ([baseline] if baseline else []) + candidates:
+        for row in ([baseline] if baseline else []) + candidates + proofs:
             entry = files.get(row.get("witness"))
             row["verified"] = bool(entry and entry["witness_sha"] and row["witness_sha"] == entry["witness_sha"]
                                    and (row["lap_s"] or 0) > 0 and row["extra_mm"] is not None)
             if row["verified"]:
                 entry.update(verified=True, lap_s=row["lap_s"], extra_mm=row["extra_mm"])
-        best = min((f for f in files.values() if f["verified"]), key=lambda f: f["lap_s"], default=None)
+        best = min((f for f in files.values() if f["verified"]), key=lambda f: (f["lap_s"], -f["extra_mm"]), default=None)
         state = job["state"] if job else None
         stop = _text(summary.get("stop"))
         if stop:
@@ -179,6 +207,7 @@ class OptimizerObserver:
                     workers=_number(summary.get("workers")) or _number(metadata.get("workers")),
                     map_id=_text(metadata.get("map_id")), map_sha256=_text(metadata.get("map_sha256")),
                     direction=_text(metadata.get("direction")), resume_source=_text(metadata.get("resume_source")),
+                    adaptive=metadata.get("adaptive_phases") is True, note=note,
                     proposal=proposal, baseline=baseline, candidates=candidates, best=best,
                     last_target_ms=_number(summary.get("last_target_ms")) if stop else target,
                     stop=stop, failure=_text(summary.get("failure")), witnesses=list(files.values()))

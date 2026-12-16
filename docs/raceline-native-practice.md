@@ -62,3 +62,40 @@ candidate at a time and the independent physical replay is unchanged. For
 repeatable throughput comparisons, use the same map, starting witness, budget,
 build and BLAS thread settings. Do not expect identical total search outcomes
 under a wall-clock budget, even with identical candidate arithmetic.
+
+## Adaptive speed and margin phases
+
+On clockwise Practice, add `--adaptive-phases` to test different timing
+allocations if the speed search stalls and to use remaining time for a
+fixed-clock clearance search. The default CLI retains the standard speed
+search. The adaptive mode never lowers the 50 mm requirement or changes
+the independent replay. Each accepted margin candidate is separately
+verified and stored without replacing the speed witness. See
+`best_same_time_margin` in the summary for the best separately saved
+margin candidate at the fastest clock, when one was verified.
+
+The reserved margin window is best-effort within the outer time limit;
+a native operation may delay a phase transition, and running out of
+candidate ideas may end the search early. A stopped branch is not proof
+of a minimum lap time. This mode does not pick slower laps by a weighted
+time/clearance trade-off.
+
+Use standard speed search if your only goal is the lowest lap time in a
+short, fixed budget. Spending part of that budget on clearance can leave
+the best speed witness slower than a speed-only run.
+
+When resuming with adaptive phases and less than 145 seconds remaining
+after input verification, the first attempt subtracts just 1 ms. This
+Practice continuation heuristic reserves time for other schedules and
+margin work rather than immediately attempting a larger cut. Longer
+adaptive resumes, cold starts, and the standard mode keep their original
+first target.
+
+When the primary adaptive speed path reaches a candidate whose local
+transitions pass but the independent replay rejects the recursive seam,
+it can try a short correction using the full unreset 1 ms trajectory if
+time remains. The correction retains the literal lap clock. It does not
+change any proof tolerance or track requirement; a corrected candidate
+has to pass the same independent verification before it becomes the next
+speed witness. Compare the measured wall margin with the prior line, as
+closure correction can change the margin even while improving lap time.

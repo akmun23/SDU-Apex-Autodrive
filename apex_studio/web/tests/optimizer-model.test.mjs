@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { describeSearch, lapProgress, searchDelay, seedKey, seedLabel, startBody } from '../js/pages/optimizer-model.js';
+import { describeSearch, lapProgress, lineUrl, searchDelay, seedKey, seedLabel, shownWitness, startBody } from '../js/pages/optimizer-model.js';
 
 test('distinguishes preparation, search errors, stopped jobs and missing evidence', () => {
   assert.match(describeSearch({ phase: 'starting' }), /proposing a lap/);
@@ -34,9 +34,21 @@ test('launches with a map or hash-pinned witness using logged measurements', () 
   const seed = { witness: 'practice-orbit-1234.npz', run: 'cli', witness_sha: 'abc', lap_s: 4.805, extra_mm: .975 };
   assert.match(seedLabel(seed), /4.805 s · \+0.975 mm/);
   assert.notEqual(seedKey(seed), seedKey({ ...seed, witness_sha: 'def' }));
-  assert.deepEqual(startBody('practice', 600), { map_id: 'practice', budget_s: 600, direction: 'clockwise', workers: 1 });
+  assert.deepEqual(startBody('practice', 600), { map_id: 'practice', budget_s: 600, direction: 'clockwise', workers: 1, adaptive_phases: false });
   assert.deepEqual(startBody('practice', 1, seed).resume, { witness: seed.witness, witness_sha: 'abc', run: 'cli' });
   for (const budget of [0, NaN, 3601]) assert.throws(() => startBody('map', budget));
   for (const workers of [0, 17, 1.5, NaN]) assert.throws(() => startBody('map', 600, undefined, workers));
   assert.equal(startBody('map', 600, undefined, 4).workers, 4);
+  assert.equal(startBody('map', 600, undefined, 1, true).adaptive_phases, true);
+});
+
+test('draws the picked verified witness, else the best one', () => {
+  const rows = [{ witness: 'a.npz', verified: true, witness_sha: 'aa' }, { witness: 'b.npz', verified: true, witness_sha: 'bb' },
+    { witness: 'c.npz', verified: false, witness_sha: 'cc' }];
+  const run = { witnesses: rows, best: rows[1] };
+  assert.equal(shownWitness(run, undefined).witness, 'b.npz');
+  assert.equal(shownWitness(run, 'a.npz').witness, 'a.npz');
+  assert.equal(shownWitness(run, 'c.npz').witness, 'b.npz');
+  assert.equal(shownWitness({ witnesses: [rows[2]], best: null }, 'c.npz'), null);
+  assert.equal(lineUrl('workspace:x', rows[0]), '/api/optimizer/workspace%3Ax/line/a.npz?sha=aa');
 });
