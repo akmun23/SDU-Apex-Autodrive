@@ -94,14 +94,14 @@ def advance(previous,N,target,lim):
     z[:,22]=np.clip(z[:,22]+tf(z,np.asarray(ns)*.001)-tf(previous,dt),.001,1.)
     return (z,ns,0) if admissible(z) else None
 
-def resume_first_cut(lap_ms, remaining_s, adaptive_phases):
-    """In shorter adaptive runs, spend the first solve on a one-tick cut.
+def resume_first_cut(lap_ms, remaining_s):
+    """In shorter resumed runs, spend the first solve on a one-tick cut.
 
     Allow time for a distinct schedule or the margin branch instead of
     exhausting the short speed window on successive large-cut retries.
-    The standard CLI and adaptive runs with more time keep the usual cut.
+    Runs with more time keep the usual cut.
     """
-    return 1 if adaptive_phases and remaining_s<145. else max(1,min(10,lap_ms//1000))
+    return 1 if remaining_s<145. else max(1,min(10,lap_ms//1000))
 
 
 def save_durable_witness(dst, witness):
@@ -119,7 +119,7 @@ def save_durable_witness(dst, witness):
     finally:os.close(fd)
 
 
-def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_witness=None,workers=1,adaptive_phases=False):
+def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_witness=None,workers=1):
     start=time.monotonic()
     if not math.isfinite(budget_s) or not 1<=budget_s<=3600:
         raise ValueError('invalid wall clock budget')
@@ -209,7 +209,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 poll()
                 ns=rec.ticks
                 parent=np.column_stack((np.asarray(rec.knots)[:-1],rec.commands))
-                cut=resume_first_cut(sum(ns),budget_s-paid(),adaptive_phases)
+                cut=resume_first_cut(sum(ns),budget_s-paid())
                 target=sum(ns)-cut
                 accepted_witness,accepted_proof=rec,proof
                 best=save_proof(rec,proof)
@@ -220,7 +220,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 # Save time for clearance at a good verified speed even when
                 # speed search stays productive all the way to the deadline.
                 margin_window=min(62.,max(0.,budget_s*.20))
-                if (adaptive_phases and accepted_witness is not None
+                if (accepted_witness is not None
                         and budget_s>=95. and margin_window+6>budget_s-begin>=12.):
                     record('phase',dict(phase='margin',reason='reserved end-of-run margin polish',
                                         lap_ms=sum(accepted_witness.ticks)))
@@ -232,7 +232,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                     stop='search budget reserve'
                     break
                 if cut<1:
-                    if not adaptive_phases or accepted_witness is None:
+                    if accepted_witness is None:
                         stop='smallest literal cut exhausted'
                         break
                     target=sum(accepted_witness.ticks)-1
@@ -259,7 +259,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 z,_=condition(z,N,k.raw,poll)
                 solve_start=paid()
                 cap=35. if parent is None else (51. if cut<=80 else 45.)
-                reserve_margin=adaptive_phases and accepted_witness is not None and budget_s>=95.
+                reserve_margin=accepted_witness is not None and budget_s>=95.
                 speed_limit=budget_s-(margin_window+4. if reserve_margin else 2.)
                 q,info=projection(z,k,road,poll,reserve=lambda:paid()>=speed_limit or paid()-begin>=cap)
                 proof_start=paid()
@@ -274,7 +274,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                         checked=plant.prove(witness,authority,poll=poll)
                     except (ValueError,RuntimeError) as err:
                         row['refused']=str(err)
-                        if (adaptive_phases and isinstance(err,ValueError)
+                        if (isinstance(err,ValueError)
                                 and str(err)=='recursive seam' and speed_limit-paid()>=5.):
                             rescued=rescue_recursive_seam(plant,authority,road,witness,poll,
                                                           record,seconds=speed_limit-paid())
@@ -348,14 +348,13 @@ def main():
     parser.add_argument('--budget-s',type=float,default=600.)
     parser.add_argument('--workers',type=int,default=1,help='native evaluation workers (parallel within a candidate, not BLAS threads)')
     parser.add_argument('--resume-witness',type=Path,help='freshly verify and continue a saved orbit from this map and native model')
-    parser.add_argument('--adaptive-phases',action='store_true',help='experimental automatic speed and fixed-clock margin exploration')
     args=parser.parse_args()
     import yaml
     md=args.map.resolve(strict=True)
     cfg=yaml.safe_load(md.read_text())
     image=(md.parent/cfg['image']).resolve(strict=True)
     return run(args.repo_root.resolve(strict=True),image,md,args.output_dir,
-               args.direction,args.route_id,args.budget_s,args.resume_witness,args.workers,args.adaptive_phases)
+               args.direction,args.route_id,args.budget_s,args.resume_witness,args.workers)
 
 
 if __name__=='__main__':raise SystemExit(main())

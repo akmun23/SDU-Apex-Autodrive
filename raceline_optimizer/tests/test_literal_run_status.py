@@ -54,3 +54,17 @@ def test_publish_witness_exclusive(tmp_path):
     with pytest.raises(FileExistsError):runner.save_durable_witness(p,w)
     assert p.read_bytes()==before
     assert not list(tmp_path.glob('*.tmp'))
+
+
+
+def test_resume_cut_policy_is_default():
+    assert runner.resume_first_cut(4772, 144.9)==1
+    assert runner.resume_first_cut(4772, 145.)==4
+
+
+def test_literal_cli_has_no_adaptive_switch(monkeypatch, capsys):
+    monkeypatch.setattr(sys,'argv',['optimizer_literal_cold.py','--help'])
+    with pytest.raises(SystemExit) as exc:
+        runner.main()
+    assert exc.value.code==0
+    assert '--adaptive-phases' not in capsys.readouterr().out
