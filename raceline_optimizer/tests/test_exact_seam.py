@@ -72,3 +72,23 @@ def test_variable_selection_allows_short_legal_orbits():
     q=np.zeros((2,23))
     q[:,22]=.2
     assert seam.variables(q)
+
+
+def test_propagate_reads_the_production_sample_fields():
+    from optimizer_periodic_replay import Sample
+    x=[0.]*21
+    x[3]=3.
+    increments=[]
+    def spawn(initial):
+        def step(u):
+            increments.append(u)
+            y=list(initial)
+            y[0]=.003*len(increments)
+            return Sample(tuple(y),(0.,)*8,1,(0.,)*4,(0.,)*2)
+        return step
+    end,trace=seam.propagate(SimpleNamespace(_spawn=spawn),x,
+                           ((.1,.2),(.2,.3)),(2,2),True,lambda:None)
+    assert len(increments)==4
+    np.testing.assert_allclose(trace[:,0],[0.,.003,.006,.009,.012])
+    assert np.isclose(end[0],.012)
+

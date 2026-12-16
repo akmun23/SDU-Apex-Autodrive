@@ -20,7 +20,7 @@ def propagate(plant,x,u,N,full,poll):
         row=command(row)
         for _ in range(n):
             sm=step(row)
-            if sm.history!=1 or sm.sticky!=(0.,)*8:
+            if sm.suspension_initialized!=1 or sm.sticky!=(0.,)*8:
                 raise ValueError('history channel changed')
             if full:trace.append(sm.x)
     return (np.asarray(sm.x),np.asarray(trace) if full else None)
