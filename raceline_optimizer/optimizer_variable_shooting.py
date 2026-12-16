@@ -131,9 +131,12 @@ def correction(A,f,lam,z,poll):
 def projection(z,model,road,poll,reserve):
     assert admissible(z)
     z=z.copy();y=model.run(z);log=[];damping=1.e-7;why='bounded local stall'
+    c=None
     while True:
         poll()
-        e=residual(z,y,road.winding);c=clearance(road,y);f=residual_vector(e,c)
+        if c is None:
+            c=clearance(road,y)
+        e=residual(z,y,road.winding);f=residual_vector(e,c)
         cost=float(f@f);err=float(np.max(abs(e)/model.scale))
         info=dict(iteration=len(log),max_scaled=err,cost=cost,min_probe_m=float(c.min()),
                   peak_coordinate=int(np.argmax(abs(e)/model.scale)%21))
@@ -159,13 +162,14 @@ def projection(z,model,road,poll,reserve):
                 try:value=model.run(v)
                 except RuntimeError:continue
                 try:
-                    trial=residual_vector(residual(v,value,road.winding),clearance(road,value))
+                    trial_c=clearance(road,value)
+                    trial=residual_vector(residual(v,value,road.winding),trial_c)
                 except PoseDomainError:
                     info['out_of_scope_pose_trials']=info.get('out_of_scope_pose_trials',0)+1
                     continue
                 if float(trial@trial)<cost*(1.-1.e-5/2**power):
                     info.update(step=2.**(-power),damping=reg,**active_record)
-                    z,y=v,value
+                    z,y,c=v,value,trial_c
                     damping=max(1.e-12,min(reg*.05,1.e-5))
                     accepted=True
                     break
