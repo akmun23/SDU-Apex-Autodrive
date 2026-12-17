@@ -60,7 +60,7 @@
 .job-row-title svg { color: var(--text-3); }
 .job-row-facts { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding-inline-start: 15px; margin-top: 4px; color: var(--text-2); font-size: 12px; }
 
-.job-detail { display: grid; gap: 12px; }
+.job-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .job-detail-heading { display: flex; align-items: start; justify-content: space-between; gap: 8px; }
 .job-detail-heading h2 { font-size: 20px; overflow-wrap: anywhere; }
 .job-detail-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 4px; }
