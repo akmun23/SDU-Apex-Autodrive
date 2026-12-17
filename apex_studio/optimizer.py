@@ -194,6 +194,8 @@ class OptimizerObserver:
                     claims.update(dict.fromkeys(_sectors(event.get("sectors")), _text(event.get("witness"))))
             elif kind == "phase":
                 note = dict(phase=_text(event.get("phase")), reason=_text(event.get("reason")))
+            elif kind == "search_redirect":
+                note = dict(phase="redirect", reason=_text(event.get("reason")))
             elif kind == "complete" and not summary:
                 summary = event
 

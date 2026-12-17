@@ -105,8 +105,8 @@ Unity lap times.
    Check the power profile beside the budget. A throttled CPU can finish fewer attempts.
    **Evaluation workers** (1–16, default 1) work in parallel on one candidate at a time.
    The number of attempts can vary between runs with the same budget.
-   When a one-tick speed cut stalls the optimizer works on fixed-clock clearance, then tries speed
-   again from each verified parent. Studio shows the current phase and lists every
+   When the direct speed search stalls, or a tight verified lap stalls on a large cut, the optimizer
+   works on fixed-clock clearance and tries other speed candidates from each verified parent. Studio shows the current phase and lists every
    separately verified speed and margin witness. See
    [Adaptive speed and margin phases](raceline-native-practice.md#adaptive-speed-and-margin-phases).
 4. Choose **Start search**. Inspect the proposal or replay baseline, then follow targets, solver stops,

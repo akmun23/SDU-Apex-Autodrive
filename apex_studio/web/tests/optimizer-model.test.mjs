@@ -13,7 +13,7 @@ test('distinguishes preparation, search errors, stopped jobs and missing evidenc
   for (const [stop, message] of [
     ['search budget', /ran out/], ['search budget reserve', /final verification/],
     ['smallest literal cut exhausted', /1 ms/], ['no admissible initial lap', /No initial lap/],
-    ['tested portfolio exhausted', /Every tested/], ['outer budget censored margin attempt', /cut off/],
+    ['tested portfolio exhausted', /Every tested/], ['tested portfolio and smaller cuts exhausted', /smaller time cuts/], ['outer budget censored margin attempt', /cut off/],
     ['search budget exhausted during portfolio', /ran out/], ['user interrupted', /stopped/], ['search error', /error/],
   ]) assert.match(describeSearch({ stop }), message);
   assert.equal(searchDelay([{ phase: 'starting' }]), 2000);

@@ -263,6 +263,9 @@ def test_phase_and_verified_speed_and_margin_events(app, tmp_path):
         + line(dict(event="verified_margin", **proof(margin, b"margin", 4.8, 1.4))))
     run = request(app)["current"]
     assert run["note"] == dict(phase="margin", reason="two distinct paid speed attempts resolved without proof")
+    (out / "run.jsonl").write_text((out / "run.jsonl").read_text()
+        + line(dict(event="search_redirect", reason="natural stall on tight parent", failed_cut_ms=8)))
+    assert request(app)["current"]["note"] == dict(phase="redirect", reason="natural stall on tight parent")
     assert {w["witness"]: w["verified"] for w in run["witnesses"]} == {speed: True, margin: True}
     assert run["best"]["witness"] == margin
 

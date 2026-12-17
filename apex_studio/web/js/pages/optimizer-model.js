@@ -3,6 +3,7 @@ const reasons = {
   'search budget reserve': 'The search stopped before another attempt to reserve time for final verification.',
   'smallest literal cut exhausted': 'The search reached the smallest possible time cut of 1 ms.',
   'no admissible initial lap': 'No initial lap passed the checks within the attempted range.',
+  'tested portfolio and smaller cuts exhausted': 'The speed and clearance portfolio and the smaller time cuts all produced no further verified lap. This is not a lap-time bound.',
   'tested portfolio exhausted': 'Every tested speed and clearance candidate has been tried. This is not a lap-time bound.',
   'outer budget censored margin attempt': 'The wall-clock budget cut off a clearance attempt at the fastest verified lap. Feasibility of more clearance is open.',
   'search budget exhausted during portfolio': 'The wall-clock budget ran out while trying speed and clearance candidates at the fastest verified lap.',
