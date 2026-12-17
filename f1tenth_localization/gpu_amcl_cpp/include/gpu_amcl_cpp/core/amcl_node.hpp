@@ -5,7 +5,6 @@
 
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/laser_scan.hpp>
-#include <sensor_msgs/msg/point_cloud2.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
@@ -37,7 +36,6 @@ private:
     void odom_callback(const nav_msgs::msg::Odometry::SharedPtr msg);
     void map_callback(const nav_msgs::msg::OccupancyGrid::SharedPtr msg);
     void publish_particle_cloud(const rclcpp::Time& stamp);
-    void publish_pre_resample_weighted_cloud(const rclcpp::Time& stamp);
     void publish_current_map_pose(const rclcpp::Time& stamp,
                                   double odom_x,
                                   double odom_y,
@@ -90,7 +88,6 @@ private:
     rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_pub_;  // /amcl_pose
     rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr current_map_pose_pub_;  // /current_map_pose
     rclcpp::Publisher<geometry_msgs::msg::PoseArray>::SharedPtr cloud_pub_;                 // /particlecloud
-    rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pre_resample_cloud_pub_;
     rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr timing_pub_;                       // /amcl_timing
     rclcpp::Publisher<std_msgs::msg::Int32>::SharedPtr particle_count_pub_;                  // /amcl_particle_count
     rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr kld_diag_pub_;            // /amcl_kld_diagnostics
@@ -113,7 +110,6 @@ private:
     SensorModel::Config scan_model_;
     double cloud_publish_rate_ = 2.0;
     rclcpp::Time last_cloud_publish_time_;
-    bool debug_pre_resample_particles_ = false;
     bool initial_heading_from_raceline_ = true;
     bool initial_pose_from_raceline_ = true;
     double initial_pose_heading_offset_rad_ = 0.0;
@@ -281,11 +277,8 @@ private:
     std::mutex map_pose_mutex_;
     std::atomic<bool> processing_scan_{false};  // Drop scans during processing
 
-    PoseEstimate cached_estimate_;
-    std::mutex   estimate_mutex_;
     uint64_t last_published_kld_diag_seq_ = 0;
 
-    std::string base_frame_;
     std::string odom_frame_;
     std::string global_frame_;
     std::string scan_topic_;

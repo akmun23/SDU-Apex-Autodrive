@@ -1,6 +1,5 @@
 gpu_amcl_cpp:
   ros__parameters:
-    base_frame_id: base_link
     odom_frame_id: odom
     global_frame_id: map
     scan_topic: /autodrive/roboracer_1/lidar
@@ -72,7 +71,6 @@ gpu_amcl_cpp:
     resample_threshold: 0.50
 
     use_cluster_estimate: true
-    cluster_xy_bin_m: 0.15
     cluster_radius_m: 0.35
     cluster_iterations: 3
     cluster_min_covariance: 0.0001
@@ -233,7 +231,6 @@ gpu_amcl_cpp:
     initial_cov_aa: 0.20
 
     cloud_publish_rate: 1.0
-    debug_pre_resample_particles: false
     force_max_particles_initial_sec: 2.0
     odom_reset_distance_m: 2.0
     odom_reset_yaw_rad: 1.5

@@ -510,9 +510,7 @@ bool ParticleFilter::update_weights(const float* ranges, int num_ranges,
     upload_end_.record(stream_.get());
     last_transfer_diag_.scan_upload_bytes = scan_bytes;
     last_transfer_diag_.particle_download_ms = std::numeric_limits<double>::quiet_NaN();
-    last_transfer_diag_.weight_download_ms = std::numeric_limits<double>::quiet_NaN();
     last_transfer_diag_.particle_download_bytes = 0;
-    last_transfer_diag_.weight_download_bytes = 0;
     last_transfer_diag_.active_particles = n_;
     ++last_transfer_diag_.sequence;
 
@@ -1322,7 +1320,6 @@ PoseEstimate ParticleFilter::get_cluster_estimate_impl(
         *second_cluster_weight_out = 0.0;
     }
     if (!cfg_.use_cluster_estimate ||
-        cfg_.cluster_xy_bin_m <= 0.0 ||
         cfg_.cluster_radius_m <= 0.0 ||
         n_ <= 0) {
         return get_estimate();
@@ -1457,24 +1454,15 @@ PoseEstimate ParticleFilter::get_cluster_estimate_impl(
     return est;
 }
 
-void ParticleFilter::get_particles(std::vector<float>& particles, std::vector<float>* weights) {
+void ParticleFilter::get_particles(std::vector<float>& particles) {
     particles.resize(n_ * 3);
-    if (weights) weights->resize(n_);
-    // Use pinned staging for D->H, then copy to the caller's vectors.
-    const size_t particle_bytes = static_cast<size_t>(n_) * 3 * sizeof(float);
-    const size_t weight_bytes = weights ? static_cast<size_t>(n_) * sizeof(float) : 0;
+    const size_t particle_bytes = particles.size() * sizeof(float);
     last_transfer_diag_.particle_download_ms = timed_memcpy_async(
         h_particles_pinned_, d_active_particles_, particle_bytes,
         cudaMemcpyDeviceToHost, stream_.get());
-    last_transfer_diag_.weight_download_ms = weights ?
-        timed_memcpy_async(h_weights_pinned_, d_weights_.ptr(), weight_bytes,
-                           cudaMemcpyDeviceToHost, stream_.get()) :
-        std::numeric_limits<double>::quiet_NaN();
     last_transfer_diag_.particle_download_bytes = particle_bytes;
-    last_transfer_diag_.weight_download_bytes = weight_bytes;
     last_transfer_diag_.active_particles = n_;
     memcpy(particles.data(), h_particles_pinned_, particle_bytes);
-    if (weights) memcpy(weights->data(), h_weights_pinned_, weight_bytes);
 }
 
 }  // namespace gpu_amcl_cpp

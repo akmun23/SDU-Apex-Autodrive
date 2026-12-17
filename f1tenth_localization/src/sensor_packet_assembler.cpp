@@ -11,14 +11,6 @@ void SensorPacketAssembler::set_packet_callback(PacketCallback callback)
   packet_callback_ = std::move(callback);
 }
 
-void SensorPacketAssembler::reset()
-{
-  pending_.clear();
-  packet_drop_count_ = 0;
-  packet_coherence_fault_count_ = 0;
-  diagnostics_ = {};
-}
-
 std::uint64_t SensorPacketAssembler::packet_drop_count() const noexcept
 {
   return packet_drop_count_;
@@ -29,19 +21,12 @@ std::uint64_t SensorPacketAssembler::packet_coherence_fault_count() const noexce
   return packet_coherence_fault_count_;
 }
 
-const SensorPacketAssemblerDiagnostics & SensorPacketAssembler::diagnostics() const noexcept
-{
-  return diagnostics_;
-}
-
 template<typename Update>
 void SensorPacketAssembler::update_packet(int64_t source_stamp_ns, Update && update)
 {
   if (source_stamp_ns <= 0) {
     return;
   }
-  diagnostics_.latest_seen_source_stamp_ns = std::max(
-    diagnostics_.latest_seen_source_stamp_ns, source_stamp_ns);
   auto & packet = pending_[source_stamp_ns];
   packet.stamp_ns = source_stamp_ns;
   update(packet);
@@ -51,7 +36,6 @@ void SensorPacketAssembler::update_packet(int64_t source_stamp_ns, Update && upd
     ++packet_coherence_fault_count_;
     pending_.erase(pending_.begin());
     ++packet_drop_count_;
-    ++diagnostics_.incomplete_packet_drop_count;
   }
 }
 
@@ -101,21 +85,13 @@ void SensorPacketAssembler::process_ready_packets()
 
   const SensorPacket packet = ready->second;
   const auto depth = static_cast<std::uint64_t>(std::distance(pending_.begin(), ready));
-  diagnostics_.maximum_reorder_depth = std::max(diagnostics_.maximum_reorder_depth, depth);
-  diagnostics_.maximum_reorder_time_ns = std::max(
-    diagnostics_.maximum_reorder_time_ns, packet.stamp_ns - pending_.begin()->first);
-  const auto last = diagnostics_.last_emitted_source_stamp_ns;
   pending_.erase(pending_.begin(), std::next(ready));
   packet_drop_count_ += depth;
-  diagnostics_.incomplete_packet_drop_count += depth;
-  if (packet.stamp_ns <= last) {
-    diagnostics_.source_reversal_count += packet.stamp_ns < last;
-    diagnostics_.late_completed_packet_count += packet.stamp_ns < last;
-    diagnostics_.duplicate_source_count += packet.stamp_ns == last;
+  if (packet.stamp_ns <= last_emitted_source_stamp_ns_) {
     ++packet_drop_count_;
     return;
   }
-  diagnostics_.last_emitted_source_stamp_ns = packet.stamp_ns;
+  last_emitted_source_stamp_ns_ = packet.stamp_ns;
   if (packet_callback_) packet_callback_(packet);
 }
 
