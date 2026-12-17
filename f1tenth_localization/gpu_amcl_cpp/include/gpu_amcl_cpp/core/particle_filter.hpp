@@ -105,7 +105,6 @@ public:
         double local_roughening_bad_log_weight_per_beam = -1.0;
         double local_roughening_max_cloud_std_m = 0.75;
         bool   use_cluster_estimate = true;
-        double cluster_xy_bin_m = 0.25;
         double cluster_radius_m = 0.75;
         int    cluster_iterations = 3;
         double cluster_min_covariance = 1e-4;
@@ -156,10 +155,8 @@ public:
     struct TransferDiagnostics {
         double scan_upload_ms = std::numeric_limits<double>::quiet_NaN();
         double particle_download_ms = std::numeric_limits<double>::quiet_NaN();
-        double weight_download_ms = std::numeric_limits<double>::quiet_NaN();
         size_t scan_upload_bytes = 0;
         size_t particle_download_bytes = 0;
-        size_t weight_download_bytes = 0;
         int active_particles = 0;
         uint64_t sequence = 0;
     };
@@ -239,8 +236,8 @@ public:
         double* cluster_weight_out = nullptr,
         double* second_cluster_weight_out = nullptr);
 
-    /// Download particles and, for the weighted diagnostic cloud, normalized weights.
-    void get_particles(std::vector<float>& particles, std::vector<float>* weights = nullptr);
+    /// Download particle positions and headings.
+    void get_particles(std::vector<float>& particles);
 
     /// Current number of active particles.
     int num_particles() const { return n_; }

@@ -47,9 +47,6 @@ struct OdometryObservation
   std::array<double, 4> physx_wheel_rotation_angle_rad{};
   std::array<double, 4> physx_wheel_encoder_angle_prediction_rad{};
   std::array<double, UNITY_SOURCE_PLANT_STATE_SIZE> physx_state{};
-  std::array<double, 4> physx_longitudinal_slip{};
-  std::array<double, 4> physx_lateral_slip{};
-  std::array<double, 4> physx_normal_load_n{};
   bool physx_state_valid{false};
   bool physx_pose_valid{false};
 };
@@ -58,7 +55,6 @@ struct OdometryEstimate
 {
   double stamp_s{0.0};
   double dt_s{0.0};
-  double speed_pred_mps{0.0};
   double speed_mps{0.0};
   double body_u_mps{0.0};
   double body_v_mps{0.0};
@@ -68,9 +64,6 @@ struct OdometryEstimate
   double physx_model_x_m{0.0};
   double physx_model_y_m{0.0};
   double yaw_rad{0.0};
-  double left_angle_rad{0.0};
-  double right_angle_rad{0.0};
-  double imu_yaw_rad{0.0};
   double encoder_rear_axle_speed_mps{0.0};
   double ax_mps2{0.0};
   double ay_mps2{0.0};
@@ -79,9 +72,6 @@ struct OdometryEstimate
   std::array<double, 2> encoder_model_rotation_residual_rad{};
   std::array<double, 2> wheel_omega_correction_radps{};
   std::array<double, 2> encoder_wheel_omega_average_radps{};
-  std::array<double, 4> longitudinal_slip{};
-  std::array<double, 4> lateral_slip{};
-  std::array<double, 4> normal_load_n{};
   std::array<double, UNITY_SOURCE_PLANT_STATE_SIZE> unity_state{};
   double roll_rad{0.0};
   double pitch_rad{0.0};

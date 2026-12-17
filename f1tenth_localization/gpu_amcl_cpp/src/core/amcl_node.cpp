@@ -7,13 +7,11 @@
 #include <chrono>
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <exception>
 #include <fstream>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
-#include <sensor_msgs/msg/point_field.hpp>
 #include <std_msgs/msg/float64.hpp>
 #include <std_msgs/msg/int32.hpp>
 #include <ament_index_cpp/get_package_share_directory.hpp>
@@ -33,8 +31,6 @@ AmclNode::AmclNode(const rclcpp::NodeOptions& options)
     current_map_pose_pub_ = create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>(
         "current_map_pose", rclcpp::QoS(10));
     cloud_pub_ = create_publisher<geometry_msgs::msg::PoseArray>("particlecloud", rclcpp::QoS(2));
-    pre_resample_cloud_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
-        "particlecloud_weighted_pre_resample", rclcpp::QoS(2));
     timing_pub_ = create_publisher<std_msgs::msg::Float64>("amcl_timing", rclcpp::QoS(10));
     particle_count_pub_ = create_publisher<std_msgs::msg::Int32>("amcl_particle_count", rclcpp::QoS(10));
     kld_diag_pub_ = create_publisher<std_msgs::msg::Float64MultiArray>(
@@ -110,7 +106,6 @@ void AmclNode::declare_all_parameters() {
     declare_parameter<double>("kld_bin_theta", 0.1);
     declare_parameter<double>("kld_min_bin_weight", 0.0);
 
-    declare_parameter<std::string>("base_frame_id", "base_link");
     declare_parameter<std::string>("odom_frame_id", "odom");
     declare_parameter<std::string>("global_frame_id", "map");
     declare_parameter<bool>("publish_tf", true);
@@ -152,7 +147,6 @@ void AmclNode::declare_all_parameters() {
     declare_parameter<double>("local_roughening_bad_log_weight_per_beam", -1.0);
     declare_parameter<double>("local_roughening_max_cloud_std_m", 0.75);
     declare_parameter<bool>("use_cluster_estimate", true);
-    declare_parameter<double>("cluster_xy_bin_m", 0.25);
     declare_parameter<double>("cluster_radius_m", 0.75);
     declare_parameter<int>("cluster_iterations", 3);
     declare_parameter<double>("cluster_min_covariance", 1e-4);
@@ -248,7 +242,6 @@ void AmclNode::declare_all_parameters() {
     declare_parameter<double>("initial_cov_aa", 0.2);
 
     declare_parameter<double>("cloud_publish_rate", 2.0);  // Hz; <= 0 disables particle-cloud publishing
-    declare_parameter<bool>("debug_pre_resample_particles", false);
     declare_parameter<double>("force_max_particles_initial_sec", 0.0);
 
     declare_parameter<double>("odom_history_duration_s", 0.2);
@@ -263,7 +256,6 @@ void AmclNode::declare_all_parameters() {
 }
 
 void AmclNode::load_parameters() {
-    base_frame_   = get_parameter("base_frame_id").as_string();
     odom_frame_   = get_parameter("odom_frame_id").as_string();
     global_frame_ = get_parameter("global_frame_id").as_string();
     publish_tf_   = get_parameter("publish_tf").as_bool();
@@ -274,8 +266,6 @@ void AmclNode::load_parameters() {
     cloud_publish_rate_ = get_parameter("cloud_publish_rate").as_double();
     force_max_particles_initial_sec_ = std::max(
         0.0, get_parameter("force_max_particles_initial_sec").as_double());
-    debug_pre_resample_particles_ =
-        get_parameter("debug_pre_resample_particles").as_bool();
     initial_heading_from_raceline_ =
         get_parameter("initial_heading_from_raceline").as_bool();
     initial_pose_from_raceline_ =
@@ -401,12 +391,12 @@ void AmclNode::load_parameters() {
     RCLCPP_INFO(get_logger(),
         "[AMCL] Parameters: update_min_d=%.5f, update_min_a=%.5f, "
         "odom_history=%.3fs, cloud_publish_rate=%.1f Hz, "
-        "debug_pre_resample=%s, slip_threshold=%.2f rad/s, initial_raceline_heading=%s, "
+        "slip_threshold=%.2f rad/s, initial_raceline_heading=%s, "
         "local_correction_gate=%.2fm/%.2frad xy_gain=%.3f cross_track_only=%s "
         "along_track_gain=%.3f fast_speed=%.2fmps fast_along_gain=%.3f yaw_gain=%.3f "
         "association=%.2fm recenter_cloud=%s",
         update_min_d_, update_min_a_, odom_history_duration_s_,
-        cloud_publish_rate_, debug_pre_resample_particles_ ? "true" : "false",
+        cloud_publish_rate_,
         slip_angular_threshold_,
         initial_heading_from_raceline_ ? "true" : "false",
         local_scan_correction_max_distance_m_, local_scan_correction_max_yaw_rad_,
@@ -744,10 +734,14 @@ double AmclNode::raceline_distance_to_pose(double x, double y) const {
 
     double best_distance = std::numeric_limits<double>::infinity();
     for (const auto& point : global_heading_points_) {
-        best_distance = std::min(
-            best_distance,
-            std::hypot(x - static_cast<double>(point.x),
-                       y - static_cast<double>(point.y)));
+        const double dx = x - static_cast<double>(point.x);
+        const double dy = y - static_cast<double>(point.y);
+        // Neither component can exceed the Euclidean distance. Distant
+        // samples cannot improve the result, so avoid their hypot calls.
+        if (std::abs(dx) >= best_distance || std::abs(dy) >= best_distance) {
+            continue;
+        }
+        best_distance = std::min(best_distance, std::hypot(dx, dy));
     }
     return best_distance;
 }
@@ -817,7 +811,6 @@ void AmclNode::map_callback(const nav_msgs::msg::OccupancyGrid::SharedPtr msg) {
     pf_cfg.local_roughening_max_cloud_std_m =
         get_parameter("local_roughening_max_cloud_std_m").as_double();
     pf_cfg.use_cluster_estimate = get_parameter("use_cluster_estimate").as_bool();
-    pf_cfg.cluster_xy_bin_m = get_parameter("cluster_xy_bin_m").as_double();
     pf_cfg.cluster_radius_m = get_parameter("cluster_radius_m").as_double();
     pf_cfg.cluster_iterations = get_parameter("cluster_iterations").as_int();
     pf_cfg.cluster_min_covariance = get_parameter("cluster_min_covariance").as_double();
@@ -1551,7 +1544,6 @@ void AmclNode::scan_callback(const sensor_msgs::msg::LaserScan::SharedPtr msg) {
             msg->angle_min,
             msg->angle_increment);
     }
-    publish_pre_resample_weighted_cloud(scan_time);
 
     // During local tracking, first predict the map pose causally from the
     // accepted AMCL pose and this scan's odometry delta.  The prediction is
@@ -1957,31 +1949,32 @@ void AmclNode::scan_callback(const sensor_msgs::msg::LaserScan::SharedPtr msg) {
             s_anchor * dx_robot + c_anchor * dy_robot;
         global_anchor_pose.theta = global_odom_heading;
     }
-    const double raceline_distance = raceline_distance_to_pose(est.x, est.y);
-    const double raceline_heading_error = raceline_heading_error_to_pose(
-        est.x, est.y, est.theta);
-    // In anchor-position startup mode, the scan cluster is used to confirm
-    // the map/start hypothesis, but the pose that is published is the saved
-    // start anchor propagated by causal odometry. Apply the raceline gate to
-    // that published pose, not to the raw cluster's known translation bias.
-    const double global_gate_x = global_anchor_position_available ?
-        global_anchor_pose.x : est.x;
-    const double global_gate_y = global_anchor_position_available ?
-        global_anchor_pose.y : est.y;
-    const double global_gate_yaw = global_anchor_position_available ?
-        global_anchor_pose.theta : est.theta;
-    const double global_gate_raceline_distance =
-        raceline_distance_to_pose(global_gate_x, global_gate_y);
-    const double global_gate_raceline_heading_error =
-        raceline_heading_error_to_pose(
-            global_gate_x, global_gate_y, global_gate_yaw);
-    const bool global_pose_on_track =
-        !global_sensor_bootstrap ||
-        ((global_pose_max_track_distance_m_ <= 0.0 ||
-          global_gate_raceline_distance <= global_pose_max_track_distance_m_) &&
-         (global_pose_max_track_heading_error_rad_ <= 0.0 ||
-          global_gate_raceline_heading_error <=
-              global_pose_max_track_heading_error_rad_));
+    double raceline_distance = 0.0;
+    double raceline_heading_error = 0.0;
+    double global_gate_raceline_distance = 0.0;
+    double global_gate_raceline_heading_error = 0.0;
+    bool global_pose_on_track = true;
+    if (global_sensor_bootstrap) {
+        raceline_distance = raceline_distance_to_pose(est.x, est.y);
+        raceline_heading_error = raceline_heading_error_to_pose(
+            est.x, est.y, est.theta);
+        // Gate the pose that will be published, not the raw cluster's
+        // translation bias when startup uses the saved start anchor.
+        global_gate_raceline_distance = raceline_distance;
+        global_gate_raceline_heading_error = raceline_heading_error;
+        if (global_anchor_position_available) {
+            global_gate_raceline_distance = raceline_distance_to_pose(
+                global_anchor_pose.x, global_anchor_pose.y);
+            global_gate_raceline_heading_error = raceline_heading_error_to_pose(
+                global_anchor_pose.x, global_anchor_pose.y, global_anchor_pose.theta);
+        }
+        global_pose_on_track =
+            (global_pose_max_track_distance_m_ <= 0.0 ||
+             global_gate_raceline_distance <= global_pose_max_track_distance_m_) &&
+            (global_pose_max_track_heading_error_rad_ <= 0.0 ||
+             global_gate_raceline_heading_error <=
+                 global_pose_max_track_heading_error_rad_);
+    }
     double start_distance = std::numeric_limits<double>::infinity();
     double start_heading_error = std::numeric_limits<double>::infinity();
     if (explicit_start_anchor) {
@@ -2286,17 +2279,16 @@ void AmclNode::scan_callback(const sensor_msgs::msg::LaserScan::SharedPtr msg) {
         const auto& stages = pf_.stage_timing_diagnostics();
         const double total_transfer_ms =
             (std::isfinite(transfer.scan_upload_ms) ? transfer.scan_upload_ms : 0.0) +
-            (std::isfinite(transfer.particle_download_ms) ? transfer.particle_download_ms : 0.0) +
-            (std::isfinite(transfer.weight_download_ms) ? transfer.weight_download_ms : 0.0);
+            (std::isfinite(transfer.particle_download_ms) ? transfer.particle_download_ms : 0.0);
         std_msgs::msg::Float64MultiArray timing_msg;
         timing_msg.data = {
             transfer.scan_upload_ms,
             transfer.particle_download_ms,
-            transfer.weight_download_ms,
+            std::numeric_limits<double>::quiet_NaN(),  // Reserved bag field: weight download.
             total_transfer_ms,
             static_cast<double>(transfer.scan_upload_bytes),
             static_cast<double>(transfer.particle_download_bytes),
-            static_cast<double>(transfer.weight_download_bytes),
+            0.0,  // Reserved bag field: weight bytes.
             static_cast<double>(transfer.active_particles),
             static_cast<double>(transfer.sequence),
             std::chrono::duration<double, std::milli>(
@@ -2326,10 +2318,6 @@ void AmclNode::scan_callback(const sensor_msgs::msg::LaserScan::SharedPtr msg) {
     particle_count_msg.data = pf_.num_particles();
     particle_count_pub_->publish(particle_count_msg);
 
-    if (publish_cluster) {
-        std::lock_guard<std::mutex> lk(estimate_mutex_);
-        cached_estimate_ = est;
-    }
     publish_particle_cloud(scan_time);
 
     publish_scan_alignment_diagnostic(
@@ -2587,62 +2575,6 @@ void AmclNode::publish_particle_cloud(const rclcpp::Time& stamp) {
 
     cloud_pub_->publish(cloud);
     last_cloud_publish_time_ = stamp;
-}
-
-void AmclNode::publish_pre_resample_weighted_cloud(const rclcpp::Time& stamp) {
-    if (!debug_pre_resample_particles_) {
-        return;
-    }
-    if (pre_resample_cloud_pub_->get_subscription_count() == 0) {
-        return;
-    }
-
-    std::vector<float> particles;
-    std::vector<float> weights;
-    pf_.get_particles(particles, &weights);
-
-    const int np = static_cast<int>(weights.size());
-    auto cloud = sensor_msgs::msg::PointCloud2();
-    cloud.header.stamp = stamp;
-    cloud.header.frame_id = global_frame_;
-    cloud.height = 1;
-    cloud.width = static_cast<uint32_t>(np);
-    cloud.is_bigendian = false;
-    cloud.is_dense = true;
-
-    const auto make_field = [](const char* name, uint32_t offset) {
-        sensor_msgs::msg::PointField field;
-        field.name = name;
-        field.offset = offset;
-        field.datatype = sensor_msgs::msg::PointField::FLOAT32;
-        field.count = 1;
-        return field;
-    };
-    cloud.fields = {
-        make_field("x", 0),
-        make_field("y", 4),
-        make_field("z", 8),
-        make_field("yaw", 12),
-        make_field("weight", 16),
-    };
-    cloud.point_step = 20;
-    cloud.row_step = cloud.point_step * cloud.width;
-    cloud.data.resize(cloud.row_step);
-
-    for (int i = 0; i < np; ++i) {
-        const float values[5] = {
-            particles[i * 3 + 0],
-            particles[i * 3 + 1],
-            0.0f,
-            particles[i * 3 + 2],
-            weights[i],
-        };
-        std::memcpy(&cloud.data[static_cast<size_t>(i) * cloud.point_step],
-                    values,
-                    sizeof(values));
-    }
-
-    pre_resample_cloud_pub_->publish(cloud);
 }
 
 }  // namespace gpu_amcl_cpp

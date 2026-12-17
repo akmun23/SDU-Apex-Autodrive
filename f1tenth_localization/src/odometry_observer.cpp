@@ -162,7 +162,6 @@ OdometryEstimate OdometryObserver::predict(const OdometryObservation & observati
   OdometryEstimate output;
   output.stamp_s = predicted.stamp_s;
   output.dt_s = dt_s;
-  output.speed_pred_mps = u;
   output.speed_mps = std::hypot(u, v_rear);
   output.body_u_mps = u;
   output.body_v_com_mps = v_com;
@@ -172,16 +171,10 @@ OdometryEstimate OdometryObserver::predict(const OdometryObservation & observati
   output.physx_model_x_m = predicted.physx_rear_axle_x_m - physx_pose_origin_x_m_;
   output.physx_model_y_m = predicted.physx_rear_axle_y_m - physx_pose_origin_y_m_;
   output.yaw_rad = yaw;
-  output.left_angle_rad = previous_encoder_left_angle_rad_;
-  output.right_angle_rad = previous_encoder_right_angle_rad_;
-  output.imu_yaw_rad = last_.imu_yaw_rad;
   output.ax_mps2 = predicted.ax_mps2;
   output.ay_mps2 = predicted.ay_mps2;
   output.yaw_rate_radps = predicted.yaw_rate_radps;
   output.wheel_omega_radps = predicted.physx_wheel_omega_radps;
-  output.longitudinal_slip = predicted.physx_longitudinal_slip;
-  output.lateral_slip = predicted.physx_lateral_slip;
-  output.normal_load_n = predicted.physx_normal_load_n;
   output.unity_state = predicted.physx_state;
   output.roll_rad = predicted.roll_rad;
   output.roll_rate_radps = predicted.roll_rate_radps;
@@ -257,20 +250,14 @@ OdometryEstimate OdometryObserver::update(
     last_.physx_model_x_m = 0.0;
     last_.physx_model_y_m = 0.0;
     last_.yaw_rad = previous_yaw_rad_;
-    last_.imu_yaw_rad = observation.yaw_rad;
     last_.yaw_rate_radps = observation.yaw_rate_radps;
     last_.body_u_mps = body_u_mps_;
     last_.body_v_com_mps = body_v_com_mps_;
     last_.body_v_mps = body_v_mps_;
     last_.speed_mps = std::hypot(body_u_mps_, body_v_mps_);
-    last_.left_angle_rad = observation.left_angle_rad;
-    last_.right_angle_rad = observation.right_angle_rad;
     last_.ax_mps2 = observation.ax_mps2;
     last_.ay_mps2 = observation.ay_mps2;
     last_.wheel_omega_radps = observation.physx_wheel_omega_radps;
-    last_.longitudinal_slip = observation.physx_longitudinal_slip;
-    last_.lateral_slip = observation.physx_lateral_slip;
-    last_.normal_load_n = observation.physx_normal_load_n;
     last_.unity_state = observation.physx_state;
     last_.unity_state[9] = observation.roll_rad;
     last_.unity_state[10] = observation.roll_rate_radps;
@@ -405,7 +392,6 @@ OdometryEstimate OdometryObserver::update(
   OdometryEstimate output;
   output.stamp_s = observation.stamp_s;
   output.dt_s = pose_dt_s;
-  output.speed_pred_mps = predicted_u;
   output.speed_mps = std::hypot(next_u, next_v);
   output.body_u_mps = next_u;
   output.body_v_mps = next_v;
@@ -417,9 +403,6 @@ OdometryEstimate OdometryObserver::update(
   output.physx_model_y_m =
     observation.physx_rear_axle_y_m - physx_pose_origin_y_m_;
   output.yaw_rad = next_yaw;
-  output.left_angle_rad = observation.left_angle_rad;
-  output.right_angle_rad = observation.right_angle_rad;
-  output.imu_yaw_rad = observation.yaw_rad;
   output.encoder_rear_axle_speed_mps = encoder_rear_axle_speed;
   output.ax_mps2 = observation.ax_mps2;
   output.ay_mps2 = observation.ay_mps2;
@@ -433,9 +416,6 @@ OdometryEstimate OdometryObserver::update(
     left_omega_correction, right_omega_correction};
   output.encoder_wheel_omega_average_radps = {
     left_omega_average, right_omega_average};
-  output.longitudinal_slip = observation.physx_longitudinal_slip;
-  output.lateral_slip = observation.physx_lateral_slip;
-  output.normal_load_n = observation.physx_normal_load_n;
   output.unity_state = observation.physx_state;
   output.unity_state[kUnityForward] = next_u;
   output.unity_state[kUnityLateralCom] = next_v_com;

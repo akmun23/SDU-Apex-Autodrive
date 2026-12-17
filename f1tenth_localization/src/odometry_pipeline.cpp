@@ -105,9 +105,6 @@ OdometryPipelineStep OdometryPipeline::step(
   observation.physx_wheel_encoder_angle_prediction_rad =
     plant_.wheel_encoder_angle_prediction_rad;
   observation.physx_state = plant_.state;
-  observation.physx_longitudinal_slip = plant_.longitudinal_slip;
-  observation.physx_lateral_slip = plant_.lateral_slip;
-  observation.physx_normal_load_n = plant_.normal_load_n;
   observation.physx_state_valid = true;
 
   start = std::chrono::steady_clock::now();

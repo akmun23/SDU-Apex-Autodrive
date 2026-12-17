@@ -2,6 +2,7 @@
 #include "gpu_amcl_cpp/helpers/math_utils.hpp"
 
 #include <algorithm>
+#include <numeric>
 #include <chrono>
 #include <cstdint>
 #include <cmath>
@@ -510,9 +511,7 @@ bool ParticleFilter::update_weights(const float* ranges, int num_ranges,
     upload_end_.record(stream_.get());
     last_transfer_diag_.scan_upload_bytes = scan_bytes;
     last_transfer_diag_.particle_download_ms = std::numeric_limits<double>::quiet_NaN();
-    last_transfer_diag_.weight_download_ms = std::numeric_limits<double>::quiet_NaN();
     last_transfer_diag_.particle_download_bytes = 0;
-    last_transfer_diag_.weight_download_bytes = 0;
     last_transfer_diag_.active_particles = n_;
     ++last_transfer_diag_.sequence;
 
@@ -619,9 +618,17 @@ bool ParticleFilter::apply_raycast_verification(const float* ranges,
 
     const float* particles = h_particles_pinned_;
     const float* weights = h_weights_pinned_;
-    const auto yaw_abs_diff = [](float a, float b) {
+    const auto nearby_yaw = [yaw_tolerance](float a, float b) {
         const float d = a - b;
-        return std::abs(std::atan2(std::sin(d), std::cos(d)));
+        const double magnitude = std::abs(d);
+        // Inside one half turn, wrapping cannot change the angular distance.
+        // Keep the original float trig test near the cutoff and across the seam.
+        constexpr double guard = 1.0e-5;
+        if (magnitude < 3.14159265358979323846 - guard) {
+            if (magnitude < yaw_tolerance - guard) return true;
+            if (magnitude > yaw_tolerance + guard) return false;
+        }
+        return std::abs(std::atan2(std::sin(d), std::cos(d))) <= yaw_tolerance;
     };
 
     struct RaycastCluster {
@@ -708,7 +715,7 @@ bool ParticleFilter::apply_raycast_verification(const float* ranges,
             const double dx = static_cast<double>(sx - cluster.x);
             const double dy = static_cast<double>(sy - cluster.y);
             if (dx * dx + dy * dy <= radius2 &&
-                yaw_abs_diff(syaw, cluster.yaw) <= yaw_tolerance) {
+                nearby_yaw(syaw, cluster.yaw)) {
                 suppressed = true;
                 break;
             }
@@ -731,7 +738,7 @@ bool ParticleFilter::apply_raycast_verification(const float* ranges,
             const double dx = static_cast<double>(particles[j * 3 + 0] - sx);
             const double dy = static_cast<double>(particles[j * 3 + 1] - sy);
             if (dx * dx + dy * dy <= radius2 &&
-                yaw_abs_diff(particles[j * 3 + 2], syaw) <= yaw_tolerance) {
+                nearby_yaw(particles[j * 3 + 2], syaw)) {
                 cluster.members.push_back(j);
             }
         }
@@ -783,12 +790,22 @@ bool ParticleFilter::apply_raycast_verification(const float* ranges,
         }
     }
 
-    std::vector<int> sorted_weight_indices(static_cast<size_t>(n_));
-    for (int i = 0; i < n_; ++i) {
-        sorted_weight_indices[static_cast<size_t>(i)] = i;
+    std::vector<int> sorted_weight_indices;
+    if (top_particles > 0) {
+        for (int i = 0; i < n_; ++i) {
+            if (covered[static_cast<size_t>(i)] || selected[static_cast<size_t>(i)] ||
+                !(weights[i] > 0.0f) || !std::isfinite(weights[i])) {
+                continue;
+            }
+            // Preserve the full sort and existing tie order if any uncovered
+            // particle is eligible. Otherwise there is no singleton to add.
+            sorted_weight_indices.resize(static_cast<size_t>(n_));
+            std::iota(sorted_weight_indices.begin(), sorted_weight_indices.end(), 0);
+            std::sort(sorted_weight_indices.begin(), sorted_weight_indices.end(),
+                      [&](int a, int b) { return weights[a] > weights[b]; });
+            break;
+        }
     }
-    std::sort(sorted_weight_indices.begin(), sorted_weight_indices.end(),
-              [&](int a, int b) { return weights[a] > weights[b]; });
 
     int added_top_particles = 0;
     for (int particle_index : sorted_weight_indices) {
@@ -819,7 +836,7 @@ bool ParticleFilter::apply_raycast_verification(const float* ranges,
             const double dx = static_cast<double>(particles[j * 3 + 0] - singleton.x);
             const double dy = static_cast<double>(particles[j * 3 + 1] - singleton.y);
             if (dx * dx + dy * dy <= radius2 &&
-                yaw_abs_diff(particles[j * 3 + 2], singleton.yaw) <= yaw_tolerance) {
+                nearby_yaw(particles[j * 3 + 2], singleton.yaw)) {
                 singleton.members.push_back(j);
             }
         }
@@ -1322,7 +1339,6 @@ PoseEstimate ParticleFilter::get_cluster_estimate_impl(
         *second_cluster_weight_out = 0.0;
     }
     if (!cfg_.use_cluster_estimate ||
-        cfg_.cluster_xy_bin_m <= 0.0 ||
         cfg_.cluster_radius_m <= 0.0 ||
         n_ <= 0) {
         return get_estimate();
@@ -1457,24 +1473,15 @@ PoseEstimate ParticleFilter::get_cluster_estimate_impl(
     return est;
 }
 
-void ParticleFilter::get_particles(std::vector<float>& particles, std::vector<float>* weights) {
+void ParticleFilter::get_particles(std::vector<float>& particles) {
     particles.resize(n_ * 3);
-    if (weights) weights->resize(n_);
-    // Use pinned staging for D->H, then copy to the caller's vectors.
-    const size_t particle_bytes = static_cast<size_t>(n_) * 3 * sizeof(float);
-    const size_t weight_bytes = weights ? static_cast<size_t>(n_) * sizeof(float) : 0;
+    const size_t particle_bytes = particles.size() * sizeof(float);
     last_transfer_diag_.particle_download_ms = timed_memcpy_async(
         h_particles_pinned_, d_active_particles_, particle_bytes,
         cudaMemcpyDeviceToHost, stream_.get());
-    last_transfer_diag_.weight_download_ms = weights ?
-        timed_memcpy_async(h_weights_pinned_, d_weights_.ptr(), weight_bytes,
-                           cudaMemcpyDeviceToHost, stream_.get()) :
-        std::numeric_limits<double>::quiet_NaN();
     last_transfer_diag_.particle_download_bytes = particle_bytes;
-    last_transfer_diag_.weight_download_bytes = weight_bytes;
     last_transfer_diag_.active_particles = n_;
     memcpy(particles.data(), h_particles_pinned_, particle_bytes);
-    if (weights) memcpy(weights->data(), h_weights_pinned_, weight_bytes);
 }
 
 }  // namespace gpu_amcl_cpp
