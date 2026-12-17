@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-source "${repo_root}/tools/select_host_docker_daemon.sh"
+source "${repo_root}/docker/host/select_host_docker_daemon.sh"
 cd "${repo_root}"
 
 image="${SDU_APEX_IMAGE:-sdu-apex-autodrive:dev}"
@@ -31,7 +31,7 @@ if [[ -n "${SDU_APEX_MPC_PARAMETER_OVERLAY:-}" ]]; then
     exit 1
   fi
   overlay_host_path="$(realpath -- "${SDU_APEX_MPC_PARAMETER_OVERLAY}")"
-  python3 -c 'from pathlib import Path; import sys; from tools.trial_analysis.write_run_manifest import validate_mpc_overlay; validate_mpc_overlay(Path(sys.argv[1]))' "$overlay_host_path"
+  python3 -c 'from pathlib import Path; import sys; from analysis.trials.write_run_manifest import validate_mpc_overlay; validate_mpc_overlay(Path(sys.argv[1]))' "$overlay_host_path"
   case "${overlay_host_path}" in
     "${repo_root}"/*)
       mpc_parameter_overlay="/workspace/src/${overlay_host_path#"${repo_root}"/}"
@@ -85,7 +85,7 @@ if [[ -n "${SDU_APEX_AMCL_PARAMETER_OVERLAY:-}" ]]; then
     echo 'AMCL parameter overlay does not exist' >&2; exit 1;
   }
   overlay_host_path="$(realpath -- "$SDU_APEX_AMCL_PARAMETER_OVERLAY")"
-  python3 -c 'from pathlib import Path; import sys; from tools.trial_analysis.write_run_manifest import validate_node_overlay; validate_node_overlay(Path(sys.argv[1]), "gpu_amcl_cpp")' "$overlay_host_path"
+  python3 -c 'from pathlib import Path; import sys; from analysis.trials.write_run_manifest import validate_node_overlay; validate_node_overlay(Path(sys.argv[1]), "gpu_amcl_cpp")' "$overlay_host_path"
   case "$overlay_host_path" in
     "$repo_root"/*) amcl_parameter_overlay="/workspace/src/${overlay_host_path#"$repo_root"/}" ;;
     *) echo 'AMCL parameter overlay must be inside the repository bind mount' >&2; exit 1 ;;

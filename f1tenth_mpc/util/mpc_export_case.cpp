@@ -3,7 +3,7 @@
 //   mpc_export_case DIAGNOSTICS.json RACELINE.csv OUT.case [LATERAL_ACCEL_MPS2 [BRAKING_MPS2]]
 //
 // DIAGNOSTICS.json is one record of the MPC diagnostics stream (a JSONL line
-// from tools/trial_analysis/export_trial_performance_report.py, with or without its "payload" wrapper)
+// from analysis/trials/export_trial_performance_report.py, with or without its "payload" wrapper)
 // recorded with the `capture_source_benchmark` parameter on. The model
 // configuration and objective schedule are taken from that record bit-exactly;
 // the optional arguments reproduce the node's curvature speed envelope.

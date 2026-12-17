@@ -158,7 +158,7 @@ const SECTIONS = {
   modules: (items) => card({ title: 'Modules', body: table({ columns: [{ key: 'name', label: 'Module', render: (name, row) => h('a', { class: 'table-link mono', href: fileHref(row.path) }, name) },
     { key: 'lines', label: 'Lines', numeric: true, render: (value) => formatNumber(value) }, { key: 'summary', label: 'What it does' }], rows: items, sort: { key: 'name', direction: 'asc' } }) }),
   policies: (items) => card({ title: 'Policy files', body: h('ul', { class: 'repo-list' }, items.map((path) => h('li', null, pathLink(path)))) }),
-  groups: (items) => h('div', { class: 'repo-stack' }, items.map((group) => card({ title: group.folder === '.' ? 'tools/' : `tools/${group.folder}/`, body: scriptTable(group.scripts) }))),
+  groups: (items) => h('div', { class: 'repo-stack' }, items.map((group) => card({ title: `${group.folder}/`, body: scriptTable(group.scripts) }))),
   dockerfiles: (items) => card({ title: 'Dockerfiles', body: h('div', { class: 'repo-stack' }, items.map((file) => h('section', null, h('h3', null, pathLink(file.path)),
     h('ol', { class: 'repo-stages' }, file.stages.map((stage) => h('li', null, h('code', null, stage.base), stage.name ? [' as ', badge(stage.name)] : null)))))) }),
   scripts: (items) => card({ title: 'Entry scripts', body: scriptTable(items) }),

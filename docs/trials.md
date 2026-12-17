@@ -7,9 +7,9 @@ The trial runner builds the controller, drives a selected Unity track, records t
 Run from the repository root with Docker available. Use a fresh `RUN_ID` each time:
 
 ```bash
-tools/sim/run_closed_loop_trial.sh practice RUN_ID
-tools/sim/run_closed_loop_trial.sh competition RUN_ID
-tools/sim/run_closed_loop_trial.sh icra RUN_ID
+simulation/trials/run_closed_loop_trial.sh practice RUN_ID
+simulation/trials/run_closed_loop_trial.sh competition RUN_ID
+simulation/trials/run_closed_loop_trial.sh icra RUN_ID
 ```
 
 The development controller selects its profile from the map filename: Practice uses its own, every other map uses the competition profile.
@@ -30,7 +30,7 @@ lap completion. The default is six total laps, including the standing-start
 warm-up; use eleven for one warm-up plus ten scored laps:
 
 ```bash
-SDU_APEX_TRIAL_TOTAL_LAPS=11 tools/sim/run_closed_loop_trial.sh competition RUN_ID
+SDU_APEX_TRIAL_TOTAL_LAPS=11 simulation/trials/run_closed_loop_trial.sh competition RUN_ID
 ```
 
 | Environment variable | Meaning |
@@ -55,7 +55,7 @@ are unchanged.
 
 ## CPU isolation
 
-Trials run on the host Performance power profile only. `run_closed_loop_trial.sh` refuses to start otherwise and records the profile in `cpu_isolation.txt`. `sudo tools/sim/configure_host_cpu_latency.sh on` additionally pins every CPU at its maximum frequency and disables the deep idle state.
+Trials run on the host Performance power profile only. `run_closed_loop_trial.sh` refuses to start otherwise and records the profile in `cpu_isolation.txt`. `sudo simulation/trials/configure_host_cpu_latency.sh on` additionally pins every CPU at its maximum frequency and disables the deep idle state.
 
 When it detects six P-cores and four E-cores with 16 logical CPUs, the runner reserves
 `0,2,4,6,8,10` for MPC, `9,11` for other ROS nodes/supervision and `12-15` for
@@ -92,8 +92,8 @@ Set `run_dir` to the printed trial directory. In a sourced ROS environment with
 the built workspace messages available, run:
 
 ```bash
-python3 tools/trial_analysis/summarize_trial.py "$run_dir" --keep-export "$run_dir/analysis"
-python3 tools/trial_analysis/analyze_trial_rosbag.py "$run_dir/run"
+python3 analysis/trials/summarize_trial.py "$run_dir" --keep-export "$run_dir/analysis"
+python3 analysis/trials/analyze_trial_rosbag.py "$run_dir/run"
 ```
 
 The summary reports outcome, deferrals, solve/publication timing and QP accuracy.
@@ -223,11 +223,11 @@ checks state estimates and timing. Gate approval requires both batch trials.
   set -e
   powerprofilesctl set performance
   for trial in 1 2; do
-    SDU_APEX_TRIAL_TOTAL_LAPS=11 tools/sim/run_closed_loop_trial.sh competition "task9_gate_${trial}"
+    SDU_APEX_TRIAL_TOTAL_LAPS=11 simulation/trials/run_closed_loop_trial.sh competition "task9_gate_${trial}"
     run_dir="live_runs/task9_gate_${trial}"
-    python3 tools/trial_analysis/summarize_trial.py "$run_dir" --keep-export "$run_dir/analysis"
+    python3 analysis/trials/summarize_trial.py "$run_dir" --keep-export "$run_dir/analysis"
   done
-  python3 tools/trial_analysis/compare_mpc_state_to_recorded_truth.py live_runs/task9_gate_{1,2} \
+  python3 analysis/trials/compare_mpc_state_to_recorded_truth.py live_runs/task9_gate_{1,2} \
     --trajectory f1tenth_planning/trajectories/competition/raceline.csv \
     --hairpin-gate --output /tmp/task9_hairpin_gate.json
 )
@@ -236,9 +236,9 @@ checks state estimates and timing. Gate approval requires both batch trials.
 ## Competition image
 
 ```bash
-tools/competition/build_runtime_image.sh
-tools/competition/launch_competition_controller.sh
-tools/competition/record_competition_mcap.sh
+docker/competition/build_runtime_image.sh
+docker/competition/launch_competition_controller.sh
+docker/competition/record_competition_mcap.sh
 ```
 
 Build on the machine that runs the controller. The runtime defaults to the
@@ -261,14 +261,14 @@ Use **Stop** in Studio for supervised trials. To stop a standalone development
 controller, run from the repository root:
 
 ```bash
-source tools/select_host_docker_daemon.sh
+source docker/host/select_host_docker_daemon.sh
 docker stop "${SDU_APEX_CONTAINER:-sdu_apex_autodrive_dev}"
 ```
 
 ## Graphical Unity
 
 Build the [competition image](#competition-image), then launch
-`tools/unity_tuning/launch_competition_mpc_tuner.sh` from a graphical Ubuntu session. Choose
+`simulation/tuning/launch_competition_mpc_tuner.sh` from a graphical Ubuntu session. Choose
 **Start Unity + MPC** and press **Connect** in Unity. With the car stopped,
 **Apply & Restart MPC** loads changed weights without closing Unity. Use Unity's
 **Restart** to reset the car and reconnect if the bridge drops. **Stop Both**
@@ -279,16 +279,16 @@ For one graphical transport capture, run:
 
 ```bash
 SDU_APEX_GUI_VIRTUAL=1 SDU_APEX_GUI_AUTOCONNECT=1 \
-  tools/transport/capture_unity_transport.sh LABEL 60
+  simulation/transport/capture_unity_transport.sh LABEL 60
 ```
 
 The bag, bridge counters and host load are saved in `live_runs/gui_experiments/`.
 The virtual display keeps the rendering workload without the desktop compositor.
 Use identical controller, AMCL, raceline and startup settings when comparing
 graphical and batch runs. Keep lap results separate. In a sourced ROS workspace,
-run `python3 tools/transport/measure_ros_topic_latency.py --seconds 15 --json-output gui.json`
+run `python3 simulation/transport/measure_ros_topic_latency.py --seconds 15 --json-output gui.json`
 to record packet timing. Add `--wait-for-imu` when Unity needs a manual Connect.
 Repeat for the development run, then compare with
-`python3 tools/transport/compare_ros_transport_latency.py --development dev.json --graphical gui.json`. Development trials can simulate 0–75 ms of sensor or
+`python3 simulation/transport/compare_ros_transport_latency.py --development dev.json --graphical gui.json`. Development trials can simulate 0–75 ms of sensor or
 actuator delay with `SDU_APEX_DEV_SENSOR_DELAY_MS` and
 `SDU_APEX_DEV_ACTUATOR_DELAY_MS`; both default to zero.

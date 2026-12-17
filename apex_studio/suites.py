@@ -68,8 +68,8 @@ class Suites:
         def pytest(interpreter: str, *paths: str) -> tuple[str, ...]:
             return (*ISOLATE, interpreter, "-m", "pytest", "-q", *paths)
 
-        ros = ("bash", "-c", f'. {ROS_SETUP}; exec "$@"', "tools-tests", python, "-m", "pytest", "-q", "tools/tests") \
-            if ROS_SETUP.is_file() else (*ISOLATE, python, "-m", "pytest", "-q", "tools/tests")
+        ros = ("bash", "-c", f'. {ROS_SETUP}; exec "$@"', "workflow-tests", python, "-m", "pytest", "-q", "tests/workflows") \
+            if ROS_SETUP.is_file() else (*ISOLATE, python, "-m", "pytest", "-q", "tests/workflows")
         studio_js = "apex_studio/web/tests/studio.test.mjs"
         return [
             Suite("studio-py", "Studio · Python", "studio", "python -m pytest apex_studio/tests", pytest(python, "apex_studio/tests"), env=PYTEST_ENV),
@@ -77,7 +77,7 @@ class Suites:
                   missing=None if shutil.which("node") else "node is not on PATH."),
             Suite("optimizer", "Raceline optimizer", "optimizer", "python -m pytest -q raceline_optimizer/tests",
                   pytest(optimizer, "raceline_optimizer/tests"), env=PYTEST_ENV),
-            Suite("tools", "Tools", "tools", "python -m pytest tools/tests", ros, env=PYTEST_ENV),
+            Suite("tools", "Pipeline workflows", "tests", "python -m pytest tests/workflows", ros, env=PYTEST_ENV),
             Suite("topic-policy", "Runtime topic policy", "bridge", "python tools/verify_runtime_topic_policy.py",
                   (python, "tools/verify_runtime_topic_policy.py")),
         ]

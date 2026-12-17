@@ -6,9 +6,9 @@
 # execution resources from the control thread on its core. Needs root (the
 # sysfs files are root-owned):
 #
-#     sudo tools/sim/configure_host_cpu_latency.sh on
-#     sudo tools/sim/configure_host_cpu_latency.sh off      # powersave governor, full range
-#     tools/sim/configure_host_cpu_latency.sh status
+#     sudo simulation/trials/configure_host_cpu_latency.sh on
+#     sudo simulation/trials/configure_host_cpu_latency.sh off      # powersave governor, full range
+#     simulation/trials/configure_host_cpu_latency.sh status
 #
 # Each CPU's own cpuinfo_max_freq is used, so performance cores pin to their
 # turbo maximum and efficiency cores to theirs. The setting is lost at reboot.

@@ -26,7 +26,7 @@ From the repository root, activate the [optimizer environment](raceline-native-p
 and run the Python and Node.js checks.
 
 ```bash
-python -m pytest raceline_optimizer/tests apex_studio/tests tools/tests
+python -m pytest raceline_optimizer/tests apex_studio/tests tests/workflows
 node --test apex_studio/web/tests/*.test.mjs
 python3 tools/verify_runtime_topic_policy.py
 ```
@@ -43,7 +43,7 @@ cmake --build build/f1tenth_mpc --target mpc_export_case mpc_sqp_bench mpc_qp_ch
 ```
 
 Set `capture_source_benchmark: true` in a trial's MPC YAML overlay, then decode
-the recorded run using `tools/trial_analysis/summarize_trial.py RUN --keep-export RUN/analysis`.
+the recorded run using `analysis/trials/summarize_trial.py RUN --keep-export RUN/analysis`.
 Use the emitted diagnostic rows to export frozen problems:
 
 ```bash
@@ -82,12 +82,12 @@ weights on [Unity trials](trials.md).
 ## State-error replay
 
 For frozen odometry comparisons, build `unity_source_plant_eval`
-and use [compare_mpc_state_to_recorded_truth.py](../tools/trial_analysis/compare_mpc_state_to_recorded_truth.py) with the
+and use [compare_mpc_state_to_recorded_truth.py](../analysis/trials/compare_mpc_state_to_recorded_truth.py) with the
 reference, map, fitted world-to-map transform and plant library. The
 [estimator hairpin gate](trials.md#estimator-hairpin-gate) gives the IROS run
 and scoring commands.
 
 For a SQLite trial, export `RUN/analysis` with `summarize_trial.py`, then run
-[inspect_sqlite_state_gaps.py](../tools/trial_analysis/inspect_sqlite_state_gaps.py)
+[inspect_sqlite_state_gaps.py](../analysis/trials/inspect_sqlite_state_gaps.py)
 with `RUN` to compare recorded state receipts with what MPC consumed. This
 inspector does not accept MCAP; use the standard trial report for MCAP.

@@ -37,7 +37,7 @@ RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 FIELDS = {"track", "total_laps", "run_id", "raceline_id", "overlay_id", "wall_timeout_s", "advanced", "auto_analyze"}
 ADVANCED = {"native_tuning", "lto", "horizon", "cpu_isolation", "sensor_delay_ms", "sensor_min_age_ms", "actuator_delay_ms"}
 MIN_FREE_BYTES = 5 << 30
-SCRIPT = "tools/sim/run_closed_loop_trial.sh"
+SCRIPT = "simulation/trials/run_closed_loop_trial.sh"
 INPUTS = "live_runs/_inputs"
 
 STAGES = (("preparing", "Preparing"), ("building", "Building"), ("controller", "Controller"),
@@ -56,7 +56,7 @@ RUNNER_EXIT = {73: "Another trial already owns the simulator.", 2: "The trial ru
 
 
 def select_docker_host() -> None:
-    """Use the daemon the trial scripts select (tools/select_host_docker_daemon.sh) unless one is chosen explicitly."""
+    """Use the daemon the trial scripts select (docker/host/select_host_docker_daemon.sh) unless one is chosen explicitly."""
     if os.environ.get("DOCKER_HOST"):
         return
     runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"

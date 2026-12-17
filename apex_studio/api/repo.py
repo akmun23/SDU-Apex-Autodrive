@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from ..docs import headings
+from ..params import COMPONENTS as PARAMETER_COMPONENTS
 from ..paths import ApiError, IMAGE_LIMIT, TEXT_LIMIT, open_directory, open_file, safe_join
 from ..server import Request, Response, Router, StudioServer
 
@@ -28,7 +29,9 @@ COMPONENTS = (
     ("localization", "Localization", "f1tenth_localization", "ros",
      "Estimates vehicle pose with odometry, an EKF, and CUDA AMCL.", ("C++", "CUDA", "ROS 2"), ("CMakeLists.txt",), ("docs/architecture.md",), ("planning", "bridge")),
     ("planning", "Planning", "f1tenth_planning", "ros",
-     "Packages track maps and reference racelines for the controller.", ("ROS 2", "YAML", "CSV"), ("maps/practice.yaml", "trajectories/competition/raceline.csv"), (), ("mpc", "optimizer")),
+     "Owns track maps, reference racelines, and map conversion utilities.", ("ROS 2", "YAML", "CSV"),
+     ("maps/practice.yaml", "map_tools/clean_ros_occupancy_map.py", "trajectories/competition/raceline.csv"),
+     ("docs/mapping.md",), ("mpc", "optimizer", "simulation")),
     ("control", "Follow-the-gap", "f1tenth_control", "ros",
      "Steers through open LiDAR gaps during mapping runs.", ("C++", "ROS 2"), ("config/ftg_mapping.yaml", "CMakeLists.txt"), ("docs/mapping.md",), ("bridge",)),
     ("bridge", "Runtime bridge", "sdu_apex_autodrive", "ros",
@@ -39,15 +42,29 @@ COMPONENTS = (
      "Searches for faster laps from a map or witness and verifies them by 1 ms replay.", ("Python", "C++", "CasADi"),
      ("optimizer_literal_cold.py",), ("docs/raceline-native-practice.md", "docs/studio.md"), ("planning", "studio")),
     ("studio", "Apex Studio", "apex_studio", "offline",
-     "Runs Unity trials and optimizer searches, inspects recordings and explores the repository.", ("Python", "JavaScript", "CSS"), ("__main__.py", "web/index.html"), ("docs/studio.md",), ("tools", "docs")),
-    ("tools", "Engineering tools", "tools", "offline",
-     "Contains simulator trial, analysis, mapping, and raceline utilities.", ("Python", "Shell", "ROS 2"), ("sim/run_closed_loop_trial.sh", "trial_analysis/export_trial_performance_report.py"), ("docs/trials.md", "docs/development.md"), ("docker", "optimizer")),
+     "Runs Unity trials and optimizer searches, inspects recordings and explores the repository.",
+     ("Python", "JavaScript", "CSS"), ("__main__.py", "web/index.html"), ("docs/studio.md",), ("simulation", "analysis", "docs")),
+    ("simulation", "Simulation workflows", "simulation", "offline",
+     "Starts Unity trials and mapping runs, tunes controllers, and measures transport.",
+     ("Python", "Shell", "ROS 2"), ("trials/run_closed_loop_trial.sh", "mapping/run_unity_mapping.sh"),
+     ("docs/trials.md", "docs/mapping.md"), ("studio", "planning", "docker", "analysis")),
+    ("analysis", "Trial analysis", "analysis", "offline",
+     "Reads trial recordings and produces controller metrics and reports.",
+     ("Python", "ROS 2"), ("trials/analyze_trial_rosbag.py", "trials/export_trial_performance_report.py"),
+     ("docs/trials.md",), ("simulation", "mpc", "studio")),
+    ("tests", "Workflow tests", "tests", "offline",
+     "Tests the command-line workflows that connect the repository components.",
+     ("Python",), ("workflows/test_cli_workflows.py",), ("docs/development.md",), ("simulation", "analysis", "studio")),
     ("docs", "Documentation", "docs", "data",
-     "Explains the architecture, workflows, and measured driving results.", ("Markdown", "CSV"), ("architecture.md", "data"), ("docs/architecture.md",), ("mpc", "localization", "tools")),
+     "Explains the architecture, workflows, and measured driving results.", ("Markdown", "CSV"),
+     ("architecture.md", "data"), ("docs/architecture.md",), ("mpc", "localization", "simulation")),
     ("docker", "Docker runtime", "docker", "data",
-     "Defines container entry points for development and competition.", ("Shell", "ROS 2"), ("development_entrypoint.sh", "competition_entrypoint.sh"), ("docs/trials.md",), ("bridge", "tools")),
+     "Owns host Docker setup and the container entry points for development and competition.",
+     ("Shell", "ROS 2"), ("development_entrypoint.sh", "competition_entrypoint.sh", "competition/launch_competition_controller.sh"),
+     ("docs/trials.md",), ("bridge", "simulation")),
     ("third_party", "Third-party sources", "third_party", "data",
-     "Provides reference sources for the AutoDRIVE Unity simulator.", ("C#", "Unity"), ("autodrive-unity-source",), ("third_party/autodrive-unity-source/README.md",), ("tools",)),
+     "Provides reference sources for the AutoDRIVE Unity simulator.", ("C#", "Unity"),
+     ("autodrive-unity-source",), ("third_party/autodrive-unity-source/README.md",), ("simulation",)),
 )
 LANGUAGE = dict(zip(
     "py cpp hpp h c cu cmake txt md yaml yml json sh html css js mjs csv xml launch cs msg srv action".split(),
@@ -101,7 +118,9 @@ def _test_runner(component: str, folder: str, total: int) -> tuple[str | None, s
         return "colcon", f"colcon test --packages-select {folder}"
     if component == "optimizer":
         return "pytest", "raceline_optimizer/.venv/bin/python -m pytest raceline_optimizer/tests"
-    test_dir = {"bridge": "test", "studio": "tests", "tools": "tests"}.get(component)
+    if component == "tests":
+        return "pytest", "python3 -m pytest tests/workflows"
+    test_dir = {"bridge": "test", "studio": "tests"}.get(component)
     return ("pytest", f"python3 -m pytest {folder}/{test_dir}") if test_dir else (None, None)
 
 
@@ -439,6 +458,8 @@ def _files(app: StudioServer, req: Request) -> dict[str, Any]:
 
 def _component(app: StudioServer, req: Request) -> dict[str, Any]:
     detail = app.components.detail(req.params["id"])
+    if detail["id"] not in PARAMETER_COMPONENTS:
+        return detail
     profiles = [{key: item[key] for key in ("id", "name", "path", "count")}
                 for item in app.params.profiles() if item["component"] == detail["id"]]
     return {**detail, "interfaces": {**detail["interfaces"], **({"profiles": profiles} if profiles else {})}}

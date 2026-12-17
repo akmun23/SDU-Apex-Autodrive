@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # One graphical-Unity transport experiment: starts the competition controller and the
-# GUI player (tools/unity_tuning/launch_competition_unity_gui.sh), waits for the operator to press
+# GUI player (simulation/tuning/launch_competition_unity_gui.sh), waits for the operator to press
 # Connect, then records sensor timing, the bridge pipeline counters, GPU load, CPU
 # clocks and per-thread CPU use for SECONDS seconds and prints a summary.
 #
-#   tools/transport/capture_unity_transport.sh LABEL [SECONDS]
+#   simulation/transport/capture_unity_transport.sh LABEL [SECONDS]
 #
 # Variants are chosen with the launcher's environment, for example
-#   SDU_APEX_SIM_CPUS=0-3 tools/transport/capture_unity_transport.sh unity_p_cores
+#   SDU_APEX_SIM_CPUS=0-3 simulation/transport/capture_unity_transport.sh unity_p_cores
 #   SDU_APEX_SIM_EXTRA_ENV="__GL_SYNC_TO_VBLANK=0 vblank_mode=0" ... novsync
 #   SDU_APEX_SIM_WINDOW_WIDTH=640 SDU_APEX_SIM_WINDOW_HEIGHT=480 ... small_window
 # Output: live_runs/gui_experiments/<time>_LABEL/
@@ -46,7 +46,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-"$repo_root/tools/unity_tuning/launch_competition_unity_gui.sh" > "$out/launcher.log" 2>&1 &
+"$repo_root/simulation/tuning/launch_competition_unity_gui.sh" > "$out/launcher.log" 2>&1 &
 launcher=$!
 for _ in $(seq 1 120); do
   docker ps --format '{{.Names}}' | grep -Fxq "$controller" && break
@@ -59,7 +59,7 @@ if command -v notify-send >/dev/null; then notify-send "Unity transport experime
 ros='source /opt/ros/humble/setup.bash; source /workspace/install/setup.bash'
 # Full recording of the run (MCAP) for offline analysis of the drive and any crash.
 SDU_APEX_BAG_DIR="$out" SDU_APEX_BAG_NAME=bag SDU_APEX_RECORDER_CONTAINER="sdu_apex_recorder_$label" \
-  "$repo_root/tools/competition/record_competition_mcap.sh" > "$out/recorder.log" 2>&1 &
+  "$repo_root/docker/competition/record_competition_mcap.sh" > "$out/recorder.log" 2>&1 &
 pids+=($!)
 docker exec "$controller" bash -c "$ros; ros2 topic echo /odom/bridge_stats std_msgs/msg/String --field data" \
   > "$out/bridge_stats.raw" 2>"$out/bridge_stats.err" &
@@ -84,6 +84,6 @@ pids+=($!)
 top -H -b -d 1 -n "$seconds" -w 200 > "$out/top_threads.txt" 2>/dev/null &
 pids+=($!)
 docker exec -i "$controller" bash -c "$ros; python3 - --seconds $seconds --wait-for-imu --json-output /tmp/transport.json" \
-  < "$repo_root/tools/transport/measure_ros_topic_latency.py" > "$out/transport.txt" 2>&1 || true
+  < "$repo_root/simulation/transport/measure_ros_topic_latency.py" > "$out/transport.txt" 2>&1 || true
 docker cp "$controller:/tmp/transport.json" "$out/transport.json" >/dev/null 2>&1 || true
-python3 "$repo_root/tools/transport/summarize_unity_transport_capture.py" "$out" | tee "$out/summary.txt"
+python3 "$repo_root/simulation/transport/summarize_unity_transport_capture.py" "$out" | tee "$out/summary.txt"

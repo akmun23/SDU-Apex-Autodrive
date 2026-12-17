@@ -50,9 +50,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends libgeos-c1t64
           pip install -r raceline_optimizer/requirements.txt
       - name: Run Python tests
-        run: python -m pytest -q raceline_optimizer/tests tools/tests
-      - name: Check syntax of the Python tools
-        run: python -m compileall -q -x '/\.venv/' tools raceline_optimizer
+        run: python -m pytest -q raceline_optimizer/tests tests/workflows
+      - name: Check syntax of workflow tools
+        run: |
+          python -m compileall -q -x '/\.venv/' analysis simulation f1tenth_planning/map_tools tests/workflows tools raceline_optimizer
+          find simulation docker -name '*.sh' -print0 | xargs -0 -r -n1 bash -n
       - name: Check competition topic policy
         run: python tools/verify_runtime_topic_policy.py
 

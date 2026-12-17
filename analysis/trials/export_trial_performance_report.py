@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from tools.trial_analysis import analyze_trial_rosbag as evaluator
+    from analysis.trials import analyze_trial_rosbag as evaluator
 except ModuleNotFoundError:
     # Direct script execution imports the evaluator from the same directory.
     import analyze_trial_rosbag as evaluator

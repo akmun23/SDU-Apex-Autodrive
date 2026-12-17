@@ -19,8 +19,8 @@ TRACKS = {
     "iros": {"label": "IROS 2026", "image": "simulator_iros"},
     "icra": {"label": "ICRA 2026", "image": "simulator_icra"},
 }
-SCRIPT = "tools/mapping/run_unity_mapping.sh"
-TIDY = "tools/mapping/clean_ros_occupancy_map.py"
+SCRIPT = "simulation/mapping/run_unity_mapping.sh"
+TIDY = "f1tenth_planning/map_tools/clean_ros_occupancy_map.py"
 FIELDS = {"track", "run_id"}
 MAP_PREFIX = "/mapping/map"
 TIDY_TIMEOUT_S = 60
@@ -39,7 +39,7 @@ def _json(directory: Path, name: str) -> dict[str, Any]:
 
 
 class Mapping:
-    """One simulator mapping run at a time, driven by tools/mapping/run_unity_mapping.sh as a Studio job."""
+    """One simulator mapping run at a time, driven by simulation/mapping/run_unity_mapping.sh as a Studio job."""
 
     def __init__(self, app: Any):
         self.app = app

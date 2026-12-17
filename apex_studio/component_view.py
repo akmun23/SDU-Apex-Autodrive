@@ -170,10 +170,15 @@ class ComponentView:
     def _build(self, record: dict[str, Any], docs: list[dict[str, Any]]) -> dict[str, Any]:
         folder = record["path"]
         files = self._files(folder)
+        existing = dict(files)
+        discovered = self._entrypoints(files)
+        discovered_paths = {item["path"] for item in discovered}
+        curated = [{"kind": "entry", "name": item["label"], "path": item["path"]}
+                   for item in record["entry"] if item["path"] in existing and item["path"] not in discovered_paths]
         return {
             **record,
             "readme": self._readme(files),
-            "entrypoints": self._entrypoints(files),
+            "entrypoints": [*curated, *discovered],
             "top_files": self._top_files(files),
             "configs": self._configs(files),
             "test_files": [{"path": rel, "size": size} for rel, size in files if _test_file(Path(rel))][: LIMITS["tests"]],
@@ -238,7 +243,7 @@ class ComponentView:
         interfaces: dict[str, Any] = {}
         if (cmake := f"{folder}/CMakeLists.txt") in rels:
             interfaces["targets"] = [{**item, "path": cmake} for item in cmake_targets(self._read(cmake))]
-        if util := [rel for rel in rels if rel.startswith(f"{folder}/util/") and _language(Path(rel)) in SCRIPT]:
+        if util := [rel for rel in rels if rel.startswith((f"{folder}/util/", f"{folder}/map_tools/")) and _language(Path(rel)) in SCRIPT]:
             interfaces["util"] = [self._script(rel) for rel in util[: LIMITS["scripts"]]]
         match ident:
             case "msgs":
@@ -253,12 +258,11 @@ class ComponentView:
                 interfaces["modules"] = [{"name": Path(rel).stem, **{key: value for key, value in self._file_row(rel, dict(files)[rel]).items()
                                                                     if key in {"path", "lines", "summary"}}} for rel in modules]
                 interfaces["policies"] = [rel for rel in rels if rel.endswith(".json") and "tests" not in Path(rel).parts]
-            case "tools":
+            case "simulation" | "analysis":
                 scripts = [rel for rel in rels if _language(Path(rel)) in SCRIPT and not _test_file(Path(rel))][: LIMITS["scripts"]]
                 groups: dict[str, list[dict[str, Any]]] = {}
                 for rel in scripts:
-                    parts = Path(rel).parts
-                    groups.setdefault(parts[1] if len(parts) > 2 else ".", []).append(self._script(rel))
+                    groups.setdefault(Path(rel).parent.as_posix(), []).append(self._script(rel))
                 interfaces["groups"] = [{"folder": name, "scripts": group} for name, group in sorted(groups.items())]
             case "docker":
                 names = [rel for rel in rels if Path(rel).name.startswith("Dockerfile")]

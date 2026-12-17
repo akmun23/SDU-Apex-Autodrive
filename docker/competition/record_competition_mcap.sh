@@ -4,15 +4,15 @@
 # is: MCAP carries the ROS 2 message definitions of every topic, including the
 # team's sdu_apex_msgs types, and chunks are zstd-compressed.
 #
-#   tools/competition/record_competition_mcap.sh                       # bags/competition_<timestamp>/
-#   SDU_APEX_BAG_NAME=lap_test tools/competition/record_competition_mcap.sh
-#   SDU_APEX_RECORDER_CPUSET_CPUS=12-15 tools/competition/record_competition_mcap.sh   # keep it off the MPC cores
+#   docker/competition/record_competition_mcap.sh                       # bags/competition_<timestamp>/
+#   SDU_APEX_BAG_NAME=lap_test docker/competition/record_competition_mcap.sh
+#   SDU_APEX_RECORDER_CPUSET_CPUS=12-15 docker/competition/record_competition_mcap.sh   # keep it off the MPC cores
 #
 # Stop with Ctrl-C; the bag is finalized on SIGINT.
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-source "${repo_root}/tools/select_host_docker_daemon.sh"
+source "${repo_root}/docker/host/select_host_docker_daemon.sh"
 
 image="${SDU_APEX_IMAGE:-sdu-apex-autodrive:competition}"
 bag_dir="${SDU_APEX_BAG_DIR:-${repo_root}/bags}"
@@ -24,7 +24,7 @@ container="${SDU_APEX_RECORDER_CONTAINER:-sdu_apex_recorder}"
   exit 2
 }
 docker image inspect "${image}" >/dev/null 2>&1 || {
-  echo "Image ${image} is not built locally; run ./tools/competition/build_runtime_image.sh first." >&2
+  echo "Image ${image} is not built locally; run ./docker/competition/build_runtime_image.sh first." >&2
   exit 1
 }
 mkdir -p "${bag_dir}"

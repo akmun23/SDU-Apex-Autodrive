@@ -31,7 +31,7 @@ def test_tidy_map_preserves_boundaries_and_repairs_speck(tmp_path):
     metadata.write_text('image: map.pgm\nmode: trinary\nresolution: 0.05\norigin: [0, 0, 0]\n'
                         'negate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.25\n')
     out = tmp_path / 'out'
-    result = cli('tools/mapping/clean_ros_occupancy_map.py', '--map', metadata, '--output-dir', out)
+    result = cli('f1tenth_planning/map_tools/clean_ros_occupancy_map.py', '--map', metadata, '--output-dir', out)
     assert result.returncode == 0, result.stderr
     assert json.loads((out / 'report.json').read_text())['pixels_changed'] == 3
     pixels[30, 30], pixels[15, 21], pixels[44, 44] = 254, 0, 205
@@ -41,7 +41,7 @@ def test_tidy_map_preserves_boundaries_and_repairs_speck(tmp_path):
 
 def test_mapped_raceline_only_writes_a_feasible_baseline(tmp_path):
     def build(track):
-        return cli('tools/mapping/generate_geometric_raceline.py', '--map',
+        return cli('f1tenth_planning/map_tools/generate_geometric_raceline.py', '--map',
                    f'f1tenth_planning/maps/{track}.yaml', '--output-dir', tmp_path / track)
 
     result = build('practice')
@@ -80,7 +80,7 @@ def test_bridge_keeps_usable_plan_through_missed_cycle_and_brakes_at_expiry():
 def test_documented_repository_paths_exist():
     files = subprocess.check_output(['git', 'ls-files', '-z', '*.md'], cwd=ROOT, text=True)
     missing = []
-    code = r'`((?:tools|docs|f1tenth_[a-z]+|sdu_apex_[a-z]+|raceline_optimizer|third_party|docker|config)/[A-Za-z0-9_./-]+)`'
+    code = r'`((?:tools|simulation|analysis|tests|docs|f1tenth_[a-z]+|sdu_apex_[a-z]+|raceline_optimizer|third_party|docker|config)/[A-Za-z0-9_./-]+)`'
     for name in filter(None, files.split('\0')):
         doc = ROOT / name
         if name.startswith('third_party/') or not doc.is_file():

@@ -6,7 +6,8 @@ import { badge } from '../ui/primitives.js';
 export const componentGroups = { ros: 'ROS 2 packages', offline: 'Offline tools', data: 'Data & docs' };
 export const componentIcons = {
   mpc: 'activity', localization: 'route', planning: 'map', control: 'sliders', bridge: 'link',
-  msgs: 'layers', optimizer: 'route', studio: 'overview', tools: 'wrench', docs: 'book', docker: 'docker',
+  msgs: 'layers', optimizer: 'route', studio: 'overview', simulation: 'play', analysis: 'activity', tests: 'check',
+  docs: 'book', docker: 'docker',
   third_party: 'box',
 };
 export const languageColors = { 'C++': 1, Python: 2, JavaScript: 3, 'C#': 4, YAML: 5, CUDA: 6, Markdown: 7 };

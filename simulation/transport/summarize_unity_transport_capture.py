@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarize a directory written by tools/transport/capture_unity_transport.sh."""
+"""Summarize a directory written by simulation/transport/capture_unity_transport.sh."""
 from __future__ import annotations
 
 import json

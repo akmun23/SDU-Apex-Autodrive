@@ -126,8 +126,12 @@ def mini(tmp_path):
     write(root, "f1tenth_mpc/src/solver.cpp", "// Solves the horizon problem.\nint main() {}\n")
     write(root, "raceline_optimizer/search.py", '"""Search for the fastest line."""\n')
     write(root, "raceline_optimizer/policy.json", "{}")
-    write(root, "tools/sim/run.sh", "#!/bin/sh\n# Run one trial.\n", 0o755)
-    write(root, "tools/top.py", "x = 1\n")
+    write(root, "simulation/trials/run_closed_loop_trial.sh", "#!/bin/sh\n# Run one trial.\n", 0o755)
+    write(root, "simulation/mapping/run_unity_mapping.sh", "#!/bin/sh\n", 0o755)
+    write(root, "analysis/trials/export_trial_performance_report.py", '"""Create report."""\n')
+    write(root, "f1tenth_planning/map_tools/clean_ros_occupancy_map.py", '"""Clean map."""\n')
+    write(root, "tests/workflows/test_cli_workflows.py", "def test_workflow(): pass\n")
+    write(root, "tools/verify_runtime_topic_policy.py", '"""Check topic policy."""\n')
     write(root, "docker/Dockerfile.dev", "FROM ubuntu:22.04 AS base\nFROM base AS tools\n")
     write(root, "docker/start.sh", "echo hi\n")
     write(root, "docs/mpc.md", "# Controller\nSee f1tenth_mpc/config for details.\n")
@@ -164,7 +168,25 @@ def test_http_contract(mini, tmp_path):
     assert "profiles" not in json.loads(local_request(app, "GET", "/api/repo/component/msgs", None, b"")[2])["interfaces"]
     assert local_request(app, "GET", "/api/repo/component/missing", None, b"")[0] == 404
     listing = json.loads(local_request(app, "GET", "/api/repo/components", None, b"")[2])
-    assert listing["root"] == str(mini.root) and {item["id"] for item in listing["components"]} >= {"mpc", "msgs"}
+    components = {item["id"]: item for item in listing["components"]}
+    assert listing["root"] == str(mini.root) and components.keys() >= {"mpc", "msgs", "simulation", "analysis", "tests"}
+    assert "tools" not in components and local_request(app, "GET", "/api/repo/tree?path=tools")[0] == 200
+    assert components["simulation"]["stats"]["files"] == 2
+    assert components["tests"]["tests"] == {"files": 1, "runner": "pytest", "command": "python3 -m pytest tests/workflows"}
+
+    def component(ident):
+        status, _, body = local_request(app, "GET", f"/api/repo/component/{ident}")
+        assert status == 200
+        return json.loads(body)
+
+    sim = component("simulation")
+    assert [row["folder"] for row in sim["interfaces"]["groups"]] == ["simulation/mapping", "simulation/trials"]
+    assert {row["path"] for row in sim["entrypoints"]} == {
+        "simulation/trials/run_closed_loop_trial.sh", "simulation/mapping/run_unity_mapping.sh",
+    }
+    assert component("analysis")["interfaces"]["groups"][0]["folder"] == "analysis/trials"
+    assert component("planning")["interfaces"]["util"][0]["path"] == "f1tenth_planning/map_tools/clean_ros_occupancy_map.py"
+    assert component("tests")["test_files"][0]["path"] == "tests/workflows/test_cli_workflows.py"
 
 
 SAMPLE = """# Runtime `architecture`

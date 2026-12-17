@@ -66,7 +66,7 @@ before storing it; recordings stay where the trial wrote them.
 |---|---|
 | `maps/` | ROS map pairs: one `.pgm` and the `.yaml` whose `image:` names it. *Add map* stores a PNG or PGM as the eight-bit PGM the optimizer reads and rewrites `image:` to match. |
 | `racelines/accepted/`, `racelines/candidates/` | Raceline CSVs imported with *Add raceline*. Choosing *Accepted* is not evidence that a line qualifies. |
-| `overlays/` | MPC parameter overlays written by the Controller page, in the format `tools/sim/run_closed_loop_trial.sh` validates. |
+| `overlays/` | MPC parameter overlays written by the Controller page, in the format `simulation/trials/run_closed_loop_trial.sh` validates. |
 | `mapping/` | One folder per mapping run: the grid (`map.pgm`, `map.yaml`), report, status, logs, bag and the tidied copy. |
 | `optimizer-searches/` | Private search folders with a frozen map, optional input witness, `studio.json` settings and an `output/` directory for logs and witnesses. |
 | `jobs/` | One record and one log per job. |
@@ -85,7 +85,7 @@ repository maps and racelines are read-only.
 
 ## Trials and the simulator
 
-A trial runs `tools/sim/run_closed_loop_trial.sh` in batchmode. Studio starts it as a job, follows the logs and
+A trial runs `simulation/trials/run_closed_loop_trial.sh` in batchmode. Studio starts it as a job, follows the logs and
 the recorder to show the current stage, and opens the run when it finishes. Only one trial or Docker
 analysis or mapping run owns the simulator at a time. Studio prevents optimizer jobs, mapping runs and Unity trials from running together. The Simulator offers Practice, Competition (IROS) and ICRA 2026.
 Trials require the `performance` power profile and a passing pre-flight check. Studio copies any
@@ -93,9 +93,9 @@ chosen overlay into the run's inputs to record exactly which parameters it used.
 
 ## Mapping
 
-The Mapping page runs `tools/mapping/run_unity_mapping.sh` for the IROS or ICRA track as a job. The run folder
+The Mapping page runs `simulation/mapping/run_unity_mapping.sh` for the IROS or ICRA track as a job. The run folder
 under `mapping/` receives the grid, so a repository map is never overwritten. When the lap completes
-without a collision, *Add to Maps & lines* runs `tools/mapping/clean_ros_occupancy_map.py` and stores the tidied pair
+without a collision, *Add to Maps & lines* runs `f1tenth_planning/map_tools/clean_ros_occupancy_map.py` and stores the tidied pair
 as a workspace map. Choose it in the Optimizer to search racelines on the new track. A run that collides,
 stalls or times out keeps its logs and partial grid and offers no map.
 

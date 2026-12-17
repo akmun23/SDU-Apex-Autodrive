@@ -10,7 +10,7 @@ import math
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "trial_analysis"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "analysis" / "trials"))
 import analyze_trial_rosbag as bag  # noqa: E402
 
 COLUMNS = ("stamp_ns left right ax ay yaw_rate yaw roll pitch roll_rate pitch_rate "

@@ -2,13 +2,13 @@
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-source "${repo_root}/tools/select_host_docker_daemon.sh"
+source "${repo_root}/docker/host/select_host_docker_daemon.sh"
 
 image="${SDU_APEX_IMAGE:-sdu-apex-autodrive:competition}"
 container="${SDU_APEX_CONTAINER:-sdu_apex_autodrive_competition}"
 
 if ! docker image inspect "${image}" >/dev/null 2>&1; then
-  echo "Image ${image} is not built locally; run ./tools/competition/build_runtime_image.sh first." >&2
+  echo "Image ${image} is not built locally; run ./docker/competition/build_runtime_image.sh first." >&2
   exit 1
 fi
 

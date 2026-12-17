@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-source "${repo_root}/tools/select_host_docker_daemon.sh"
+source "${repo_root}/docker/host/select_host_docker_daemon.sh"
 image="${SDU_APEX_IMAGE:-sdu-apex-autodrive:dev}"
 run_id="${SDU_APEX_RUN_ID:-debug_$(date +%Y%m%d_%H%M%S)}"
 container="${SDU_APEX_RECORDER_CONTAINER:-rec_${run_id}}"

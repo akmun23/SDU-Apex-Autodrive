@@ -4,7 +4,7 @@ Follow the Gap (FTG) drives a slow mapping lap while SLAM records LiDAR against 
 
 ## Mapping design
 
-[tools/sim/launch_unity_player.sh](../tools/sim/launch_unity_player.sh) pins each track's
+[simulation/trials/launch_unity_player.sh](../simulation/trials/launch_unity_player.sh) pins each track's
 simulator image: `iros` for the IROS 2026 competition and `icra` for the ICRA 2026
 compete circuit. Mapping uses LiDAR and production sensor odometry.
 Official world-pose transforms are remapped outside the mapper's
@@ -48,7 +48,7 @@ starts that track's simulator in batchmode, drives one lap and stops Unity when
 the result marker appears.
 
 ```bash
-tools/mapping/run_unity_mapping.sh icra   # or iros
+simulation/mapping/run_unity_mapping.sh icra   # or iros
 ```
 
 The runner creates an ignored run directory under `live_runs/` and prints its
@@ -72,10 +72,10 @@ outfield buries the real loop. Prepare the grid with the optimizer environment
 active.
 
 ```bash
-python tools/mapping/clean_ros_occupancy_map.py --map live_runs/<run>/map.yaml --output-dir <new directory>
+python f1tenth_planning/map_tools/clean_ros_occupancy_map.py --map live_runs/<run>/map.yaml --output-dir <new directory>
 ```
 
-[clean_ros_occupancy_map.py](../tools/mapping/clean_ros_occupancy_map.py) absorbs every region smaller than
+[clean_ros_occupancy_map.py](../f1tenth_planning/map_tools/clean_ros_occupancy_map.py) absorbs every region smaller than
 `--max-area-m2` (default 0.01) into its neighbours, leaves real walls untouched, and
 sets `free_thresh` to 0.196 so unknown cells stay out of free space. Its
 `report.json` counts what changed. The result is a pair the optimizer accepts: copy it
@@ -84,7 +84,7 @@ to `f1tenth_planning/maps/`, or add it under **Maps & lines** in Studio. The
 
 ## Replay and geometric reference
 
-[tools/mapping/rebuild_map_from_rosbag.py](../tools/mapping/rebuild_map_from_rosbag.py) runs inside
+[f1tenth_planning/map_tools/rebuild_map_from_rosbag.py](../f1tenth_planning/map_tools/rebuild_map_from_rosbag.py) runs inside
 the ROS mapping image. Mount the recorded bag, SLAM configuration and output
 directory; consult its `--help` for arguments. Replay uses only LiDAR,
 `odom → base_link` and static sensor transforms. It excludes recorded
@@ -95,7 +95,7 @@ To build a constant-speed geometric baseline, activate the
 separate output directory for each map. This example uses Practice.
 
 ```bash
-python3 tools/mapping/generate_geometric_raceline.py \
+python3 f1tenth_planning/map_tools/generate_geometric_raceline.py \
   --map f1tenth_planning/maps/practice.yaml \
   --output-dir "$(mktemp -d)"
 ```

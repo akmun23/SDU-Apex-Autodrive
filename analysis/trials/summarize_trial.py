@@ -3,7 +3,7 @@
 
 Usage:
     source /opt/ros/<distro>/setup.bash
-    tools/trial_analysis/summarize_trial.py live_runs/RUN_ID [--keep-export DIR]
+    analysis/trials/summarize_trial.py live_runs/RUN_ID [--keep-export DIR]
 """
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def main() -> int:
     report, cycles, diag = (export / "report.json", export / "cycles.csv",
                             export / "diag.jsonl")
     subprocess.run(
-        [sys.executable, str(ROOT / "tools/trial_analysis/export_trial_performance_report.py"),
+        [sys.executable, str(ROOT / "analysis/trials/export_trial_performance_report.py"),
          str(run / "run"), "--trajectory", str(trajectory),
          "--experiment-regime", "live_closed_loop",
          "--output-json", str(report), "--output-csv", str(cycles),

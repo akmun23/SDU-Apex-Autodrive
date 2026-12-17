@@ -23,7 +23,7 @@ from tkinter import filedialog, messagebox, ttk
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-BASE = ROOT / "tools/unity_tuning/profiles/competition_gui_mpc_weights.yaml"
+BASE = ROOT / "simulation/tuning/profiles/competition_gui_mpc_weights.yaml"
 STATE = Path.home() / ".local/share/sdu-apex/competition-tuner"
 ACTIVE = STATE / "active.yaml"
 SESSION = os.environ.get("SDU_APEX_TUNER_SESSION", uuid.uuid4().hex)
@@ -201,7 +201,7 @@ class CompetitionSession:
                     "SDU_APEX_TUNER_SESSION": SESSION})
         try:
             self.controller_process = subprocess.Popen(
-                [str(ROOT / "tools/competition/launch_competition_controller.sh")],
+                [str(ROOT / "docker/competition/launch_competition_controller.sh")],
                 cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL, start_new_session=True)
         finally:
