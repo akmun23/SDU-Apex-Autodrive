@@ -63,7 +63,7 @@ STACK = {
     "MPC": ("component_conta", "controller_cont", "mpc"),
     "AMCL": ("gpu_amcl_cpp_no", "gpu_amcl"),
     "bridge": ("autodrive_bridg", "autodrive_bridge"),
-    "odometry/EKF": ("sensor_odometry", "ekf_localizatio", "ekf_localization"),
+    "sensor odometry": ("sensor_odometry",),
     "other ROS": ("actuator_interf", "map_server", "lifecycle_manag", "ros2", "python3"),
 }
 

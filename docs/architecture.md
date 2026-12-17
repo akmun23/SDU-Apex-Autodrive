@@ -35,7 +35,7 @@ See [workflows](workflows.md) for running either.
 flowchart LR
     Unity -->|Sensor packets| Bridge
     Bridge -->|Encoders, IMU, command epochs and feedback| Odometry
-    Odometry --> Trust["Odometry trust filter"] --> AMCL
+    Odometry --> AMCL
     Bridge -->|LiDAR| AMCL
     Map --> AMCL
     Odometry -->|Odometry and plant state| MPC
@@ -47,15 +47,12 @@ flowchart LR
 
 ### Localization
 
-Sensor odometry propagates the source-derived plant state from IMU, encoders
-and request/feedback epochs. It publishes raw `/odom` and
-`/odom/unity_plant_state`. The [odometry trust filter](../f1tenth_localization/src/odometry_trust_filter_node.cpp)
-re-expresses that motion in a local origin, propagates uncertainty and rejects
-out-of-order stamps and impossible jumps. It does not fuse a second measurement
-into the pose. CUDA AMCL uses the conditioned stream, still named `/ekf_odom`
-for ROS/bag compatibility, with LiDAR and the map to publish `/current_map_pose`.
-MPC synchronizes map pose with the **raw** odometry and plant snapshots, not the
-conditioned body state. See [config](../f1tenth_localization/config/) for settings.
+Sensor odometry integrates IMU, encoders and request/feedback epochs into
+`/odom` and `/odom/unity_plant_state`. CUDA AMCL reads `/odom` directly and
+combines it with LiDAR and the occupancy map to publish `/current_map_pose`.
+The MPC synchronizes that pose with the same odometry and plant snapshots.
+See [config](../f1tenth_localization/config/) for settings and use the recorded
+conditioned-odometry channel only when inspecting older bags.
 
 ### Problem formulation
 

@@ -86,8 +86,6 @@ exec docker run --rm --name "${container}" \
       /odom/bridge_actuator_feedback \
       /mpc/drive_command \
       /actuators/drive_command \
-      /ekf_odom \
-      /ekf_pose \
       /amcl_pose \
       /amcl_kld_diagnostics \
       /amcl_localization_health \

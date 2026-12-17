@@ -224,16 +224,18 @@ def replay_snapshots(path):
     return odom, plant
 
 
-def replay_map_poses(current, amcl, ekf, odom, scan_shift_ns):
+def replay_map_poses(current, amcl, recorded_odom, odom, scan_shift_ns):
     """Transport recorded scan corrections with replayed odometry."""
+    if not recorded_odom or not odom:
+        return []
     odom_stamps = sorted(odom)
     odom_poses = np.stack([odom[s] for s in odom_stamps])
-    ekf_stamps = sorted(ekf)
-    ekf_poses = np.stack([ekf[s] for s in ekf_stamps])
+    recorded_stamps = sorted(recorded_odom)
+    recorded_poses = np.stack([recorded_odom[s] for s in recorded_stamps])
     candidates = []
     for row in amcl:
         stamp = row["stamp_ns"]
-        before = interpolated_pose(ekf_stamps, ekf_poses, stamp)
+        before = interpolated_pose(recorded_stamps, recorded_poses, stamp)
         after = interpolated_pose(odom_stamps, odom_poses, stamp + scan_shift_ns)
         if np.isfinite(before).all() and np.isfinite(after).all():
             candidates.append((row["bag_time"], channels([row], POSE)[0], before, after))
@@ -241,13 +243,13 @@ def replay_map_poses(current, amcl, ekf, odom, scan_shift_ns):
     corrected = []
     for row in current:
         stamp = row["stamp_ns"]
-        if stamp not in ekf or stamp not in odom:
+        if stamp not in recorded_odom or stamp not in odom:
             continue
         end = np.searchsorted(arrivals, row["bag_time"], side="right")
         observed = channels([row], POSE)[0]
         best_error = float("inf")
         for _, pose, before, after in candidates[max(0, end - 4):end]:
-            reconstructed = transport(pose, before, ekf[stamp])
+            reconstructed = transport(pose, before, recorded_odom[stamp])
             error = np.linalg.norm(reconstructed[:2] - observed[:2])
             if error < best_error:
                 # Preserve the recorded localization residual for this update.
@@ -497,7 +499,7 @@ def score(run, track, clearance, world_to_map, plant_step, details, gain, reset_
                      if collision is not None else None)
 
     odom = poses_by_stamp(data[bag.ODOM])
-    ekf = poses_by_stamp(data[bag.EKF])
+    ekf = poses_by_stamp(data.get(bag.EKF, ()))
     map_poses = poses_by_stamp(data[bag.CURRENT_MAP_POSE])
     blended = map_blend(data[bag.CURRENT_MAP_POSE], odom, gain, reset_m)
     plant = {row["stamp_ns"]: row for row in data[bag.PLANT]}
@@ -568,7 +570,7 @@ def score(run, track, clearance, world_to_map, plant_step, details, gain, reset_
     if replay_dir is not None:
         replay_odom, replay_plant = replay_snapshots(replay_dir / f"{run.name}.csv")
         replay_maps = replay_map_poses(data[bag.CURRENT_MAP_POSE], data[bag.AMCL_POSE],
-                                       ekf, replay_odom, scan_shift_ns)
+                                       ekf or odom, replay_odom, scan_shift_ns)
         replay_blend = map_blend(replay_maps, replay_odom,
                                  gain if replay_gain is None else replay_gain, reset_m)
         replay_pose = np.full_like(predicted, np.nan)

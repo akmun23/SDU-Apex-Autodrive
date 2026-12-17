@@ -103,22 +103,6 @@
       ]
     },
     {
-      "id": "ekf",
-      "label": "Odometry trust filter",
-      "lane": "estimation",
-      "kind": "node",
-      "component": "localization",
-      "ros_node": "ekf_localization_node",
-      "summary": "Rebases odometry, rejects discontinuities and propagates uncertainty for AMCL.",
-      "topics_in": [
-        "/odom"
-      ],
-      "topics_out": [
-        "/ekf_odom",
-        "/ekf_pose"
-      ]
-    },
-    {
       "id": "amcl",
       "label": "GPU AMCL",
       "lane": "estimation",
@@ -128,7 +112,7 @@
       "summary": "Localizes on the LiDAR map with CUDA particle filtering.",
       "topics_in": [
         "/autodrive/roboracer_1/lidar",
-        "/ekf_odom",
+        "/odom",
         "/map"
       ],
       "topics_out": [
@@ -194,15 +178,9 @@
     },
     {
       "from": "odometry",
-      "to": "ekf",
-      "topic": "/odom",
-      "label": "Raw odometry"
-    },
-    {
-      "from": "ekf",
       "to": "amcl",
-      "topic": "/ekf_odom",
-      "label": "Filtered odometry"
+      "topic": "/odom",
+      "label": "Encoder/IMU odometry"
     },
     {
       "from": "bridge",

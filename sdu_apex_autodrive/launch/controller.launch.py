@@ -121,7 +121,7 @@ def _setup(context):
     with_rviz = _bool(LaunchConfiguration("with_rviz").perform(context))
     enable_mpc = _bool(LaunchConfiguration("enable_mpc").perform(context))
     expected = {
-        "autodrive_bridge", "sensor_odometry", "ekf_localization",
+        "autodrive_bridge", "sensor_odometry",
         "map_server", "lifecycle_manager_map", "gpu_amcl_cpp",
         "autodrive_actuator_interface",
     }
@@ -139,13 +139,13 @@ def _setup(context):
         os.path.join(localization, "config", "sensor_odometry.yaml"),
         *([overlays["odom_parameter_overlay"]] if overlays["odom_parameter_overlay"] else []),
     ], remappings=tf_remaps)
-    ekf, map_server, map_lifecycle, amcl = localization_nodes(
-        map_path, [os.path.join(localization, "config", "odometry_trust_filter.yaml")], [
+    map_server, map_lifecycle, amcl = localization_nodes(
+        map_path, [
             os.path.join(localization, "config", "gpu_amcl_cpp_params.yaml"),
             *([overlays["amcl_parameter_overlay"]] if overlays["amcl_parameter_overlay"] else []),
             {
                 "global_heading_trajectory_file": trajectory,
-                "odom_topic": "/ekf_odom",
+                "odom_topic": "/odom",
                 "global_initialization": True,
                 "global_pose_max_track_distance_m": 0.65,
                 "initial_pose_heading_offset_rad": 0.0,
@@ -191,7 +191,7 @@ def _setup(context):
     actions = [
         SetEnvironmentVariable("AUTODRIVE_BRIDGE_RATE_HZ", "40"),
         LogInfo(msg='MPC parameter files (last overrides first): '+', '.join(mpc_parameters)),
-        bridge, odometry, ekf, map_server, map_lifecycle,
+        bridge, odometry, map_server, map_lifecycle,
     ]
     if enable_mpc:
         # Register before adding AMCL to the launch graph; otherwise AMCL can

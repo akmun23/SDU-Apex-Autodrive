@@ -67,7 +67,6 @@ exec docker run --rm --log-driver=none --name "${container}" \
       /autodrive/roboracer_1/steering_command \
       /autodrive/roboracer_1/throttle_command \
       /odom \
-      /ekf_odom \
       /current_map_pose \
       /odom/unity_plant_state \
       /odom/bridge_request_command \

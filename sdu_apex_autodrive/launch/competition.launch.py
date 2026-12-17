@@ -40,7 +40,6 @@ def generate_launch_description():
     mpc_params = os.path.join(mpc, "config", "mpc_competition.yaml")
     sensor_odom_params = os.path.join(
         localization, "config", "sensor_odometry.yaml")
-    ekf_params = os.path.join(localization, "config", "odometry_trust_filter.yaml")
     amcl_params = os.path.join(
         localization, "config", "gpu_amcl_cpp_params.yaml")
     amcl_iros_params = os.path.join(localization, "config", "amcl_iros.yaml")
@@ -49,7 +48,7 @@ def generate_launch_description():
 
     required_files = (
         map_path, trajectory_path, mpc_params, sensor_odom_params,
-        ekf_params, amcl_params, amcl_iros_params, actuator_params,
+        amcl_params, amcl_iros_params, actuator_params,
     )
     missing = [path for path in required_files if not os.path.isfile(path)]
     if missing:
@@ -77,13 +76,12 @@ def generate_launch_description():
     )
     sensor_odom = odometry_node(
         [sensor_odom_params, {"publish_tf": False}], **quiet_node)
-    ekf, map_server, map_lifecycle, amcl = localization_nodes(
-        map_path, [ekf_params], [
+    map_server, map_lifecycle, amcl = localization_nodes(
+        map_path, [
             amcl_params,
             amcl_iros_params,
             {
                 "global_heading_trajectory_file": trajectory_path,
-                "odom_topic": "/ekf_odom",
                 "global_initialization": True,
                 "global_pose_max_track_distance_m": 0.65,
                 # Keep the IROS spawn prior from amcl_iros.yaml.
@@ -145,7 +143,6 @@ def generate_launch_description():
             target_action=pose_gate, on_exit=on_pose_ready)),
         bridge,
         sensor_odom,
-        ekf,
         map_server,
         map_lifecycle,
         actuator,

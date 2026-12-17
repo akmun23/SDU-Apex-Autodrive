@@ -26,7 +26,7 @@ namespace gpu_amcl_cpp {
 
 /** GPU particle-filter localization from scans and odometry.
  * Publishes map poses, particles and the map->odom correction from timestamp-
- * aligned local odometry. The local EKF does not consume AMCL output. */
+ * aligned local odometry. */
 class AmclNode : public rclcpp::Node {
 public:
     explicit AmclNode(const rclcpp::NodeOptions& options = rclcpp::NodeOptions());

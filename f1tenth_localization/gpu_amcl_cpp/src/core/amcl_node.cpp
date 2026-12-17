@@ -2385,8 +2385,7 @@ void AmclNode::publish_pose(const PoseEstimate& est, const rclcpp::Time& stamp) 
 
     pose_pub_->publish(pose_msg);
 
-    // Keep AMCL independent from the local EKF. The local odometry remains
-    // odom->base_link; AMCL supplies only the global map->odom correction.
+    // Sensor odometry owns odom->base_link. AMCL supplies map->odom.
     // The odom history is already timestamped for scan alignment, so use the
     // same interpolation rule here instead of pairing unrelated callbacks.
     double odom_x = prev_x_;
@@ -2436,8 +2435,7 @@ void AmclNode::publish_current_map_pose(
         return;
     }
 
-    // The EKF output covariance is cumulative in its local odom epoch. Use it
-    // as the lower bound for propagated map-pose uncertainty. Configured
+    // Use sensor-odometry covariance as the floor for map-pose uncertainty. Configured
     // process rates are used only when the incoming covariance is unusable.
     Eigen::Matrix3d odom_covariance = Eigen::Matrix3d::Zero();
     odom_covariance(0, 0) = odom_msg.pose.covariance[0];

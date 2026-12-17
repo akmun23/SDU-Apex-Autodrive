@@ -21,11 +21,7 @@ def actuator_node(parameters, **options):
                 parameters=parameters, **options)
 
 
-def localization_nodes(map_path, ekf_parameters, amcl_parameters, *,
-                       amcl_remappings=None, **options):
-    ekf = Node(package="f1tenth_localization", executable="ekf_localization_node",
-               name="ekf_localization", output="screen", parameters=ekf_parameters,
-               **options)
+def localization_nodes(map_path, amcl_parameters, *, amcl_remappings=None, **options):
     map_server = LifecycleNode(package="nav2_map_server", executable="map_server",
                                name="map_server", namespace="", output="screen",
                                parameters=[{"yaml_filename": map_path}], **options)
@@ -37,7 +33,7 @@ def localization_nodes(map_path, ekf_parameters, amcl_parameters, *,
     amcl = Node(package="f1tenth_localization", executable="gpu_amcl_cpp_node",
                 name="gpu_amcl_cpp", output="screen", parameters=amcl_parameters,
                 **remaps, **options)
-    return ekf, map_server, lifecycle, amcl
+    return map_server, lifecycle, amcl
 
 
 def mpc_container(parameters, cpu_prefix, **options):
