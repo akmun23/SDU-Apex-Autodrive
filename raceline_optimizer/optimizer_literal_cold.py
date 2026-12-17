@@ -249,10 +249,11 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
         record('direct_sidecar_promoted',saved)
         return True
 
-    def start_sidecar(old,proof,road,wide_target):
+    def start_sidecar(old,proof,road,wide_target,foreground,*,depth=0):
         from optimizer_margin_lane import FloorLaneRequest
         nonlocal side_verified
-        goal=sum(old.ticks)-40
+        step=1 if depth else 40
+        goal=sum(old.ticks)-step
         warm=advance(np.column_stack((old.knots[:-1],old.commands)),old.ticks,goal,lim)
         if warm is None:return
         seed_q,ticks=warm
@@ -260,8 +261,9 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
         if sum(ticks)!=goal:raise ValueError('direct sidecar changed requested clock')
         origin=trace_identity(proof)
         identity,name=direct_draft_spec(plant.digest,authority.map_digest,authority.route.sha256,origin,ticks)
-        context=dict(family='direct-sidecar',parent=origin,cut_ms=40,target_ms=goal,
-                     foreground_target_ms=wide_target,fingerprint=identity.fingerprint)
+        context=dict(family='direct-sidecar',parent=origin,cut_ms=step,target_ms=goal,
+                     foreground_target_ms=wide_target,fingerprint=identity.fingerprint,
+                     chain_depth=depth)
 
         def persist(q):
             if q is None:return
@@ -279,6 +281,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
             q=result.get('q',result.get('draft'))
             info=result.get('info',{})
             status=kind if kind!='result' else info['solver']
+            next_parent=None
             try:
                 actual=result.get('ticks')
                 if kind=='result' and (not isinstance(actual,tuple) or actual!=ticks):
@@ -303,8 +306,11 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                         if side_verified is None or sum(side_verified[0].ticks)>goal:
                             side_verified=(witness,checked,saved)
                         status='verified'
+                        next_parent=(witness,checked)
                         record('verified_direct_sidecar',dict(context,proof_seconds=paid()-started,**saved))
-                    elif info['solver']=='proof reserve' or paid()>=budget_s:
+                    elif depth or info['solver']=='proof reserve' or paid()>=budget_s:
+                        # Preserve this branch under its own verified parent
+                        # if the foreground later wins or reaches the budget.
                         persist(q)
                 else:
                     persist(q)
@@ -316,6 +322,13 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 record('direct_sidecar_refused',dict(context,reason=str(exc)))
             record('direct_sidecar_terminal',dict(context,outcome=status,seconds=result.get('seconds'),
                                                    reason=result.get('error')))
+            # collect() releases the completed lane before this callback.
+            # Continue only this foreground's live chain, and only from a
+            # candidate that just passed the full proof and was archived.
+            if next_parent is not None and foreground.live and budget_s-paid()>2.:
+                try:start_sidecar(*next_parent,road,wide_target,foreground,depth=depth+1)
+                except (ValueError,RuntimeError,OSError) as exc:
+                    record('direct_sidecar_refused',dict(context,next_target_ms=goal-1,reason=str(exc)))
 
         request=FloorLaneRequest(str(plant.library),ticks,seed_q,grid.free,grid.resolution,
                                  grid.origin,grid.yaw,BODY_LIMITS,authority.route.gates,road.winding,
@@ -507,18 +520,20 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 opts=dict(try_qualify=check_direct) if parent is not None and cut==1 else {}
                 if draft_spec is not None:opts['remember']=remember_direct
                 sidecar_dispatched=False
+                foreground=SimpleNamespace(live=True)
                 def observe_sidecar(iteration,defect,clearance):
                     nonlocal can_sidecar,sidecar_dispatched
                     if floor_lane.direct_busy:floor_lane.collect()
                     if can_sidecar and iteration>=128 and defect>16.*TOL and budget_s-paid()>2.:
                         can_sidecar=False
-                        try:sidecar_dispatched=bool(start_sidecar(accepted_witness,accepted_proof,road,target))
+                        try:sidecar_dispatched=bool(start_sidecar(accepted_witness,accepted_proof,road,target,foreground))
                         except (ValueError,RuntimeError,OSError) as exc:
                             record('direct_sidecar_refused',dict(target_ms=target+40,reason=str(exc)))
                 if can_sidecar or (floor_lane is not None and floor_lane.direct_busy):
                     opts['observe']=observe_sidecar
                 try:
-                    q,info=projection(z,k,road,poll,reserve=lambda:budget_s-paid()<=2.,**opts)
+                    try:q,info=projection(z,k,road,poll,reserve=lambda:budget_s-paid()<=2.,**opts)
+                    finally:foreground.live=False
                     proof_start=paid()
                     row=dict(target_ms=target,cut_ms=cut,**info)
                     if tried_early:row['early_joint_seconds']=early_seconds
