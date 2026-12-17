@@ -8,7 +8,7 @@ export const componentIcons = {
   mpc: 'activity', localization: 'route', planning: 'map', control: 'sliders', bridge: 'link',
   msgs: 'layers', optimizer: 'route', studio: 'overview', simulation: 'play', analysis: 'activity', tests: 'check',
   docs: 'book', docker: 'docker',
-  third_party: 'box',
+  reference: 'box',
 };
 export const languageColors = { 'C++': 1, Python: 2, JavaScript: 3, 'C#': 4, YAML: 5, CUDA: 6, Markdown: 7 };
 

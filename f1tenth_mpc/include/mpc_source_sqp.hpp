@@ -31,7 +31,7 @@ inline constexpr int kState = kPhysical + 3;
 // Core coordinates carry the second-order model: forward speed, lateral speed,
 // yaw rate, steering rack, tracking error, heading error and progress. First
 // derivatives carry the full state. Wheel, body and suspension coordinates
-// relax within one stage; see docs/mpc.md#derivative-cost-and-convergence.
+// relax within one stage; see docs/architecture.md#derivative-cost-and-convergence.
 enum CoreState { kU, kV, kR, kRack, kEy, kEpsi, kS, kCore };
 inline constexpr int kCoreIndex[kCore] = {
     UNITY_SOURCE_U, UNITY_SOURCE_V, UNITY_SOURCE_YAW_RATE,

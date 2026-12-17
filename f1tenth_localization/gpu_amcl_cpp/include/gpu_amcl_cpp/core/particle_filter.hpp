@@ -209,10 +209,6 @@ public:
     /// Prediction step: propagate particles by odom delta.
     void predict(float dx, float dy, float dtheta);
 
-    /// Update step: compute particle weights from a new scan and resample.
-    void update(const float* ranges, int num_ranges,
-                float angle_min, float angle_inc);
-
     /// Compute normalized particle weights from a new scan, without resampling.
     bool update_weights(const float* ranges, int num_ranges,
                         float angle_min, float angle_inc);
@@ -243,19 +239,14 @@ public:
         double* cluster_weight_out = nullptr,
         double* second_cluster_weight_out = nullptr);
 
-    /// Download particles to host for visualisation.
-    void get_particles(std::vector<float>& particles);
-
-    /// Download particles + weights to host.
-    void get_particles(std::vector<float>& particles,
-                       std::vector<float>& weights);
+    /// Download particles and, for the weighted diagnostic cloud, normalized weights.
+    void get_particles(std::vector<float>& particles, std::vector<float>* weights = nullptr);
 
     /// Current number of active particles.
     int num_particles() const { return n_; }
 
-    /// Expose sub-models for runtime tuning.
+    /// Adjust slip-dependent prediction noise at runtime.
     MotionModel& motion_model() { return motion_; }
-    SensorModel& sensor_model() { return sensor_; }
     const Config& config() const { return cfg_; }
     const KldDiagnostics& kld_diagnostics() const { return last_kld_diag_; }
     const TransferDiagnostics& transfer_diagnostics() const { return last_transfer_diag_; }

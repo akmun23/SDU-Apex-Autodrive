@@ -19,7 +19,7 @@ export function neighbours(docs, path) {
 }
 
 export function startDocument(docs) {
-  return (docs.find(({ path }) => path === 'docs/architecture.md') ?? docs.find(({ path }) => path === 'README.md') ?? docs[0])?.path ?? '';
+  return (docs.find(({ path }) => path === 'docs/workflows.md') ?? docs.find(({ path }) => path === 'docs/architecture.md') ?? docs.find(({ path }) => path === 'README.md') ?? docs[0])?.path ?? '';
 }
 
 // Headings down to level 3, indented relative to the shallowest level present.

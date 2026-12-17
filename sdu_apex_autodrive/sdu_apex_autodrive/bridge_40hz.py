@@ -164,12 +164,8 @@ _bridge_request_sequence = 0
 _pending_requests: deque[
     tuple[Any, int, Semaphore | None, int, int, dict[str, str], int | None]
 ] = deque()
-_pending_request_started_ns: int | None = None
 _first_request_sent = False
-_first_valid_packet = False
-_valid_packet_count = 0
 _bootstrap_packet_seen = Event()
-_last_packet_arrival_ns: int | None = None
 _active_request_stamp: Any = None
 _active_packet_stamp: Any = None
 _active_request_monotonic_ns: int | None = None
@@ -183,7 +179,6 @@ _active_request_slot_pool: Semaphore | None = None
 _command_listener_stop = threading.Event()
 _command_listener_thread: threading.Thread | None = None
 _command_listener_executor: Any = None
-_command_listener_node: Any = None
 
 _packet_timing_lock = Semaphore()
 _packet_handler_lock = Semaphore(1)
@@ -194,7 +189,6 @@ _timing_fault_detail_publisher: Any = None
 _packet_sequence = 0
 _packet_contract_installed = False
 _timing_fault = False
-_timing_fault_reason = ""
 _shutdown_requested = False
 
 # Unity can emit one startup packet before its LiDAR range buffer has been
@@ -347,7 +341,7 @@ def _set_pending_request(
         command: dict[str, str],
         steering_update_monotonic_ns: int | None) -> Any | None:
     """Record one request boundary for FIFO response association."""
-    global _pending_request_started_ns, _first_request_sent
+    global _first_request_sent
     request_ns = time.monotonic_ns()
     with _pending_request_lock:
         if (not _client_connected.is_set() or
@@ -356,19 +350,15 @@ def _set_pending_request(
         _pending_requests.append((_copy_stamp(stamp), request_ns, None,
                                   generation, request_sequence, dict(command),
                                   steering_update_monotonic_ns))
-        _pending_request_started_ns = _pending_requests[0][1]
         _first_request_sent = True
     return _copy_stamp(stamp)
 
 
 def _discard_pending_request() -> None:
     """Remove the newest request context when sending the request failed."""
-    global _pending_request_started_ns
     with _pending_request_lock:
         if _pending_requests:
             _pending_requests.pop()
-        _pending_request_started_ns = (
-            _pending_requests[0][1] if _pending_requests else None)
 
 
 def _next_request_sequence() -> int:
@@ -386,9 +376,7 @@ def _reset_request_pipeline() -> None:
     the new connection generation.
     """
     global _connection_generation
-    global _pending_request_started_ns
-    global _first_request_sent, _first_valid_packet, _valid_packet_count
-    global _last_packet_arrival_ns
+    global _first_request_sent
     global _active_request_stamp, _active_packet_stamp
     global _active_request_monotonic_ns, _active_packet_arrival_ns
     global _active_request_sequence, _active_command
@@ -398,11 +386,7 @@ def _reset_request_pipeline() -> None:
     with _pending_request_lock:
         _connection_generation += 1
         _pending_requests.clear()
-        _pending_request_started_ns = None
         _first_request_sent = False
-        _first_valid_packet = False
-        _valid_packet_count = 0
-        _last_packet_arrival_ns = None
         _active_request_stamp = None
         _active_packet_stamp = None
         _active_request_monotonic_ns = None
@@ -429,7 +413,7 @@ def _finish_packet() -> None:
     global _active_request_sequence, _active_command
     global _active_steering_update_monotonic_ns
     global _active_simulator_packet
-    global _active_request_slot_pool, _pending_request_started_ns
+    global _active_request_slot_pool
     with _packet_stamp_lock:
         _packet_stamp = None
     with _pending_request_lock:
@@ -443,8 +427,6 @@ def _finish_packet() -> None:
         _active_steering_update_monotonic_ns = None
         _active_simulator_packet = {}
         _active_request_slot_pool = None
-        _pending_request_started_ns = (
-            _pending_requests[0][1] if _pending_requests else None)
     if slot_pool is not None:
         slot_pool.release()
 
@@ -548,7 +530,7 @@ def _publish_packet_actuator_feedback(stamp: Any, data: dict[str, Any]) -> None:
 
 def _trigger_timing_fault(reason: str) -> None:
     """Fail closed when the native 40 Hz source contract is broken."""
-    global _timing_fault, _timing_fault_reason
+    global _timing_fault
     global _timing_fault_detail_publisher
     # An already-buffered Socket.IO response can arrive after orderly ROS
     # teardown has cleared the request FIFO. That is not a source-timing
@@ -559,7 +541,6 @@ def _trigger_timing_fault(reason: str) -> None:
         if _timing_fault:
             return
         _timing_fault = True
-        _timing_fault_reason = reason
     with _command_lock:
         _request_commands.clear()
     _stop_sender.set()
@@ -618,7 +599,6 @@ def _on_reset_command(message: Bool) -> None:
     still releases it immediately.
     """
     global _reset_level, _reset_deadline_monotonic
-    global _first_valid_packet, _last_packet_arrival_ns, _valid_packet_count
     next_level = bool(message.data)
     with _command_lock:
         changed = next_level != _reset_level
@@ -629,13 +609,6 @@ def _on_reset_command(message: Bool) -> None:
             _request_commands.clear()
             if _dev_command_delay_buffer is not None:
                 _dev_command_delay_buffer.clear()
-    if changed and next_level:
-        # Do not publish packets while reset is asserted. The first matched
-        # packet after release starts a fresh request-time epoch.
-        with _pending_request_lock:
-            _first_valid_packet = False
-            _last_packet_arrival_ns = None
-            _valid_packet_count = 0
     if changed:
         print(
             f"[autodrive_bridge_40hz] reset ROS callback: {next_level}",
@@ -707,7 +680,6 @@ def _capture_competition_packet(data: Any) -> bool:
     global _active_request_sequence, _active_command
     global _active_steering_update_monotonic_ns
     global _active_simulator_packet, _active_request_slot_pool
-    global _pending_request_started_ns
 
     if not isinstance(data, dict):
         _trigger_timing_fault("non-dictionary simulator packet")
@@ -757,8 +729,6 @@ def _capture_competition_packet(data: Any) -> bool:
         _stats.last_response_ns = arrival_ns
         (request_stamp, request_ns, slot_pool, _, request_sequence,
          command, steering_update_monotonic_ns) = _pending_requests.popleft()
-        _pending_request_started_ns = (
-            _pending_requests[0][1] if _pending_requests else None)
         _active_request_slot_pool = slot_pool
         _active_request_stamp = request_stamp
         _active_packet_stamp = receive_stamp
@@ -771,27 +741,10 @@ def _capture_competition_packet(data: Any) -> bool:
     return True
 
 
-def _validate_received_packet() -> bool:
-    """Validate local transport cadence without requiring simulator metadata."""
-    global _first_valid_packet, _valid_packet_count, _last_packet_arrival_ns
-    with _pending_request_lock:
-        arrival_ns = _active_packet_arrival_ns
-    if arrival_ns is None:
-        # The packet was already timestamped at callback entry; keep a host
-        # receive-time fallback instead of converting missing diagnostics into
-        # a fatal timing gate.
-        arrival_ns = time.monotonic_ns()
-
+def _reset_active() -> bool:
+    """Suppress matched packet publication while the development reset is held."""
     with _command_lock:
-        reset_active = _reset_level
-    if reset_active:
-        return False
-
-    with _pending_request_lock:
-        _last_packet_arrival_ns = arrival_ns
-        _first_valid_packet = True
-        _valid_packet_count += 1
-    return True
+        return _reset_level
 
 
 def _parse_command_float(command: dict[str, str], key: str) -> float | None:
@@ -1030,7 +983,7 @@ def _install_packet_contract() -> None:
                 return None
             if not _capture_competition_packet(data):
                 return None
-            if not _validate_received_packet():
+            if _reset_active():
                 return None
             if isinstance(data, dict):
                 # The official bridge accesses this key unconditionally.
@@ -1202,7 +1155,7 @@ def _update_drive_command(message: Any) -> None:
 
 def _run_command_listener() -> None:
     """Receive atomic actuator command pairs separately from the numeric decoder."""
-    global _command_listener_executor, _command_listener_node
+    global _command_listener_executor
     while not _command_listener_stop.is_set():
         if not rclpy.ok():
             time.sleep(0.01)
@@ -1232,7 +1185,6 @@ def _run_command_listener() -> None:
                 )
             executor = rclpy.executors.SingleThreadedExecutor()
             executor.add_node(node)
-            _command_listener_node = node
             _command_listener_executor = executor
             executor.spin()
             executor.shutdown()
@@ -1248,7 +1200,6 @@ def _run_command_listener() -> None:
             return
         finally:
             _command_listener_executor = None
-            _command_listener_node = None
 
 
 def _handle_shutdown_signal(signum: int, _frame: Any) -> None:

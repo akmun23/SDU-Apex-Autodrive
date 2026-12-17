@@ -99,11 +99,6 @@ void integrate_pose(
 
 }  // namespace
 
-OdometryObserverConfig deployment_observer_config()
-{
-  return {};
-}
-
 OdometryObserver::OdometryObserver(OdometryObserverConfig config)
 : config_(config)
 {
@@ -122,35 +117,9 @@ OdometryObserver::OdometryObserver(OdometryObserverConfig config)
   }
 }
 
-void OdometryObserver::reset() noexcept
-{
-  initialized_ = false;
-  previous_stamp_s_ = 0.0;
-  previous_measurement_stamp_s_ = 0.0;
-  previous_yaw_rad_ = 0.0;
-  previous_encoder_left_angle_rad_ = 0.0;
-  previous_encoder_right_angle_rad_ = 0.0;
-  previous_physx_wheel_encoder_angle_prediction_rad_.fill(0.0);
-  physx_pose_origin_x_m_ = 0.0;
-  physx_pose_origin_y_m_ = 0.0;
-  body_u_mps_ = 0.0;
-  body_v_com_mps_ = 0.0;
-  body_v_mps_ = 0.0;
-  horizontal_u_mps_ = 0.0;
-  horizontal_v_mps_ = 0.0;
-  x_m_ = 0.0;
-  y_m_ = 0.0;
-  last_ = {};
-}
-
-OdometryEstimate OdometryObserver::current_estimate() const noexcept
-{
-  return last_;
-}
-
 OdometryEstimate OdometryObserver::predict(const OdometryObservation & observation)
 {
-  if (!initialized_) return current_estimate();
+  if (!initialized_) return last_;
   // Prediction uses only plant fields; invalid sensor values never enter the estimate.
   auto predicted = observation;
   predicted.left_angle_rad = previous_encoder_left_angle_rad_;
@@ -163,14 +132,14 @@ OdometryEstimate OdometryObserver::predict(const OdometryObservation & observati
   predicted.roll_rate_radps = observation.physx_state[10];
   predicted.pitch_rad = observation.physx_state[11];
   predicted.pitch_rate_radps = observation.physx_state[12];
-  if (!all_finite(predicted)) return current_estimate();
+  if (!all_finite(predicted)) return last_;
   const double dt_s = predicted.stamp_s - previous_stamp_s_;
-  if (!(dt_s > 0.0) || !std::isfinite(dt_s)) return current_estimate();
+  if (!(dt_s > 0.0) || !std::isfinite(dt_s)) return last_;
   const double sr = std::sin(predicted.roll_rad);
   const double cr = std::cos(predicted.roll_rad);
   const double sp = std::sin(predicted.pitch_rad);
   const double cp = std::cos(predicted.pitch_rad);
-  if (std::abs(cp * cr) < 1.0e-8) return current_estimate();
+  if (std::abs(cp * cr) < 1.0e-8) return last_;
   const double u = predicted.physx_forward_velocity_mps;
   const double v_com = predicted.physx_lateral_velocity_com_mps;
   const double v_rear = v_com - predicted.yaw_rate_radps * config_.imu_reference_forward_m;
@@ -230,14 +199,14 @@ OdometryEstimate OdometryObserver::update(
 {
   if (freshness != MotionFreshness::Fresh) return predict(observation);
   if (!all_finite(observation)) {
-    return current_estimate();
+    return last_;
   }
 
   const double sr = std::sin(observation.roll_rad);
   const double cr = std::cos(observation.roll_rad);
   const double sp = std::sin(observation.pitch_rad);
   const double cp = std::cos(observation.pitch_rad);
-  if (std::abs(cp * cr) < 1.0e-8) return current_estimate();
+  if (std::abs(cp * cr) < 1.0e-8) return last_;
   const auto horizontal_velocity = [&](double u, double v_com) {
       // Source plant heave is world vertical speed, while u/v are body-frame
       // COM components. Recover body w, transport velocity to the rear axle,
@@ -321,11 +290,11 @@ OdometryEstimate OdometryObserver::update(
 
   const double measured_dt_s = observation.stamp_s - previous_measurement_stamp_s_;
   if (!(measured_dt_s > 0.0) || !std::isfinite(measured_dt_s)) {
-    return current_estimate();
+    return last_;
   }
   const double dt_s = measured_dt_s;
   const double estimate_dt_s = observation.stamp_s - previous_stamp_s_;
-  if (!(estimate_dt_s > 0.0) || !std::isfinite(estimate_dt_s)) return current_estimate();
+  if (!(estimate_dt_s > 0.0) || !std::isfinite(estimate_dt_s)) return last_;
   const double pose_dt_s = estimate_dt_s;
 
   const double left_delta = observation.left_angle_rad -

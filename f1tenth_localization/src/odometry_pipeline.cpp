@@ -90,9 +90,6 @@ OdometryPipelineStep OdometryPipeline::step(
   observation.steering_feedback_rad = steering_feedback_rad;
   observation.throttle_feedback = throttle_feedback_norm;
   observation.actuator_feedback_valid = true;
-  observation.steering_command_normalized = steering_command_norm;
-  observation.throttle_command_normalized = throttle_command_norm;
-  observation.actuator_command_valid = true;
   observation.physx_forward_velocity_mps = plant_.state[0];
   observation.physx_lateral_velocity_com_mps = plant_.state[1];
   observation.physx_yaw_rate_radps = plant_.state[2];

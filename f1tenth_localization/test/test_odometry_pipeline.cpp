@@ -23,7 +23,7 @@ SensorPacket moving_packet()
 
 TEST(OdometryPipeline, RequestGapIntegratesHeldCommandAndRepeatWithoutCorrection)
 {
-  OdometryPipeline pipeline(deployment_observer_config());
+  OdometryPipeline pipeline{OdometryObserverConfig{}};
   auto packet = moving_packet();
   ASSERT_TRUE(pipeline.step(packet, .3, .6, .1, .6).estimate.valid);
 
@@ -46,7 +46,7 @@ TEST(OdometryPipeline, RequestGapIntegratesHeldCommandAndRepeatWithoutCorrection
 
 TEST(OdometryPipeline, ConstantStandstillRemainsFiniteAndCanStart)
 {
-  OdometryPipeline pipeline(deployment_observer_config());
+  OdometryPipeline pipeline{OdometryObserverConfig{}};
   SensorPacket packet;
   packet.stamp_ns = 1'000'000'000;
   packet.have_left = packet.have_right = packet.have_imu = true;

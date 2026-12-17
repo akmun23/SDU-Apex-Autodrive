@@ -28,5 +28,5 @@ studio-data
 # Simulator source references are development material only;
 # runtime packages build from the ROS/C++ sources, so keep them out of the
 # Docker build context.
-third_party
+reference
 

@@ -2601,7 +2601,7 @@ void AmclNode::publish_pre_resample_weighted_cloud(const rclcpp::Time& stamp) {
 
     std::vector<float> particles;
     std::vector<float> weights;
-    pf_.get_particles(particles, weights);
+    pf_.get_particles(particles, &weights);
 
     const int np = static_cast<int>(weights.size());
     auto cloud = sensor_msgs::msg::PointCloud2();

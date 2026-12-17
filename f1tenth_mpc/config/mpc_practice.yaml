@@ -27,7 +27,7 @@
     weight_u: 65.0
     # Corner-entry overspeed demands braking from saturated front tires.
     # Curvature raises overspeed, position and heading weights; see
-    # docs/mpc.md#problem-formulation.
+    # docs/architecture.md#problem-formulation.
     weight_u_overspeed: 40.0
     overspeed_curvature_gain_m: 0.5
     underspeed_curvature_gain_m: 0.6

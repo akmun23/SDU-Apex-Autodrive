@@ -80,10 +80,10 @@ def test_bridge_keeps_usable_plan_through_missed_cycle_and_brakes_at_expiry():
 def test_documented_repository_paths_exist():
     files = subprocess.check_output(['git', 'ls-files', '-z', '*.md'], cwd=ROOT, text=True)
     missing = []
-    code = r'`((?:tools|simulation|analysis|tests|docs|f1tenth_[a-z]+|sdu_apex_[a-z]+|raceline_optimizer|third_party|docker|config)/[A-Za-z0-9_./-]+)`'
+    code = r'`((?:tools|simulation|analysis|tests|docs|f1tenth_[a-z]+|sdu_apex_[a-z]+|raceline_optimizer|reference|docker|config)/[A-Za-z0-9_./-]+)`'
     for name in filter(None, files.split('\0')):
         doc = ROOT / name
-        if name.startswith('third_party/') or not doc.is_file():
+        if name.startswith('reference/') or not doc.is_file():
             continue
         text = doc.read_text()
         targets = {doc.parent / ref.split('#')[0] for ref in re.findall(r'\]\(([^)\s]+)\)', text)

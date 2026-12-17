@@ -1,8 +1,6 @@
 # Development
 
-Use [Apex Studio](studio.md) for the desktop workflow,
-[the optimizer guide](raceline-native-practice.md) for Python setup and lap searches,
-and [trials](trials.md) to drive in Unity and record results.
+Use the [workflow guide](workflows.md) to start Studio, search or run a trial.
 
 ## Build and test
 
@@ -22,7 +20,7 @@ Set `SDU_APEX_MPC_NATIVE_TUNING=ON` to tune for the build CPU and
 `SDU_APEX_MPC_LTO` to control link-time optimization.
 `SDU_APEX_MPC_HORIZON` sets the number of 25 ms stages at compile time.
 
-From the repository root, activate the [optimizer environment](raceline-native-practice.md#python-setup)
+From the repository root, activate the [optimizer environment](workflows.md#start-studio)
 and run the Python and Node.js checks.
 
 ```bash
@@ -77,15 +75,23 @@ source-plant runs, `--tune` for weight comparisons, and `--profiles` to
 choose `ideal,batch,640,1280`. Keep seeds paired across comparisons. Set
 `--drive-overrides '{"wall_clock":true}'` to apply the actual cycle deadline.
 Compare paired timing and clearance in the bench, then evaluate candidate
-weights on [Unity trials](trials.md).
+weights on [Unity trials](workflows.md#run-a-closed-loop-trial).
 
 ## State-error replay
 
 For frozen odometry comparisons, build `unity_source_plant_eval`
 and use [compare_mpc_state_to_recorded_truth.py](../analysis/trials/compare_mpc_state_to_recorded_truth.py) with the
-reference, map, fitted world-to-map transform and plant library. The
-[estimator hairpin gate](trials.md#estimator-hairpin-gate) gives the IROS run
-and scoring commands.
+reference, map, fitted world-to-map transform and plant library. For the IROS estimator gate, run two separate 11-lap batch trials, then score
+ten flying laps each. Export `RUN/analysis` before scoring:
+
+```bash
+python3 analysis/trials/compare_mpc_state_to_recorded_truth.py RUN1 RUN2 \
+  --trajectory f1tenth_planning/trajectories/competition/raceline.csv \
+  --hairpin-gate --output /tmp/iros-hairpin-gate.json
+```
+
+The scorer applies the configured 14–20.5 m window and clearance criteria; use
+the report to distinguish a failed check from missing lap or state evidence.
 
 For a SQLite trial, export `RUN/analysis` with `summarize_trial.py`, then run
 [inspect_sqlite_state_gaps.py](../analysis/trials/inspect_sqlite_state_gaps.py)

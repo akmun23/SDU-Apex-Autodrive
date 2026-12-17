@@ -265,14 +265,14 @@ test('profile charts line up with geometry, brake spans and the comparison grid'
 });
 
 test('links resolve relative to the document and stay inside the repository', () => {
-  assert.deepEqual(resolveLink('docs/mpc.md', 'localization.md#amcl'), { kind: 'doc', path: 'docs/localization.md', href: '#/docs?path=docs%2Flocalization.md&anchor=amcl' });
-  assert.deepEqual(resolveLink('docs/mpc.md', '../f1tenth_mpc/src/a.cpp'), { kind: 'file', path: 'f1tenth_mpc/src/a.cpp', href: '#/repo/file?path=f1tenth_mpc%2Fsrc%2Fa.cpp' });
+  assert.deepEqual(resolveLink('docs/workflows.md', 'architecture.md#localization'), { kind: 'doc', path: 'docs/architecture.md', href: '#/docs?path=docs%2Farchitecture.md&anchor=localization' });
+  assert.deepEqual(resolveLink('docs/workflows.md', '../f1tenth_mpc/src/a.cpp'), { kind: 'file', path: 'f1tenth_mpc/src/a.cpp', href: '#/repo/file?path=f1tenth_mpc%2Fsrc%2Fa.cpp' });
   assert.deepEqual(resolveLink('README.md', '#results'), { kind: 'anchor', anchor: 'results' });
   assert.deepEqual(resolveLink('README.md', 'https://example.org/x'), { kind: 'external', href: 'https://example.org/x' });
   assert.equal(resolveLink('README.md', '../outside.md'), null);
   assert.equal(resolveLink('README.md', 'mailto:a@b.c'), null);
-  assert.equal(imageSource('docs/mpc.md', 'images/a b.png'), '/api/repo/raw?path=docs%2Fimages%2Fa%20b.png');
-  assert.equal(imageSource('docs/mpc.md', 'https://x/y.png'), null);
+  assert.equal(imageSource('docs/workflows.md', 'images/a b.png'), '/api/repo/raw?path=docs%2Fimages%2Fa%20b.png');
+  assert.equal(imageSource('docs/workflows.md', 'https://x/y.png'), null);
 });
 
 test('matches required and optional hash route segments', () => {

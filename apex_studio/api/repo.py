@@ -25,33 +25,33 @@ from ..server import Request, Response, Router, StudioServer
 ARCHITECTURE = Path(__file__).resolve().parent.parent / "data/architecture.json"
 COMPONENTS = (
     ("mpc", "Model predictive control", "f1tenth_mpc", "ros",
-     "Tracks a reference raceline with sequential quadratic programming.", ("C++", "ROS 2"), ("config/mpc_competition.yaml", "CMakeLists.txt"), ("docs/mpc.md",), ("planning", "localization", "bridge")),
+     "Tracks a reference raceline with sequential quadratic programming.", ("C++", "ROS 2"), ("config/mpc_competition.yaml", "CMakeLists.txt"), ("docs/architecture.md",), ("planning", "localization", "bridge")),
     ("localization", "Localization", "f1tenth_localization", "ros",
      "Estimates vehicle pose with odometry, an EKF, and CUDA AMCL.", ("C++", "CUDA", "ROS 2"), ("CMakeLists.txt",), ("docs/architecture.md",), ("planning", "bridge")),
     ("planning", "Planning", "f1tenth_planning", "ros",
      "Owns track maps, reference racelines, and map conversion utilities.", ("ROS 2", "YAML", "CSV"),
      ("maps/practice.yaml", "map_tools/clean_ros_occupancy_map.py", "trajectories/competition/raceline.csv"),
-     ("docs/mapping.md",), ("mpc", "optimizer", "simulation")),
+     ("docs/workflows.md",), ("mpc", "optimizer", "simulation")),
     ("control", "Follow-the-gap", "f1tenth_control", "ros",
-     "Steers through open LiDAR gaps during mapping runs.", ("C++", "ROS 2"), ("config/ftg_mapping.yaml", "CMakeLists.txt"), ("docs/mapping.md",), ("bridge",)),
+     "Steers through open LiDAR gaps during mapping runs.", ("C++", "ROS 2"), ("config/ftg_mapping.yaml", "CMakeLists.txt"), ("docs/workflows.md",), ("bridge",)),
     ("bridge", "Runtime bridge", "sdu_apex_autodrive", "ros",
      "Connects simulator transport, actuator commands, and ROS 2 launch profiles.", ("Python", "ROS 2"), ("launch/competition.launch.py", "config/actuator_interface.yaml"), ("docs/architecture.md",), ("msgs", "mpc", "localization")),
     ("msgs", "ROS interfaces", "sdu_apex_msgs", "ros",
      "Defines the message contracts for the driving stack.", ("ROS 2",), ("CMakeLists.txt", "package.xml"), (), ("bridge", "mpc")),
     ("optimizer", "Raceline optimizer", "raceline_optimizer", "offline",
      "Searches for faster laps from a map or witness and verifies them by 1 ms replay.", ("Python", "C++", "CasADi"),
-     ("optimizer_literal_cold.py",), ("docs/raceline-native-practice.md", "docs/studio.md"), ("planning", "studio")),
+     ("optimizer_literal_cold.py",), ("docs/workflows.md",), ("planning", "studio")),
     ("studio", "Apex Studio", "apex_studio", "offline",
      "Runs Unity trials and optimizer searches, inspects recordings and explores the repository.",
-     ("Python", "JavaScript", "CSS"), ("__main__.py", "web/index.html"), ("docs/studio.md",), ("simulation", "analysis", "docs")),
+     ("Python", "JavaScript", "CSS"), ("__main__.py", "web/index.html"), ("docs/workflows.md",), ("simulation", "analysis", "docs")),
     ("simulation", "Simulation workflows", "simulation", "offline",
      "Starts Unity trials and mapping runs, tunes controllers, and measures transport.",
      ("Python", "Shell", "ROS 2"), ("trials/run_closed_loop_trial.sh", "mapping/run_unity_mapping.sh"),
-     ("docs/trials.md", "docs/mapping.md"), ("studio", "planning", "docker", "analysis")),
+     ("docs/workflows.md",), ("studio", "planning", "docker", "analysis")),
     ("analysis", "Trial analysis", "analysis", "offline",
      "Reads trial recordings and produces controller metrics and reports.",
      ("Python", "ROS 2"), ("trials/analyze_trial_rosbag.py", "trials/export_trial_performance_report.py"),
-     ("docs/trials.md",), ("simulation", "mpc", "studio")),
+     ("docs/workflows.md",), ("simulation", "mpc", "studio")),
     ("tests", "Workflow tests", "tests", "offline",
      "Tests the command-line workflows that connect the repository components.",
      ("Python",), ("workflows/test_cli_workflows.py",), ("docs/development.md",), ("simulation", "analysis", "studio")),
@@ -61,10 +61,10 @@ COMPONENTS = (
     ("docker", "Docker runtime", "docker", "data",
      "Owns host Docker setup and the container entry points for development and competition.",
      ("Shell", "ROS 2"), ("development_entrypoint.sh", "competition_entrypoint.sh", "competition/launch_competition_controller.sh"),
-     ("docs/trials.md",), ("bridge", "simulation")),
-    ("third_party", "Third-party sources", "third_party", "data",
-     "Provides reference sources for the AutoDRIVE Unity simulator.", ("C#", "Unity"),
-     ("autodrive-unity-source",), ("third_party/autodrive-unity-source/README.md",), ("simulation",)),
+     ("docs/workflows.md",), ("bridge", "simulation")),
+    ("reference", "Unity model reference", "reference", "data",
+     "Preserves the upstream AutoDRIVE Unity subset used to derive the vehicle model.", ("C#", "Unity"),
+     ("autodrive-unity-source",), ("reference/autodrive-unity-source/README.md",), ("simulation",)),
 )
 LANGUAGE = dict(zip(
     "py cpp hpp h c cu cmake txt md yaml yml json sh html css js mjs csv xml launch cs msg srv action".split(),
@@ -191,7 +191,7 @@ class Repository:
         for path in _walk(self.root):
             rel = path.relative_to(self.root)
             group, language = rel.parts[0], _language(path)
-            is_doc = language == "Markdown" and group != "third_party"
+            is_doc = language == "Markdown" and group != "reference"
             component = stats.get(group)
             if not (is_doc or component is not None):
                 continue

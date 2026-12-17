@@ -17,8 +17,6 @@ struct OdometryObserverConfig
   double lateral_acceleration_residual_gain{1.0};
 };
 
-OdometryObserverConfig deployment_observer_config();
-
 enum class MotionFreshness {Fresh, Held, Invalid};
 
 struct OdometryObservation
@@ -37,9 +35,6 @@ struct OdometryObservation
   double steering_feedback_rad{0.0};
   double throttle_feedback{0.0};
   bool actuator_feedback_valid{false};
-  double steering_command_normalized{0.0};
-  double throttle_command_normalized{0.0};
-  bool actuator_command_valid{false};
   double physx_forward_velocity_mps{0.0};
   double physx_lateral_velocity_com_mps{0.0};
   double physx_yaw_rate_radps{0.0};
@@ -102,14 +97,12 @@ class OdometryObserver final
 {
 public:
   explicit OdometryObserver(OdometryObserverConfig config = {});
-  void reset() noexcept;
   OdometryEstimate update(
     const OdometryObservation & observation,
     MotionFreshness freshness = MotionFreshness::Fresh);
 
 private:
   OdometryEstimate predict(const OdometryObservation & observation);
-  OdometryEstimate current_estimate() const noexcept;
   OdometryObserverConfig config_;
   bool initialized_{false};
   // Pose advances each estimate epoch; encoder baselines advance only on acceptance.

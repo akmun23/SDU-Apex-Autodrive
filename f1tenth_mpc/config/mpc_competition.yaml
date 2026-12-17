@@ -28,7 +28,7 @@
     weight_u: 160.0
     # Corner-entry overspeed demands braking from saturated front tires.
     # Curvature raises overspeed, position and heading weights; see
-    # docs/mpc.md#problem-formulation.
+    # docs/architecture.md#problem-formulation.
     weight_u_overspeed: 40.0
     overspeed_curvature_gain_m: 0.5
     underspeed_curvature_gain_m: 0.0
@@ -39,8 +39,7 @@
     weight_v: 5.0
     weight_r: 7.8125
     weight_steering_command: 3.0
-    # Track raceline speeds without an envelope: measured laps are about 7.0 s,
-    # versus 8.0 s with an envelope (docs/mpc.md#timing-and-measured-limits).
+    # Follow the reference speeds unless a curvature envelope is enabled.
     # A positive lateral-acceleration limit enables the envelope; braking and
     # acceleration limits bound its entry and exit ramps.
     curvature_speed_envelope_lateral_accel_mps2: 0.0

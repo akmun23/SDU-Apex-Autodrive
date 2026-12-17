@@ -22,7 +22,7 @@ def repository(tmp_path):
     (root / "tools" / "trial.py").write_text("print('apex')\n# apex\n")
     (root / "README.md").write_text("Intro\n# Apex Studio\n# Follow-up\n")
     (root / "tools" / "Guide.md").write_text("# Using the tools\n")
-    for name in ("build", "build-test", ".venv", "third_party", "live_runs/path/run", ".git"):
+    for name in ("build", "build-test", ".venv", "reference", "live_runs/path/run", ".git"):
         directory = root / name
         directory.mkdir(parents=True)
         (directory / "secret.md").write_text("# apex secret\n")
@@ -34,7 +34,7 @@ def repository(tmp_path):
 def test_tree_text_raw_and_size_limits(repository):
     root = repository.root
     os.mkfifo(root / "pipe")
-    assert [entry["name"] for entry in repository.tree("")["entries"]] == ["third_party", "tools", "README.md"]
+    assert [entry["name"] for entry in repository.tree("")["entries"]] == ["reference", "tools", "README.md"]
     assert repository.tree("tools")["entries"][1]["language"] == "Python"
     assert repository.file("README.md")["lines"] == 3
     assert repository.file("README.md", raw=True).headers["Content-Disposition"] == "attachment"
@@ -66,7 +66,7 @@ def test_search_bounds_and_excludes_ignored_dirs(repository, monkeypatch):
     assert result["truncated"] and len(result["results"]) == 2
     all_hits = repository.search("APEX", 200)
     assert not all_hits["truncated"]
-    assert {row["path"] for row in all_hits["results"]} == {"README.md", "third_party/secret.md", "tools/trial.py"}
+    assert {row["path"] for row in all_hits["results"]} == {"README.md", "reference/secret.md", "tools/trial.py"}
     with pytest.raises(ApiError):
         repository.search("apex", 201)
     with pytest.raises(ApiError):
@@ -134,7 +134,7 @@ def mini(tmp_path):
     write(root, "tools/verify_runtime_topic_policy.py", '"""Check topic policy."""\n')
     write(root, "docker/Dockerfile.dev", "FROM ubuntu:22.04 AS base\nFROM base AS tools\n")
     write(root, "docker/start.sh", "echo hi\n")
-    write(root, "docs/mpc.md", "# Controller\nSee f1tenth_mpc/config for details.\n")
+    write(root, "docs/architecture.md", "# Controller\nSee f1tenth_mpc/config for details.\n")
     write(root, "docs/other.md", "# Elsewhere\nNothing about it.\n")
     return repo.Repository(root)
 

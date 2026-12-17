@@ -1,5 +1,7 @@
 #include "gpu_amcl_cpp/core/ekf_node.hpp"
 
+#include <geometry_msgs/msg/pose_with_covariance.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -13,6 +15,22 @@ constexpr double kMinVariance = 1.0e-6;
 double finite_or(double value, double fallback)
 {
   return std::isfinite(value) ? value : fallback;
+}
+
+geometry_msgs::msg::PoseWithCovariance planar_pose(
+  const Eigen::Vector3d & state, const Eigen::Matrix3d & covariance)
+{
+  geometry_msgs::msg::PoseWithCovariance result;
+  result.pose = math_utils::vec_to_pose(state);
+  auto & c = result.covariance;
+  c.fill(0.0);
+  constexpr int axes[]{0, 1, 5};  // ROS pose order: x, y, z, roll, pitch, yaw.
+  for (int i = 0; i < 3; ++i) {
+    for (int j = 0; j < 3; ++j) {
+      c[axes[i] * 6 + axes[j]] = covariance(i, j);
+    }
+  }
+  return result;
 }
 
 }  // namespace
@@ -194,18 +212,7 @@ void EkfNode::publish_pose(const rclcpp::Time & stamp)
   geometry_msgs::msg::PoseWithCovarianceStamped output;
   output.header.stamp = stamp;
   output.header.frame_id = odom_frame_;
-  output.pose.pose = math_utils::vec_to_pose(state);
-  auto & c = output.pose.covariance;
-  std::fill(c.begin(), c.end(), 0.0);
-  c[0] = covariance(0, 0);
-  c[1] = covariance(0, 1);
-  c[5] = covariance(0, 2);
-  c[6] = covariance(1, 0);
-  c[7] = covariance(1, 1);
-  c[11] = covariance(1, 2);
-  c[30] = covariance(2, 0);
-  c[31] = covariance(2, 1);
-  c[35] = covariance(2, 2);
+  output.pose = planar_pose(state, covariance);
   pose_pub_->publish(output);
 }
 
@@ -227,19 +234,8 @@ void EkfNode::publish_odom(
   output.header.stamp = stamp;
   output.header.frame_id = odom_frame_;
   output.child_frame_id = source.child_frame_id.empty() ? "base_link" : source.child_frame_id;
-  output.pose.pose = math_utils::vec_to_pose(state);
+  output.pose = planar_pose(state, covariance);
   output.twist = source.twist;
-  auto & c = output.pose.covariance;
-  std::fill(c.begin(), c.end(), 0.0);
-  c[0] = covariance(0, 0);
-  c[1] = covariance(0, 1);
-  c[5] = covariance(0, 2);
-  c[6] = covariance(1, 0);
-  c[7] = covariance(1, 1);
-  c[11] = covariance(1, 2);
-  c[30] = covariance(2, 0);
-  c[31] = covariance(2, 1);
-  c[35] = covariance(2, 2);
   output.twist.covariance[0] = std::max(output.twist.covariance[0], 1.0e-6);
   output.twist.covariance[7] = std::max(output.twist.covariance[7], 1.0e-6);
   output.twist.covariance[35] = std::max(output.twist.covariance[35], 1.0e-6);
