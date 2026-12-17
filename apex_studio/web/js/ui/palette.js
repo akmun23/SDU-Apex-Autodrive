@@ -4,7 +4,7 @@ import { icon } from '../core/icons.js';
 import { componentIcons } from '../pages/repo-parts.js';
 import { fileHref } from '../pages/repo-model.js';
 import { textInput } from './form.js';
-import { modal } from './modal.js';
+import { modal } from './primitives.js';
 import { arrange, flatten, parseQuery, pushRecent } from './palette-model.js';
 
 export { matchPalette } from './palette-model.js';

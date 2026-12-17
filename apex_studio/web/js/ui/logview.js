@@ -1,7 +1,7 @@
 import { h } from '../core/dom.js';
 import { ansiStripper } from '../core/format.js';
 import { toast } from '../core/toast.js';
-import { button } from './button.js';
+import { button } from './primitives.js';
 
 const MAX_TEXT = 256 * 1024;
 

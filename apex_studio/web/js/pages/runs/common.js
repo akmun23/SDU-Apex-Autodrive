@@ -1,8 +1,6 @@
 import { api } from '../../core/api.js';
 import { h } from '../../core/dom.js';
-import { badge } from '../../ui/badge.js';
-import { empty } from '../../ui/empty.js';
-import { skeleton } from '../../ui/skeleton.js';
+import { badge, empty, skeleton } from '../../ui/primitives.js';
 
 export const outcomes = {
   complete: ['Complete', 'ok'], abort: ['Aborted', 'warn'], collision: ['Collision', 'bad'],

@@ -415,9 +415,9 @@ def crc_range(stream,begin,end,budget):
     return crc
 
 
-def read_mcap(path,budget,register,message,*,source=None):
+def read_mcap(path,budget,register,message):
     schemas={}; channels={}
-    with (source() if source is not None else local_file(path)) as (f,st):
+    with local_file(path) as (f,st):
         budget.input_file(st.st_size)
         if st.st_size<8+9+29+8 or f.read(8)!=MAGIC:
             raise BagError('Invalid MCAP magic.')
@@ -550,15 +550,7 @@ def read_bag(path, cancel=None):
     return _read_bag(declared_paths(path), cancel)
 
 
-def read_mcap_source(name, source, cancel=None):
-    '''Decode one local, path-less MCAP stream from an identity-checked source.'''
-    part = Path(name)
-    if part.name != name or part.suffix.lower() != '.mcap':
-        raise BagError('Choose an MCAP recording.')
-    return _read_bag((part,), cancel, source=source)
-
-
-def _read_bag(files, cancel, *, source=None, selected=None, table_only=False):
+def _read_bag(files, cancel, *, selected=None, table_only=False):
     budget=Budget(cancel); topics={}
     low=high=None
     def register(name,kind,encoding):
@@ -608,7 +600,7 @@ def _read_bag(files, cancel, *, source=None, selected=None, table_only=False):
         for part in files:
             budget.check()
             if kind=='MCAP':
-                read_mcap(part,budget,register,message,source=source)
+                read_mcap(part,budget,register,message)
             else:
                 read_sqlite(part,budget,register,message)
     except OSError as exc: raise BagError('Could not read the selected recording.') from exc

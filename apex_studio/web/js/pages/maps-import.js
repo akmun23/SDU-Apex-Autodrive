@@ -1,9 +1,8 @@
 import { api } from '../core/api.js';
 import { h } from '../core/dom.js';
 import { toast } from '../core/toast.js';
-import { button } from '../ui/button.js';
+import { button, modal } from '../ui/primitives.js';
 import { field, segmented, textInput } from '../ui/form.js';
-import { modal } from '../ui/modal.js';
 import { UPLOAD_LIMIT, importName, toBase64 } from './maps-model.js';
 
 // No `accept` filter: the native chooser maps it to MIME types, which hides PGM files; the server checks every file.

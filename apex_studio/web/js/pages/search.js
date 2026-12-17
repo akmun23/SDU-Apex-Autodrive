@@ -3,12 +3,8 @@ import { h } from '../core/dom.js';
 import { icon } from '../core/icons.js';
 import { formatNumber } from '../core/format.js';
 import { trackReady } from '../core/store.js';
-import { badge } from '../ui/badge.js';
-import { button } from '../ui/button.js';
-import { card } from '../ui/card.js';
-import { empty } from '../ui/empty.js';
+import { badge, button, card, empty, skeleton } from '../ui/primitives.js';
 import { textInput } from '../ui/form.js';
-import { skeleton } from '../ui/skeleton.js';
 import { facets, groupResults, matchParts, snippet } from './search-model.js';
 import { fileHref } from './repo-model.js';
 

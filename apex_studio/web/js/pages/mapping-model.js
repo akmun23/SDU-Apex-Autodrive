@@ -1,15 +1,12 @@
+import { preflightBlock } from '../core/format.js';
+
 export const STAGES = { starting: 'Building and starting the simulator', mapping: 'Driving the mapping lap',
   done: 'Lap complete', failed: 'Run failed' };
 export const TONES = { starting: 'info', mapping: 'info', done: 'ok', failed: 'bad' };
 
 export function startBlock({ preflight, active }) {
   if (active) return 'A mapping run is in progress.';
-  if (!preflight) return 'Checking the host…';
-  const failed = preflight.checks.filter(({ status }) => status !== 'ok');
-  if (failed.length) {
-    return `${failed.length === 1 ? '1 pre-flight check needs' : `${failed.length} pre-flight checks need`} attention: ${failed[0].label}.`;
-  }
-  return null;
+  return preflightBlock(preflight);
 }
 
 export const startBody = ({ track, runId }) => (runId.trim() ? { track, run_id: runId.trim() } : { track });

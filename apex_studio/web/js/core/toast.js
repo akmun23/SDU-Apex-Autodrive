@@ -1,6 +1,5 @@
 import { h } from './dom.js';
-import { button } from '../ui/button.js';
-import { statusdot } from '../ui/statusdot.js';
+import { button, statusdot } from '../ui/primitives.js';
 
 export function toast(message, tone = 'ok') {
   let region = document.querySelector('.toast-region');

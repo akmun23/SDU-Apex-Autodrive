@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import json
-import re
 import shutil
 import subprocess
 import sys
@@ -14,7 +13,7 @@ from typing import Any
 
 from .maps import IMPORT_NAME
 from .paths import ApiError, TEXT_LIMIT, open_file, read_bounded
-from .sim import ACTIVE, FINISHED, MIN_FREE_BYTES, RUN_ID, _check, _seconds, _tail, _trial_lock_free
+from .sim import FINISHED, MIN_FREE_BYTES, RUN_ID, _check, _seconds, _tail, _trial_lock_free, simulator_state
 
 TRACKS = {
     "iros": {"label": "IROS 2026", "image": "simulator_iros"},
@@ -54,16 +53,7 @@ class Mapping:
     def preflight(self, track: str) -> dict[str, Any]:
         if track not in TRACKS:
             raise ApiError(400, "invalid_track", "Choose a listed track.")
-        snapshot = self.app.system.snapshot()
-        known = {check["id"]: check for check in snapshot["checks"]}
-
-        def inherited(id_: str) -> dict[str, str]:
-            check = known.get(id_) or _check(id_, id_, False, "Unavailable", "")
-            return _check(id_, check["label"], check["status"] == "ok", check["detail"], check["hint"])
-
-        running = [c["name"] for c in snapshot["docker"]["containers"] if c["status"].startswith("Up")
-                   and re.search(r"_controller$|_sim$|^rec_|^sdu_apex_", c["name"])]
-        active = {job["kind"] for job in self.app.jobs.list() if job["state"] in ACTIVE}
+        inherited, running, active = simulator_state(self.app)
         busy = active & {"trial", "analysis-docker", "mapping", "optimizer"}
         idle = _trial_lock_free() and not busy
         free = shutil.disk_usage(self.directory).free

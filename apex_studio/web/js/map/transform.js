@@ -5,13 +5,6 @@ export function pixelToWorld(px, py, { origin, height_px, resolution }) {
   return [x + cos * u - sin * v, y + sin * u + cos * v];
 }
 
-export function worldToPixel(wx, wy, { origin, height_px, resolution }) {
-  const [x, y, yaw] = origin;
-  const cos = Math.cos(yaw), sin = Math.sin(yaw);
-  const u = wx - x, v = wy - y;
-  return [(cos * u + sin * v) / resolution, height_px - (-sin * u + cos * v) / resolution];
-}
-
 export function fitBounds([minX, minY, maxX, maxY], width, height, padding = 24) {
   return {
     x: (minX + maxX) / 2, y: (minY + maxY) / 2,

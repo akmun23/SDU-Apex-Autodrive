@@ -5,7 +5,7 @@ import { lapDots } from '../../charts/bars.js';
 import { lineChart } from '../../charts/chart.js';
 import { SERIES_LIMIT } from '../../charts/colors.js';
 import { syncCursor } from '../../charts/sync.js';
-import { card } from '../../ui/card.js';
+import { card } from '../../ui/primitives.js';
 import { table } from '../../ui/table.js';
 import { delta, deltaTone, link, loadInto, outcomeBadge, runApi, runHref, unavailable, withUnit } from './common.js';
 import { bestLap, fromLapStart } from './series.js';

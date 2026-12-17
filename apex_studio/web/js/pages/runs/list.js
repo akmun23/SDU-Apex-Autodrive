@@ -3,9 +3,7 @@ import { h } from '../../core/dom.js';
 import { dateTime } from '../../core/format.js';
 import { trackReady } from '../../core/store.js';
 import { sparkline } from '../../charts/sparkline.js';
-import { button } from '../../ui/button.js';
-import { card } from '../../ui/card.js';
-import { kpi } from '../../ui/kpi.js';
+import { button, card, kpi } from '../../ui/primitives.js';
 import { table } from '../../ui/table.js';
 import { outcomeBadge, outcomes, byteSize, delta, deltaTone, fixed, link, loadInto, pills, referenceDelta,
   runHref, short, trackName, unavailable, withUnit } from './common.js';

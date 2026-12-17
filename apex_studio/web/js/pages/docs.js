@@ -2,10 +2,9 @@ import { api } from '../core/api.js';
 import { h } from '../core/dom.js';
 import { icon } from '../core/icons.js';
 import { trackReady } from '../core/store.js';
-import { empty } from '../ui/empty.js';
+import { empty, skeleton } from '../ui/primitives.js';
 import { textInput } from '../ui/form.js';
 import { renderMarkdown } from '../ui/markdown-view.js';
-import { skeleton } from '../ui/skeleton.js';
 import { activeAnchor, filterDocs, groupDocs, neighbours, outline, startDocument } from './docs-model.js';
 import { fileHref } from './repo-model.js';
 

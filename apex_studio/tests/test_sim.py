@@ -80,6 +80,7 @@ def app(tmp_path, monkeypatch):
         repository=Repository(tmp_path), params=Params(tmp_path, tmp_path), system=system, router=router, server_port=8700, token="fixture", web=WEB, state=state)
     namespace.sim = sim.Sim(namespace)
     monkeypatch.setattr(sim, "_trial_lock_free", lambda: True)
+    monkeypatch.setattr(sim, "shutil", Mock(wraps=shutil, disk_usage=lambda _: SimpleNamespace(free=12 << 30)))
     monkeypatch.setattr(sim, "_topic_policy", lambda root: (True, "runtime topic policy: PASS"))
     monkeypatch.setattr(sim.Sim, "_containers_alive", lambda self, run_id: False)
     return namespace
@@ -446,19 +447,14 @@ def test_http_contract(app):
 
 def test_docker_daemon_selection_matches_the_launch_scripts(monkeypatch, tmp_path):
     socket = tmp_path / "docker.sock"
-    import socket as sockets
-    server = sockets.socket(sockets.AF_UNIX)
-    server.bind(str(socket))
-    try:
-        monkeypatch.delenv("DOCKER_HOST", raising=False)
-        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-        sim.select_docker_host()
-        assert sim.os.environ["DOCKER_HOST"] == f"unix://{socket}"
-        monkeypatch.setenv("DOCKER_HOST", "tcp://elsewhere:1")
-        sim.select_docker_host()
-        assert sim.os.environ["DOCKER_HOST"] == "tcp://elsewhere:1"
-    finally:
-        server.close()
+    monkeypatch.setattr(Path, "is_socket", lambda path: path == socket)
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    sim.select_docker_host()
+    assert sim.os.environ["DOCKER_HOST"] == f"unix://{socket}"
+    monkeypatch.setenv("DOCKER_HOST", "tcp://elsewhere:1")
+    sim.select_docker_host()
+    assert sim.os.environ["DOCKER_HOST"] == "tcp://elsewhere:1"
 
 
 def test_optimizer_blocks_trial_preflight_and_start(app):

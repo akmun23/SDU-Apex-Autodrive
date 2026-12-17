@@ -4,11 +4,7 @@ import { ago, formatNumber } from '../core/format.js';
 import { icon } from '../core/icons.js';
 import { trackReady } from '../core/store.js';
 import { architectureDiagram } from '../ui/architecture.js';
-import { badge } from '../ui/badge.js';
-import { card } from '../ui/card.js';
-import { empty } from '../ui/empty.js';
-import { kpi } from '../ui/kpi.js';
-import { skeleton } from '../ui/skeleton.js';
+import { badge, card, empty, kpi, skeleton } from '../ui/primitives.js';
 import { componentCard, componentGroups, languageColor } from './repo-parts.js';
 import { fileHref, languageTotals, repositoryTotals, statusLabel } from './repo-model.js';
 

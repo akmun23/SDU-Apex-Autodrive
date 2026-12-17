@@ -1,7 +1,7 @@
 import { h } from '../core/dom.js';
 import { formatNumber } from '../core/format.js';
 import { icon } from '../core/icons.js';
-import { badge } from '../ui/badge.js';
+import { badge } from '../ui/primitives.js';
 
 export const componentGroups = { ros: 'ROS 2 packages', offline: 'Offline tools', data: 'Data & docs' };
 export const componentIcons = {

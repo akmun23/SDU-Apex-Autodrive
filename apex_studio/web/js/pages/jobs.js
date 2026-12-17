@@ -4,15 +4,9 @@ import { ago, dateTime, duration } from '../core/format.js';
 import { icon } from '../core/icons.js';
 import { jobsState, trackReady } from '../core/store.js';
 import { toast } from '../core/toast.js';
-import { badge } from '../ui/badge.js';
-import { button } from '../ui/button.js';
-import { drawer } from '../ui/drawer.js';
-import { empty } from '../ui/empty.js';
+import { badge, button, drawer, empty, modal, skeleton, statusdot } from '../ui/primitives.js';
 import { segmented } from '../ui/form.js';
 import { logview } from '../ui/logview.js';
-import { modal } from '../ui/modal.js';
-import { skeleton } from '../ui/skeleton.js';
-import { statusdot } from '../ui/statusdot.js';
 
 const filters = ['all', 'queued', 'running', 'succeeded', 'failed', 'stopped'];
 const capitalize = (text) => text[0].toUpperCase() + text.slice(1);

@@ -4,8 +4,7 @@ import { lapBars } from '../../charts/bars.js';
 import { nearestIndex } from '../../charts/decimate.js';
 import { categories } from '../../charts/strip.js';
 import { mapView } from '../../map/mapview.js';
-import { card } from '../../ui/card.js';
-import { kpi } from '../../ui/kpi.js';
+import { card, kpi } from '../../ui/primitives.js';
 import { table } from '../../ui/table.js';
 import { delta, deltaTone, facts, fixed, loadInto, referenceData, referenceDelta, referenceLayer,
   runApi, short, unavailable, withUnit } from './common.js';

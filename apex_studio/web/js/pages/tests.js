@@ -3,14 +3,9 @@ import { h } from '../core/dom.js';
 import { ago, duration } from '../core/format.js';
 import { trackReady } from '../core/store.js';
 import { toast } from '../core/toast.js';
-import { badge } from '../ui/badge.js';
-import { button } from '../ui/button.js';
-import { card } from '../ui/card.js';
-import { empty } from '../ui/empty.js';
+import { badge, button, card, empty, kpi, skeleton } from '../ui/primitives.js';
 import { switch as toggle } from '../ui/form.js';
-import { kpi } from '../ui/kpi.js';
 import { logview } from '../ui/logview.js';
-import { skeleton } from '../ui/skeleton.js';
 import { advance, isFinished, resultChip, runnable, sequenceSummary, startSequence, totals } from './tests-model.js';
 
 const POLL = 1500;

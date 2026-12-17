@@ -9,7 +9,7 @@ import { durationText, durationTicks, extent, linear, niceTicks } from '../js/ch
 import { categories } from '../js/charts/strip.js';
 import { syncCursor } from '../js/charts/sync.js';
 import { mapView } from '../js/map/mapview.js';
-import { fitBounds, pixelToWorld, project, trackViewport, unproject, worldToPixel, zoomAt } from '../js/map/transform.js';
+import { fitBounds, pixelToWorld, project, trackViewport, unproject, zoomAt } from '../js/map/transform.js';
 import { lapDisplay, lapOverlay, startupCeiling, startupCycle, statusBreakdown } from '../js/pages/runs/series.js';
 
 test('linear units, nice ticks and recorder duration format', () => {
@@ -62,7 +62,6 @@ test('map transforms account for top-left pixels, yaw and zoom anchor', () => {
   const map = { resolution: 0.125, origin: [-7, 5, Math.PI / 2], height_px: 200 };
   const world = pixelToWorld(38, 67, map);
   assert.ok(world.every((value, i) => Math.abs(value - [-23.625, 9.75][i]) < 1e-10));
-  assert.ok(worldToPixel(...world, map).every((value, i) => Math.abs(value - [38, 67][i]) < 1e-10));
   const view = fitBounds([-10, -5, 20, 15], 801, 433);
   const at = project(6, -2, view, 801, 433);
   const restored = unproject(...at, view, 801, 433);

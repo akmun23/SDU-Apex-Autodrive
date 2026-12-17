@@ -1,3 +1,5 @@
+import { preflightBlock } from '../core/format.js';
+
 export const LAPS = { min: 2, max: 50 };
 export const PRESETS = [['Quick check', 4], ['Standard', 6], ['Scored run', 11]];
 export const LOGS = [['watcher', 'Watcher'], ['controller', 'Controller'], ['simulator', 'Simulator'],
@@ -22,12 +24,7 @@ export function requestBody(form) {
 
 export function startBlock({ preflight, planError, active }) {
   if (active) return 'A trial is running.';
-  if (!preflight) return 'Checking the host…';
-  const failed = preflight.checks.filter(({ status }) => status !== 'ok');
-  if (failed.length) {
-    return `${failed.length === 1 ? '1 pre-flight check needs' : `${failed.length} pre-flight checks need`} attention: ${failed[0].label}.`;
-  }
-  return planError || null;
+  return preflightBlock(preflight) || planError || null;
 }
 
 export const RACELINE_CHOICES = 5;

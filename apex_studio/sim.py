@@ -70,6 +70,20 @@ def _check(id_: str, label: str, ok: bool, detail: str, hint: str = "") -> dict[
     return {"id": id_, "label": label, "status": "ok" if ok else "fail", "detail": detail, "hint": "" if ok else hint}
 
 
+def simulator_state(app: Any):
+    snapshot = app.system.snapshot()
+    known = {check["id"]: check for check in snapshot["checks"]}
+
+    def inherited(id_: str, hint: str | None = None) -> dict[str, str]:
+        check = known.get(id_) or _check(id_, id_, False, "Unavailable")
+        return _check(id_, check["label"], check["status"] == "ok", check["detail"], hint or check["hint"])
+
+    running = [c["name"] for c in snapshot["docker"]["containers"] if c["status"].startswith("Up")
+               and re.search(r"_controller$|_sim$|^rec_|^sdu_apex_", c["name"])]
+    active = {job["kind"] for job in app.jobs.list() if job["state"] in ACTIVE}
+    return inherited, running, active
+
+
 def _trial_lock_free() -> bool:
     """Probe the runner's lock without taking it."""
     path = Path(os.environ.get("TMPDIR") or "/tmp") / "sdu_apex_trial.lock"
@@ -192,16 +206,7 @@ class Sim:
     def preflight(self, track: str) -> dict[str, Any]:
         if track not in TRACKS:
             raise ApiError(400, "invalid_track", "Choose a listed track.")
-        snapshot = self.app.system.snapshot()
-        known = {check["id"]: check for check in snapshot["checks"]}
-
-        def inherited(id_: str, hint: str | None = None) -> dict[str, str]:
-            check = known.get(id_) or _check(id_, id_, False, "Unavailable")
-            return _check(id_, check["label"], check["status"] == "ok", check["detail"], hint or check["hint"])
-
-        running = [c["name"] for c in snapshot["docker"]["containers"] if c["status"].startswith("Up")
-                   and re.search(r"_controller$|_sim$|^rec_|^sdu_apex_", c["name"])]
-        active = {job["kind"] for job in self.app.jobs.list() if job["state"] in ACTIVE}
+        inherited, running, active = simulator_state(self.app)
         busy = active & {"trial", "analysis-docker", "mapping"}
         runs = (self.root / "live_runs").resolve()
         writable = os.access(runs if runs.is_dir() else runs.parent, os.W_OK)

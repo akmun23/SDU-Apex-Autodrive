@@ -68,3 +68,12 @@ export function ansiStripper() {
     return result;
   };
 }
+
+export function preflightBlock(preflight) {
+  if (!preflight) return 'Checking the host…';
+  const failed = preflight.checks.filter(({ status }) => status !== 'ok');
+  if (failed.length) {
+    return `${failed.length === 1 ? '1 pre-flight check needs' : `${failed.length} pre-flight checks need`} attention: ${failed[0].label}.`;
+  }
+  return null;
+}

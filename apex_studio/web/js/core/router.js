@@ -1,6 +1,6 @@
 import { h } from './dom.js';
 import { settlePage } from './store.js';
-import { empty } from '../ui/empty.js';
+import { empty } from '../ui/primitives.js';
 
 const routes = [];
 

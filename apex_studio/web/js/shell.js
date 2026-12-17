@@ -3,9 +3,8 @@ import { h } from './core/dom.js';
 import { icon } from './core/icons.js';
 import { jobsState, systemState } from './core/store.js';
 import { nav } from './nav.js';
-import { button } from './ui/button.js';
+import { button, statusdot } from './ui/primitives.js';
 import { palette } from './ui/palette.js';
-import { statusdot } from './ui/statusdot.js';
 
 function preference(key, value) {
   try {

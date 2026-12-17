@@ -35,6 +35,7 @@ def app(tmp_path, monkeypatch):
         repository=SimpleNamespace(root=REPO), system=system, router=router, server_port=8700, token="fixture", state=state)
     namespace.mapping = mapping.Mapping(namespace)
     monkeypatch.setattr(mapping, "_trial_lock_free", lambda: True)
+    monkeypatch.setattr(mapping, "shutil", Mock(wraps=mapping.shutil, disk_usage=lambda _: SimpleNamespace(free=12 << 30)))
     return namespace
 
 

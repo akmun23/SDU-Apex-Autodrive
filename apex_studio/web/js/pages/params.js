@@ -4,14 +4,8 @@ import { dateTime } from '../core/format.js';
 import { icon } from '../core/icons.js';
 import { trackReady } from '../core/store.js';
 import { toast } from '../core/toast.js';
-import { badge } from '../ui/badge.js';
-import { button } from '../ui/button.js';
-import { card } from '../ui/card.js';
-import { drawer } from '../ui/drawer.js';
-import { empty } from '../ui/empty.js';
+import { badge, button, card, drawer, empty, modal, skeleton } from '../ui/primitives.js';
 import { field, number, select, switch as toggle, textInput } from '../ui/form.js';
-import { modal } from '../ui/modal.js';
-import { skeleton } from '../ui/skeleton.js';
 import { tabs } from '../ui/tabs.js';
 import { COMPONENTS, bump, changedValues, deltaText, diffGroups, editorRecords, formatValue, groupRecords, nameError,
   parseEdit, profileLabel } from './params-model.js';
