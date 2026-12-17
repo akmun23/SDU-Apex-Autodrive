@@ -268,3 +268,69 @@ def test_earlier_probe_failure_does_not_skip_original_checkpoint(monkeypatch):
     assert best==(retimed,result) and saved==[best]
     assert calls==[1,3]
     assert [d.get('early',False) for e,d in logs if e=='speed_joint_probe']==[True,False]
+
+
+def test_hard_timeout_saves_last_accepted_and_resume_reproves(monkeypatch,tmp_path):
+    logs=[]; promoted=[]
+    init=witness()
+    ref=proof()
+    parent=phases.trace_identity(ref)
+    retimed=witness((1,4,6,4,4,4))
+    fp=phases.fingerprint(retimed.ticks)
+    trial_proof=proof(23,2)
+    accepted=np.c_[init.knots[:-1],init.commands]
+    accepted[:,3]=.8
+    accepted[:,0]=.123
+    plant=SimpleNamespace(library='test',digest='a'*64)
+    authority=SimpleNamespace(map_digest='b'*64,route=SimpleNamespace(sha256='c'*64))
+    road=SimpleNamespace(footprint=None,gates=None)
+    monkeypatch.setattr(phases,'rigid_margin_candidate',lambda *a,**k:None)
+    monkeypatch.setattr(phases,'LiteralPrefixKernel',lambda *a,**k:SimpleNamespace(raw=None))
+    monkeypatch.setattr(phases.ca,'external',lambda *a:None)
+    monkeypatch.setattr(phases,'condition',lambda q,*a:q)
+    monkeypatch.setattr(phases,'wider_transfer',lambda q,*a,**k:(q,retimed.ticks,
+                        {'fingerprint':fp,'signed_sectors':[0,1]}))
+    def hard_stop(q,*a,remember,**k):
+        remember(accepted)
+        # This change models a trial that was never accepted.
+        q[0,0]=99.
+        raise TimeoutError()
+    monkeypatch.setattr(phases,'projection',hard_stop)
+    run=tmp_path/'old';run.mkdir()
+    def execute(folder,previous_log=None):
+        return phases.search_floor(init,ref,parent,None,1.,False,plant,authority,road,
+            lambda:None,lambda:30.,lambda e,d:logs.append((e,d)),lambda *a:None,
+            lambda w,p:promoted.append((w,p)),1,pending_dir=folder,previous_log=previous_log)
+    best,_=execute(run/'pending')
+    assert best is None and not promoted
+    assert len(list((run/'pending').glob('*.pending.npz')))==1
+
+    def already_warm(q,*a,**k):
+        assert np.array_equal(q,accepted)
+        return q,{'solver':'target local residual','last_defect':0.}
+    def prove(w,*a,**k):
+        assert w is retimed and not promoted
+        return w,trial_proof
+    monkeypatch.setattr(phases,'projection',already_warm)
+    monkeypatch.setattr(phases,'_fixture',lambda q,N,*a:retimed)
+    monkeypatch.setattr(phases,'_prove',prove)
+    best,_=execute(tmp_path/'pending',previous_log=run/'run.jsonl')
+    assert best==(retimed,trial_proof) and promoted==[best]
+    assert {'pending_saved','pending_resume'}<={e for e,d in logs}
+
+    # A second interruption can occur before any ordinary portfolio turn.
+    # It must preserve the newer draft and still return a censored summary.
+    promoted.clear()
+    def second_censor(q,*a,remember,**k):
+        assert np.array_equal(q,accepted)
+        q=q.copy()
+        q[0,0]=.456
+        remember(q)
+        raise TimeoutError()
+    monkeypatch.setattr(phases,'projection',second_censor)
+    next_folder=tmp_path/'second-pending'
+    best,_=execute(next_folder,previous_log=run/'run.jsonl')
+    assert best is None and not promoted
+    assert logs[-1][1]['reason']=='search budget exhausted during portfolio'
+    assert logs[-1][1]['portfolio_turns']==0
+    assert len(list(next_folder.glob('*.pending.npz')))==1

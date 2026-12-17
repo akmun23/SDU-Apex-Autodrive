@@ -2,6 +2,7 @@
 import hashlib
 import json
 import time
+from zipfile import BadZipFile
 
 import casadi as ca
 import numpy as np
@@ -12,6 +13,7 @@ from optimizer_joint_seam import rescue_joint_seam
 from optimizer_literal_kernel import LiteralPrefixKernel
 from optimizer_margin_search import rigid_margin_candidate
 from optimizer_periodic_replay import TOL
+from optimizer_pending_candidate import CandidateID,matching_speed_drafts,save_draft
 from optimizer_variable_shooting import condition, cycle, projection
 from optimizer_variable_witness import make_fixture
 from optimizer_wall_refinement import refine_literal_wall
@@ -139,7 +141,7 @@ def restored_attempts(log_path, identity, clock, signed_pairs=None):
 
 def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, censored,
                  plant, authority, road, poll, remaining, emit, store_margin, store_speed,
-                 workers, *, store_distributed=None, previous_log=None):
+                 workers, *, store_distributed=None, previous_log=None, pending_dir=None):
     """Explore a portfolio after a one-tick stall, not one pass per policy.
 
     Only independent proof can update the portfolio. A duplicate clock is
@@ -217,14 +219,31 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
                                  extra_mm=safest[1]['extra_mm']))
         return outcome
 
-    def speed(parent,family):
+    def speed(parent,family,draft=None):
         nonlocal raw
         started=time.monotonic()
         old,p=parents[parent]
         q=np.column_stack((old.knots[:-1],old.commands))
         if raw is None:raw=ca.external('sdu_command_prefix',str(plant.library))
         excluded=seen_speed.setdefault(parent,set())
-        if family=='sector-transfer':
+        if draft is not None:
+            shaped,N,fp=draft
+            changed=np.asarray(N)-np.asarray(old.ticks)
+            ids=np.flatnonzero(changed)
+            desired={'wide-transfer-2':[-3,2],'sector-transfer':[-2,1],
+                     'wide-transfer-3':[-4,3],'single-hold':[-1]}[family]
+            if sorted(map(int,changed[ids]))!=desired:
+                raise ValueError('pending draft does not match timing family')
+            ranked=sorted(ids,key=lambda i:changed[i])
+            meta=dict(fingerprint=fp,resumed=True,holds=list(map(int,ranked)),
+                      changes_ms=[int(changed[i]) for i in ranked])
+            if len(ids)>1:
+                sector=hold_sectors(old.ticks,p['gate_events'])
+                pair=[int(sector[i]) for i in ranked]
+                if pair[0]==pair[1]:raise ValueError('pending draft does not cross two sectors')
+                if family.startswith('wide-'):meta['signed_sectors']=pair
+            proposal=shaped,N,meta
+        elif family=='sector-transfer':
             proposal=alternative_transfer(q,old.ticks,hold_sectors(old.ticks,p['gate_events']),raw,excluded,poll)
         elif family in ('wide-transfer-2','wide-transfer-3'):
             proposal=wider_transfer(q,old.ticks,hold_sectors(old.ticks,p['gate_events']),raw,excluded,poll,
@@ -240,7 +259,13 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
         excluded.add(meta['fingerprint'])
         if 'signed_sectors' in meta:wide_pairs[parent].add(tuple(meta['signed_sectors']))
         kernel=LiteralPrefixKernel(plant.library,N,workers=workers)
-        z=condition(z,N,kernel.raw,poll)
+        identity=None;draft_name=None
+        if pending_dir is not None:
+            identity=CandidateID(plant.digest,authority.map_digest,authority.route.sha256,
+                                 trace_identity(p),meta['fingerprint'],target,'literal-native-phase-v2/'+family)
+            draft_name=f"speed-{identity.parent[:16]}-{identity.fingerprint}.pending.npz"
+        if draft is None:z=condition(z,N,kernel.raw,poll)
+        else:emit('pending_resume',dict(target_ms=target,parent=parent,family=family,**meta))
         trial=None
         last_probe_defect=float('inf')
         last_probe=None
@@ -275,15 +300,37 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
 
         # Use the checkpoint only on the new wider speed candidates.
         options=dict(try_qualify=lambda z,err:try_joint(z,err,progress=True)) if 'signed_sectors' in meta else {}
-        z,info=projection(z,kernel,road,poll,lambda:remaining()<=2.,**options)
-        outcome='censored' if info['solver']=='proof reserve' else 'resolved'
-        if trial is None and info['last_defect']<=TOL and remaining()>0.:
-            trial=_prove(_fixture(z,N,old,road),plant,authority,road,poll,remaining,emit)
-        if trial is None and info['solver']=='bounded local stall':
-            try_joint(z,info['last_defect'],progress=False)
-        if trial is not None:
-            if sum(trial[0].ticks)!=target:raise ValueError('speed proof changed the target clock')
-            store_speed(*trial);outcome='proved'
+        last_accepted=None
+        def remember(q):
+            nonlocal last_accepted
+            last_accepted=q.copy()
+        def persist(q):
+            if q is None or draft_name is None:return
+            try:
+                pending_dir.mkdir(mode=0o700,parents=False,exist_ok=True)
+                save_draft(pending_dir/draft_name,identity,q,N)
+                emit('pending_saved',dict(target_ms=target,parent=parent,family=family,file=draft_name))
+            except (ValueError,OSError) as err:
+                emit('pending_refusal',dict(target_ms=target,parent=parent,family=family,reason=str(err)))
+        if draft_name is not None:options['remember']=remember
+        try:
+            z,info=projection(z,kernel,road,poll,lambda:remaining()<=2.,**options)
+        except TimeoutError:
+            persist(last_accepted)
+            raise
+        try:
+            outcome='censored' if info['solver']=='proof reserve' else 'resolved'
+            if trial is None and info['last_defect']<=TOL and remaining()>0.:
+                trial=_prove(_fixture(z,N,old,road),plant,authority,road,poll,remaining,emit)
+            if trial is None and info['solver']=='bounded local stall':
+                try_joint(z,info['last_defect'],progress=False)
+            if trial is not None:
+                if sum(trial[0].ticks)!=target:raise ValueError('speed proof changed the target clock')
+                store_speed(*trial);outcome='proved'
+        except TimeoutError:
+            persist(z)
+            raise
+        if outcome=='censored':persist(z)
         emit('speed_retry',dict(target_ms=target,parent=parent,family=family,
              outcome=outcome,seconds=time.monotonic()-started,defect=info['last_defect'],**meta))
         return trial
@@ -293,7 +340,21 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
     speed_cursor=margin_cursor=family_cursor=0
     speed_turns={}
     stop='tested portfolio exhausted'
+    for_turn=0
     try:
+        # A paid, validated warm restart gets a turn before fresh families,
+        # even if its fingerprint would no longer win normal shortlist rank.
+        if pending_dir is not None and previous_log is not None:
+            for _,family,z,N,fp in matching_speed_drafts(previous_log.parent/'pending',
+                    model=plant.digest,map_sha=authority.map_digest,route=authority.route.sha256,
+                    parent=trace_identity(verified),target_ms=target):
+                if remaining()<=2.:break
+                if fp in seen_speed[seed_row]:continue
+                try:trial=speed(seed_row,family,draft=(z,N,fp))
+                except (ValueError,RuntimeError) as err:
+                    emit('pending_refusal',dict(target_ms=target,parent=seed_row,family=family,reason=str(err)))
+                    continue
+                if trial is not None:return trial,None
         def all_margin():
             nonlocal margin_cursor,family_cursor
             # Recompute after each proof so the best regional parents get a
@@ -324,7 +385,6 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
                             if sector is not None:margin_cursor=priority.index(sector)+1
                             return key
             return None
-        for_turn=0
         while remaining()>2.:
             moved=False
             key=all_margin()

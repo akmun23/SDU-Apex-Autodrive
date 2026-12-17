@@ -48,6 +48,20 @@ baseline before accepting it. Resume requires the same map, directed route,
 and native build identity, including compiler; use the same setup that wrote
 the witness. The original witness is never modified.
 
+
+If a speed candidate in the alternate search runs out of budget, the optimizer may also save its last
+accepted numerical state under `pending/`. To continue that candidate, leave
+`pending/` and `run.jsonl` alongside the exact verified **parent** witness from
+the previous run, then pass that witness to `--resume-witness` with a new output
+directory. Its trace hash must match the candidate's `pending_saved.parent`
+field. A similarly fast alternative with a different trace is not the same
+parent. After fresh parent replay the optimizer checks the draft identity and
+tries matching pending work before ordinary cuts. It rebuilds the numerical
+solver from the draft, not the original solver's exact internal state.
+
+A `.pending.npz` file is never a verified witness and cannot be exported or
+passed as `--resume-witness`. Missing or incompatible drafts are ignored.
+
 `run.jsonl` records progress, and `run-summary.json` records the best verified
 result and stop reason when the process exits normally or handles an error.
 At the fastest verified lap time, `best` points to the widest independently

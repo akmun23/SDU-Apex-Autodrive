@@ -115,7 +115,7 @@ def correction(A,f,lam,z,poll):
     # below; if the active loop reaches its cap this is not a QP optimality claim.
     return np.clip(d,lower,upper).reshape(-1,23)*UNIT
 
-def projection(z,model,road,poll,reserve,*,clearance_goal=None,wall_guide_by_hold=None,try_qualify=None):
+def projection(z,model,road,poll,reserve,*,clearance_goal=None,wall_guide_by_hold=None,try_qualify=None,remember=None):
     if wall_guide_by_hold is None:
         guide=GUIDE if clearance_goal is None else clearance_goal
         threshold=.05 if clearance_goal is None else clearance_goal
@@ -128,6 +128,7 @@ def projection(z,model,road,poll,reserve,*,clearance_goal=None,wall_guide_by_hol
         threshold=.05
     assert admissible(z)
     z=z.copy();y=model.run(z);iterations=0;damping=1.e-7;why='bounded local stall'
+    if remember is not None:remember(z)
     c=None
     while True:
         poll()
@@ -170,6 +171,7 @@ def projection(z,model,road,poll,reserve,*,clearance_goal=None,wall_guide_by_hol
                     continue
                 if float(trial@trial)<cost*(1.-1.e-5/2**power):
                     z,y,c=v,value,trial_c
+                    if remember is not None:remember(z)
                     damping=max(1.e-12,min(reg*.05,1.e-5))
                     accepted=True
                     break

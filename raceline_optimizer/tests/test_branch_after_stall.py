@@ -1,3 +1,4 @@
+import pytest
 from optimizer_literal_cold import TOL,should_branch_after_stall
 
 
@@ -53,3 +54,47 @@ def test_cli_gives_portfolio_a_turn_then_can_restore_smaller_direct_cuts(tmp_pat
     summary=json.loads((out/'run-summary.json').read_text())
     assert summary['stop']=='tested portfolio and smaller cuts exhausted'
     assert summary['best']['lap_s']==4.785
+
+
+def test_cli_validated_pending_candidate_runs_before_ordinary_cut(tmp_path,monkeypatch):
+    from contextlib import nullcontext
+    import json
+    from types import SimpleNamespace
+    import numpy as np
+    import optimizer_literal_cold as runner
+
+    x=np.zeros((21,21));x[-1,2]=-2*np.pi
+    w=runner.make_fixture([239]*19+[244],[[0.,.01]]*20,x,winding=-1,map_sha256='a'*64,
+                           route_sha256='b'*64,model_sha256='c'*64)
+    proof=dict(lap_s=4.785,extra_mm=.121,trace=np.zeros((1,21)),clearance_profile={})
+    track=SimpleNamespace(grid=SimpleNamespace(resolution=.05,origin=(0.,0.),yaw=0.,
+                          free=np.zeros((3,3),bool)),map_digest='a'*64,
+                          route=SimpleNamespace(winding=-1,sha256='b'*64,gates=()))
+    monkeypatch.setattr(runner,'prepare_authority',lambda *a,**k:track)
+    monkeypatch.setattr(runner,'NativeOrbit',lambda *a,**k:SimpleNamespace(
+        digest='c'*64,library='noop',prove=lambda *a,**k:proof))
+    monkeypatch.setattr(runner.tire_seed,'limits',lambda *a:None)
+    monkeypatch.setattr(runner,'geos_footprint_session',lambda *a,**k:nullcontext(None))
+    monkeypatch.setattr(runner,'load_fixture',lambda *a,**k:w)
+    monkeypatch.setattr(runner,'save_durable_witness',lambda dest,w:dest.write_bytes(b'fixture'))
+    checked=[]
+    def matching(folder,**args):
+        checked.append((folder,args))
+        yield object()
+    monkeypatch.setattr(runner,'matching_speed_drafts',matching)
+    def advance(*a):
+        pytest.fail('ordinary cut should not precede the validated pending draft')
+    monkeypatch.setattr(runner,'advance',advance)
+    out=tmp_path/'new'
+    prefix=tmp_path/'old'
+    def search(*args,**kw):
+        assert kw['previous_log']==prefix/'run.jsonl'
+        assert kw['pending_dir']==out/'pending'
+        args[11]('margin_stop',{'reason':'tested portfolio exhausted'})
+        return None,None
+    monkeypatch.setattr(runner,'search_floor',search)
+    assert runner.run(tmp_path,tmp_path/'map',tmp_path/'yaml',out,'clockwise',None,420.,prefix/'seed')==0
+    assert len(checked)==1 and checked[0][0]==prefix/'pending'
+    assert checked[0][1]['target_ms']==4784
+    first=json.loads((out/'run.jsonl').read_text().splitlines()[0])
+    assert first['target_ms']==4784
