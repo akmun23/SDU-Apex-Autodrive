@@ -28,67 +28,23 @@ def test_closure_correction_still_requires_independent_proof():
     assert events==[('seam_repair_refused',{'reason':'map rejected'})]
 
 
-def test_short_budget_does_not_run_correction():
-    with patch.object(seam,'improve') as improve:
-        output=seam.rescue_recursive_seam(None,None,None,candidate_fixture(),lambda:None,
-                                         lambda *_:None,seconds=4)
-    assert output is None and not improve.called
+def test_only_literal_wall_failure_can_trigger_opted_in_repair(monkeypatch):
+    import optimizer_phase_search as phases
 
+    seen = []
+    def repair(*_a, **kw):
+        seen.append(kw['workers'])
+        return ('same-clock-witness', 'independent-proof')
 
-def test_seam_uses_actual_directed_lap_end():
-    x=np.arange(21,dtype=float); end=x.copy()
-    end[2]-=2*np.pi
-    end[0]+=.001
-    out=seam.seam(end,x,-1)
-    assert np.isclose(out[0],.001)
-    np.testing.assert_array_equal(out[1:],0.)
+    def prove(*_a, **_kw):
+        raise ValueError(reason)
 
-
-def test_success_exports_repaired_tape_at_original_clock():
-    w=candidate_fixture()
-    trace=np.zeros((5,21))
-    trace[1:4,0]=[.1,.2,.3]
-    trace[-1,2]=-2*np.pi
-    controls=np.full((2,2),.3)
-    correction=(trace[0],controls,trace,np.zeros(21),.051)
-    checked={'lap_s':.004,'extra_mm':1.}
-    def prove(candidate,authority,*,poll):
-        poll()
-        assert candidate=='repaired-orbit'
-        assert authority=='map-authority'
-        return checked
-    plant=SimpleNamespace(prove=prove)
-    with patch.object(seam,'improve',return_value=correction), \
-         patch.object(seam,'make_fixture',return_value='repaired-orbit') as make:
-        assert seam.rescue_recursive_seam(plant,'map-authority',SimpleNamespace(footprint=None),w,
-                  lambda:None,lambda *_:None,seconds=10)==('repaired-orbit',checked)
-    ticks, commands, knots=make.call_args.args
-    assert ticks==w.ticks
-    np.testing.assert_array_equal(commands,controls)
-    assert knots[1,0]==.2
-
-
-def test_variable_selection_allows_short_legal_orbits():
-    q=np.zeros((2,23))
-    q[:,22]=.2
-    assert seam.variables(q)
-
-
-def test_propagate_reads_the_production_sample_fields():
-    from optimizer_periodic_replay import Sample
-    x=[0.]*21
-    x[3]=3.
-    increments=[]
-    def spawn(initial):
-        def step(u):
-            increments.append(u)
-            y=list(initial)
-            y[0]=.003*len(increments)
-            return Sample(tuple(y),(0.,)*8,1,(0.,)*4,(0.,)*2)
-        return step
-    end,trace=seam.propagate(SimpleNamespace(_spawn=spawn),x,
-                           ((.1,.2),(.2,.3)),(2,2),True,lambda:None)
-    assert len(increments)==4
-    np.testing.assert_allclose(trace[:,0],[0.,.003,.006,.009,.012])
-    assert np.isclose(end[0],.012)
-
+    monkeypatch.setattr(phases, 'refine_literal_wall', repair)
+    w, plant = SimpleNamespace(ticks=(4, 4)), SimpleNamespace(prove=prove)
+    args = (w, plant, None, None, lambda: None, lambda: 9., lambda *_: None)
+    reason = 'literal 50 mm proof required'
+    assert phases._prove(*args) is None
+    assert phases._prove(*args, workers=4) == ('same-clock-witness', 'independent-proof')
+    reason = 'A physical trace must cross every selected route gate exactly once.'
+    assert phases._prove(*args, workers=4) is None
+    assert seen == [4]

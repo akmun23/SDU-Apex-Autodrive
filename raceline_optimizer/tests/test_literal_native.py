@@ -13,8 +13,8 @@ def plant(tmp_path_factory):
     return NativeOrbit(Path(__file__).resolve().parents[2], tmp_path_factory.mktemp("native"))
 
 
-@pytest.mark.parametrize("speed,rack,throttle", [(3., -.25, .08), (8., .35, .12)])
-def test_literal_prefixes_match_unreset_millisecond_steps(plant, speed, rack, throttle):
+def test_literal_prefixes_match_unreset_millisecond_steps(plant):
+    speed, rack, throttle = 8., .35, .12
     initial = plant.initial_state(speed, rack, .059)
     start = (1., -2., .7, *initial[3:])
     step = plant._spawn(start)

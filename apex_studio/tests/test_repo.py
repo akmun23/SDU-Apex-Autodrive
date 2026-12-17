@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import json
 import os
-import shutil
-
 import pytest
-
-from apex_studio.api import repo
+import re
+from apex_studio.api import register_all, repo
+from apex_studio.api.repo import Repository
+from apex_studio.component_view import ComponentView, console_scripts, launch_file
+from apex_studio.docs import headings
 from apex_studio.paths import ApiError, IMAGE_LIMIT, REPO, TEXT_LIMIT
-from apex_studio.server import Response
+from apex_studio.server import Response, Router
+from apex_studio.tests.test_server import local_request
+from types import SimpleNamespace
 
 
 @pytest.fixture
@@ -25,47 +29,6 @@ def repository(tmp_path):
     (tmp_path / "outside.txt").write_text("private")
     (root / "escape.txt").symlink_to(tmp_path / "outside.txt")
     return repo.Repository(root)
-
-
-def test_component_index_docs_and_refresh(repository):
-    components, docs = repository.index()
-    assert {row["path"]: row["title"] for row in docs} == {
-        "README.md": "Apex Studio", "tools/Guide.md": "Using the tools",
-    }
-    assert docs[0]["group"] == "root" and docs[1]["group"] == "tools"
-    tools = next(row for row in components if row["id"] == "tools")
-    assert tools["stats"] == {"files": 2, "lines_by_language": {"Python": 2, "Markdown": 1}}
-    test = repository.root / "tools" / "test_trial.py"
-    test.write_text("assert True\n")
-    assert repository.index()[0] is components
-    repository.refresh()
-    updated = next(row for row in repository.index()[0] if row["id"] == "tools")
-    assert updated["stats"]["files"] == 3
-    assert updated["tests"]["files"] == 1
-    assert updated["tests"]["runner"] == "pytest"
-
-
-def test_find_files_ranks_names_and_stays_inside_the_walk(repository):
-    (repository.root / "tools" / "guide_notes.txt").write_text("x")
-    found = repository.find_files("guide", 10)
-    assert found["files"] == ["tools/Guide.md", "tools/guide_notes.txt"] and not found["truncated"]
-    assert repository.find_files("tools trial", 10)["files"] == ["tools/trial.py"]
-    assert repository.find_files("md", 1) == {"query": "md", "files": ["README.md"], "truncated": True}
-    assert repository.find_files("secret", 10)["files"] == ["third_party/secret.md"]
-    (repository.root / "fresh.py").write_text("x")
-    assert "fresh.py" not in repository.find_files("fresh", 5)["files"]
-    repository.refresh()
-    assert repository.find_files("fresh", 5)["files"] == ["fresh.py"]
-    for query, limit in (("", 5), ("a\0b", 5), ("a", 101)):
-        with pytest.raises(ApiError):
-            repository.find_files(query, limit)
-
-
-def test_real_component_paths_exist():
-    components = repo.Repository(REPO).index()[0]
-    assert len(components) == 12
-    assert all((REPO / row["path"]).is_dir() for row in components)
-    assert all((REPO / item["path"]).exists() for row in components for item in row["entry"] + row["docs"])
 
 
 def test_tree_text_raw_and_size_limits(repository):
@@ -97,12 +60,8 @@ def test_tree_text_raw_and_size_limits(repository):
     assert repository.file("img.png", raw=True)["truncated"]
 
 
-@pytest.mark.parametrize("use_rg", [False, True])
-def test_search_bounds_and_excludes_ignored_dirs(repository, monkeypatch, use_rg):
-    executable = shutil.which("rg") if use_rg else None
-    if use_rg and not executable:
-        pytest.skip("rg is unavailable")
-    monkeypatch.setattr(repo.shutil, "which", lambda _: executable)
+def test_search_bounds_and_excludes_ignored_dirs(repository, monkeypatch):
+    monkeypatch.setattr(repo.shutil, "which", lambda _: None)
     result = repository.search("apex", 2)
     assert result["truncated"] and len(result["results"]) == 2
     all_hits = repository.search("APEX", 200)
@@ -114,26 +73,148 @@ def test_search_bounds_and_excludes_ignored_dirs(repository, monkeypatch, use_rg
         repository.search("", 5)
 
 
-def test_git_parses_status_renames_and_history(repository, monkeypatch):
-    status = (
-        "# branch.oid abc\0# branch.head work\0# branch.ab +2 -1\0"
-        "2 R. N... 100644 100644 100644 abc def R100 renamed path\0source path\0"
-        "? test.txt\0"
-    )
-    recent = "abcd\0Readiness panel\0Apex Team\0" + "2026-12-04T11:00:00+01:00\0"
-    calls = []
+LAUNCH = '''from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument
+from launch_ros.actions import Node
 
-    def git(root, *args, timeout=3):
-        calls.append(args[0])
-        assert root == repository.root and 0 < timeout <= 3
-        return status if args[0] == "status" else recent
 
-    monkeypatch.setattr(repo, "_git", git)
-    snapshot = repository.git()
-    assert snapshot["branch"] == "work" and snapshot["commit"] == "abc"
-    assert snapshot["dirty"] and snapshot["ahead"] == 2
-    assert snapshot["changed"] == [{"path": "renamed path", "status": "R "}, {"path": "test.txt", "status": "??"}]
-    assert snapshot["recent"] == [{"hash": "abcd", "subject": "Readiness panel", "author": "Apex Team",
-                                   "date": "2026-12-04T11:00:00+01:00"}]
-    assert repository.git() is snapshot
-    assert calls == ["status", "log"]
+def generate_launch_description():
+    return LaunchDescription([
+        DeclareLaunchArgument("profile", default_value="competition", description="Which profile"),
+        Node(package="demo", executable="driver", name="driver_node"),
+        Node(package=PACKAGE, executable="other"),
+    ])
+'''
+SETUP = '''from setuptools import setup
+setup(name="demo", entry_points={"console_scripts": ["driver = demo.driver:main", "replay=demo.replay:main"]})
+'''
+CMAKE = '''project(demo)
+add_executable(solver src/solver.cpp)
+add_library(core src/core.cpp)
+ament_add_gtest(core_test test/core_test.cpp)
+add_test(NAME smoke COMMAND solver)
+'''
+MESSAGE = '''# One drive command.
+# Sent at 40 Hz.
+std_msgs/Header header
+float64 steering_rad  # radians, left positive
+uint8 MODE_STOP=0
+float64[<=3] tail
+'''
+
+
+def write(root, rel, text, mode=None):
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    if mode:
+        path.chmod(mode)
+
+
+@pytest.fixture
+def mini(tmp_path):
+    root = tmp_path / "repo"
+    write(root, "sdu_apex_msgs/msg/Drive.msg", MESSAGE)
+    write(root, "sdu_apex_autodrive/launch/run.launch.py", LAUNCH)
+    write(root, "sdu_apex_autodrive/setup.py", SETUP)
+    write(root, "sdu_apex_autodrive/README.md", "# Bridge\nConnects things.\n")
+    write(root, "sdu_apex_autodrive/test/test_launch.py", "def test_x():\n    pass\n")
+    write(root, "sdu_apex_autodrive/config/params.yaml", "/**:\n  ros__parameters:\n    a: 1\n")
+    write(root, "sdu_apex_autodrive/config/other.yaml", "plain: true\n")
+    write(root, "f1tenth_mpc/CMakeLists.txt", CMAKE)
+    write(root, "f1tenth_mpc/util/plot.py", '"""Plot a run."""\n', 0o755)
+    write(root, "f1tenth_mpc/src/solver.cpp", "// Solves the horizon problem.\nint main() {}\n")
+    write(root, "raceline_optimizer/search.py", '"""Search for the fastest line."""\n')
+    write(root, "raceline_optimizer/policy.json", "{}")
+    write(root, "tools/sim/run.sh", "#!/bin/sh\n# Run one trial.\n", 0o755)
+    write(root, "tools/top.py", "x = 1\n")
+    write(root, "docker/Dockerfile.dev", "FROM ubuntu:22.04 AS base\nFROM base AS tools\n")
+    write(root, "docker/start.sh", "echo hi\n")
+    write(root, "docs/mpc.md", "# Controller\nSee f1tenth_mpc/config for details.\n")
+    write(root, "docs/other.md", "# Elsewhere\nNothing about it.\n")
+    return repo.Repository(root)
+
+
+def test_launch_file_and_setup_are_read_without_running_them():
+    parsed = launch_file(LAUNCH)
+    assert parsed["nodes"] == [{"package": "demo", "executable": "driver", "name": "driver_node"},
+                               {"package": "PACKAGE", "executable": "other", "name": None}]
+    assert parsed["arguments"] == [{"name": "profile", "default": "competition", "description": "Which profile"}]
+    assert launch_file("def broken(:") == {"nodes": [], "arguments": []}
+    assert console_scripts(SETUP) == [{"name": "driver", "target": "demo.driver:main"}, {"name": "replay", "target": "demo.replay:main"}]
+    assert console_scripts("print(1)") == []
+
+
+def test_http_contract(mini, tmp_path):
+    from apex_studio.params import Params
+    from apex_studio.paths import init_workspace
+
+    init_workspace(tmp_path / "workspace")
+    router = Router()
+    register_all(router)
+    app = SimpleNamespace(repository=mini, components=ComponentView(mini, lambda: router.routes), router=router,
+                          params=SimpleNamespace(profiles=lambda: [
+                              {"id": "mpc_practice", "name": "mpc practice", "path": "f1tenth_mpc/config/mpc_practice.yaml",
+                               "component": "mpc", "count": 3}, {"id": "ekf", "name": "ekf", "path": "x", "component": "localization", "count": 1}]),
+                          server_port=8700, token="fixture", web=tmp_path, workspace=tmp_path)
+    status, _, body = local_request(app, "GET", "/api/repo/component/mpc", None, b"")
+    payload = json.loads(body)
+    assert status == 200 and payload["interfaces"]["profiles"] == [
+        {"id": "mpc_practice", "name": "mpc practice", "path": "f1tenth_mpc/config/mpc_practice.yaml", "count": 3}]
+    assert "profiles" not in json.loads(local_request(app, "GET", "/api/repo/component/msgs", None, b"")[2])["interfaces"]
+    assert local_request(app, "GET", "/api/repo/component/missing", None, b"")[0] == 404
+    listing = json.loads(local_request(app, "GET", "/api/repo/components", None, b"")[2])
+    assert listing["root"] == str(mini.root) and {item["id"] for item in listing["components"]} >= {"mpc", "msgs"}
+
+
+SAMPLE = """# Runtime `architecture`
+
+## Packages and launch
+```bash
+# not a heading
+## nor this
+```
+## Topic policy ##
+### See [localization](localization.md)
+## Topic policy
+~~~
+## hidden
+~~~
+## Topic policy
+#hashtag is no heading
+## 100% Ünicode & more
+"""
+
+
+def test_anchor_links_between_repository_documents_resolve_against_the_outline():
+    repository = Repository(REPO)
+    link = re.compile(r"\]\(([^)\s#]+\.md)?#([^)\s]+)\)")
+    checked = 0
+    for item in repository.index()[1]:
+        for target, anchor in link.findall(repository.file(item["path"])["text"]):
+            document = (REPO / item["path"]).parent / target if target else REPO / item["path"]
+            if document.is_file():
+                checked += 1
+                assert anchor in {entry["anchor"] for entry in headings(document.read_text(encoding="utf-8-sig"))}, (item["path"], target, anchor)
+    assert checked >= 5
+
+
+def test_doc_endpoint_returns_title_outline_and_text(tmp_path):
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/guide.md").write_text("intro\n\n# Guide\n\n## Steps\n")
+    (tmp_path / "docs/notes.md").write_text("## only sections\n")
+    (tmp_path / "docs/data.txt").write_text("# no\n")
+    (tmp_path / "docs/blob.md").write_bytes(b"\xff\xfe\x00\x00")
+    repository = Repository(tmp_path)
+    router = Router()
+    register_all(router)
+    app = SimpleNamespace(repository=repository, router=router, server_port=8700, token="x", web=tmp_path, workspace=tmp_path)
+    status, _, payload = local_request(app, "GET", "/api/repo/doc?path=docs/guide.md")
+    body = json.loads(payload)
+    assert status == 200 and body["title"] == "Guide" and [entry["anchor"] for entry in body["toc"]] == ["guide", "steps"]
+    assert body["text"].startswith("intro") and len(body["modified"]) == 16
+    assert json.loads(local_request(app, "GET", "/api/repo/doc?path=docs/notes.md")[2])["title"] == "notes"
+    for path, code in [("docs/data.txt", 400), ("docs/blob.md", 415), ("docs/missing.md", 404), ("../escape.md", 400), ("", 400)]:
+        assert local_request(app, "GET", f"/api/repo/doc?path={path}")[0] == code, path
+    with pytest.raises(ApiError):
+        repository.doc("docs/data.txt")

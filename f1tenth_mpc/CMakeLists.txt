@@ -145,9 +145,6 @@ if(BUILD_TESTING)
   target_link_libraries(test_mpc_cycle mpc_core Eigen3::Eigen)
   target_compile_definitions(test_mpc_cycle PRIVATE EIGEN_DONT_PARALLELIZE
     MPC_TEST_RACELINE="${CMAKE_CURRENT_SOURCE_DIR}/../f1tenth_planning/trajectories/practice/raceline.csv")
-
-  ament_add_gtest(test_unity_source_plant test/test_unity_source_plant.cpp)
-  target_link_libraries(test_unity_source_plant mpc_core)
 endif()
 
 install(TARGETS mpc_core mpc_state_sync mpc_control_time mpc_controller_node

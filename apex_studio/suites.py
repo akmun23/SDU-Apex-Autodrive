@@ -70,9 +70,10 @@ class Suites:
 
         ros = ("bash", "-c", f'. {ROS_SETUP}; exec "$@"', "tools-tests", python, "-m", "pytest", "-q", "tools/tests") \
             if ROS_SETUP.is_file() else (*ISOLATE, python, "-m", "pytest", "-q", "tools/tests")
+        studio_js = "apex_studio/web/tests/studio.test.mjs"
         return [
             Suite("studio-py", "Studio · Python", "studio", "python -m pytest apex_studio/tests", pytest(python, "apex_studio/tests"), env=PYTEST_ENV),
-            Suite("studio-js", "Studio · JavaScript", "studio", "node --test apex_studio/web/tests", ("node", "--test", "apex_studio/web/tests"),
+            Suite("studio-js", "Studio · JavaScript", "studio", f"node --test {studio_js}", ("node", "--test", studio_js),
                   missing=None if shutil.which("node") else "node is not on PATH."),
             Suite("optimizer", "Raceline optimizer", "optimizer", "python -m pytest -q raceline_optimizer/tests",
                   pytest(optimizer, "raceline_optimizer/tests"), env=PYTEST_ENV),

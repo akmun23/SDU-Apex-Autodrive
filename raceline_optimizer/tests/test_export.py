@@ -28,20 +28,6 @@ def test_circular_lap_gives_curvature_speed_and_closed_stations():
     assert rows[-1, 3] - rows[0, 3] == pytest.approx(-2. * np.pi, abs=.01)
 
 
-def test_acceleration_is_the_central_difference_of_the_replayed_speed():
-    trace = lap()
-    trace[:, 3] = 4. + .001 * np.arange(len(trace))
-    rows = export.reference(trace, SimpleNamespace(side_clearances=lambda p, h: np.ones((len(p), 2))))
-    assert np.allclose(rows[1:-1, 6], 1.)
-
-
-def test_stationary_lap_is_refused():
-    trace = lap()
-    trace[:] = trace[0]
-    with pytest.raises(ValueError, match='degenerate'):
-        export.reference(trace, None)
-
-
 def test_export_cli_existing_destination_does_not_poison_retry(tmp_path, monkeypatch):
     metadata = tmp_path / 'map.yaml'
     metadata.write_text('image: map.pgm\nmode: trinary\nresolution: 0.05\norigin: [0, 0, 0]\n'

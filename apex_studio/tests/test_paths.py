@@ -1,31 +1,9 @@
 from __future__ import annotations
 
 import os
-
 import pytest
-
-from apex_studio.paths import ApiError, WORKSPACE_DIRS, init_workspace, open_file, safe_join
-
-
-def test_workspace_creation(tmp_path):
-    root = tmp_path / "workspace"
-    init_workspace(root)
-    assert all((root / name).is_dir() for name in WORKSPACE_DIRS)
-    marker = root / "jobs" / "keep.log"
-    marker.write_text("job output")
-    init_workspace(root)
-    assert marker.read_text() == "job output"
-
-
-def test_workspace_rejects_linked_layout(tmp_path):
-    root = tmp_path / "workspace"
-    target = tmp_path / "other"
-    root.mkdir()
-    target.mkdir()
-    (root / "racelines").symlink_to(target, target_is_directory=True)
-    with pytest.raises(OSError):
-        init_workspace(root)
-    assert not list(target.iterdir())
+from apex_studio.maps import MapCatalog
+from apex_studio.paths import ApiError, init_workspace, open_file, safe_join
 
 
 def test_relative_paths_and_link_boundaries(tmp_path):
@@ -55,3 +33,14 @@ def test_file_access_rejects_nonregular_files(tmp_path):
     for path in ("pipe", "folder", ""):
         with pytest.raises(ApiError, match="regular file"), open_file(tmp_path, path):
             pytest.fail("A nonregular file is accessible.")
+
+
+def test_map_and_line_catalog_reject_symlink_escapes(tmp_path):
+    workspace = tmp_path / "workspace"
+    init_workspace(workspace)
+    external = tmp_path / "leaf.csv"
+    external.write_text("s_m,x_m,y_m\n0,0,0\n1,0,1\n")
+    (workspace / "racelines/candidates/escape.csv").symlink_to(external)
+    (workspace / "maps/escape.yaml").symlink_to(external)
+    catalog = MapCatalog(tmp_path / "repo", workspace)
+    assert not catalog.racelines() and not catalog.maps()

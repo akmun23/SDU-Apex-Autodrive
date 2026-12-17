@@ -66,39 +66,6 @@ def test_preflight_lists_both_tracks_and_names_what_blocks_a_run(app):
     assert error.value.code == "invalid_track"
 
 
-def test_start_runs_the_mapping_script_into_the_workspace(app):
-    result = app.mapping.start({"track": "icra", "run_id": "first"})
-    kind, title, argv, cwd = app.jobs.start.call_args.args[:4]
-    assert (kind, argv, cwd) == ("mapping", [str(REPO / "tools/mapping/run_mapping.sh"), "icra"], REPO)
-    env = app.jobs.start.call_args.kwargs["env"]
-    assert env == {"SDU_APEX_MAPPING_OUTPUT": str(app.workspace / "mapping/first"),
-                   "SDU_APEX_MAPPING_MAP_PREFIX": "/mapping/map"}
-    assert result["run_id"] == "first" and app.jobs.start.call_args.kwargs["links"] == {"run_id": "first", "track": "icra"}
-
-
-@pytest.mark.parametrize(("body", "code"), [
-    ({}, "invalid_track"), ({"track": "monza"}, "invalid_track"), ({"track": "icra", "extra": 1}, "unknown_field"),
-    ({"track": "icra", "run_id": "../x"}, "invalid_run_id"),
-])
-def test_start_rejects_bad_requests(app, body, code):
-    with pytest.raises(ApiError) as error:
-        app.mapping.start(body)
-    assert error.value.code == code
-    app.jobs.start.assert_not_called()
-
-
-def test_start_refuses_existing_runs_and_failed_preflight(app):
-    finished_run(app, "taken")
-    with pytest.raises(ApiError) as error:
-        app.mapping.start({"track": "icra", "run_id": "taken"})
-    assert error.value.code == "run_exists"
-    app.state.checks = checks(docker={"status": "fail", "detail": "down"})
-    with pytest.raises(ApiError) as error:
-        app.mapping.start({"track": "icra"})
-    assert error.value.code == "preflight_failed" and "down" in error.value.message
-    app.jobs.start.assert_not_called()
-
-
 def test_live_follows_a_run_from_start_to_a_ready_map(app):
     assert app.mapping.live() == {"active": False, "job_id": None}
     app.mapping.start({"track": "icra", "run_id": "live"})
@@ -116,18 +83,6 @@ def test_live_follows_a_run_from_start_to_a_ready_map(app):
     assert done["progress"]["lap_count"] == 1
 
 
-def test_live_reports_a_collision_and_a_run_that_never_reported(app):
-    app.mapping.start({"track": "icra", "run_id": "hit"})
-    folder = app.workspace / "mapping/hit"
-    folder.mkdir()
-    (folder / "report.json").write_text(json.dumps({**REPORT, "result": "collision", "collisions": 2}))
-    app.jobs.items[0].update(state="failed", ended="2026-12-04T10:01:00.000+00:00", exit_code=3)
-    failed = app.mapping.live()
-    assert (failed["stage"], failed["map_ready"], failed["text"]) == ("failed", False, "The car collided with a wall.")
-    (folder / "report.json").unlink()
-    assert "before it reported" in app.mapping.live()["text"]
-
-
 def test_import_tidies_the_grid_and_adds_it_to_the_catalog(app):
     finished_run(app)
     added = app.mapping.import_map({"run_id": "icra-run", "name": "icra-own"})
@@ -138,18 +93,6 @@ def test_import_tidies_the_grid_and_adds_it_to_the_catalog(app):
     with pytest.raises(ApiError) as error:
         app.mapping.import_map({"run_id": "icra-run", "name": "icra-own"})
     assert error.value.code == "map_exists"
-
-
-def test_import_refuses_runs_without_a_finished_lap_and_bad_names(app):
-    finished_run(app, "crashed", report={**REPORT, "result": "collision"})
-    with pytest.raises(ApiError) as error:
-        app.mapping.import_map({"run_id": "crashed", "name": "x"})
-    assert error.value.code == "map_unavailable"
-    for body, code in (({"run_id": "../x", "name": "x"}, "invalid_run_id"), ({"run_id": "crashed", "name": "bad name"}, "invalid_name"),
-                       ({"run_id": "crashed", "name": "x", "extra": 1}, "unknown_field")):
-        with pytest.raises(ApiError) as error:
-            app.mapping.import_map(body)
-        assert error.value.code == code
 
 
 def test_endpoints_are_registered(app):

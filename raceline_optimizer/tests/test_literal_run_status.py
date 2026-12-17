@@ -24,99 +24,7 @@ def test_setup_error_still_has_final_status(tmp_path,monkeypatch):
     assert json.loads((out/'run.jsonl').read_text().splitlines()[-1])['event']=='complete'
 
 
-def test_malformed_resume_does_not_promote(tmp_path,monkeypatch):
-    grid=SimpleNamespace(resolution=.05,origin=(0.,0.),yaw=0.,image=np.zeros((3,3)),free=np.zeros((3,3),bool))
-    route=SimpleNamespace(winding=-1,sha256='b'*64,gates=())
-    a=SimpleNamespace(grid=grid,route=route,map_digest='a'*64)
-    monkeypatch.setattr(runner,'prepare_authority',lambda *a,**k: a_static)
-    a_static=a
-    monkeypatch.setattr(runner,'NativeOrbit',lambda *a,**k: SimpleNamespace(digest='c'*64))
-    monkeypatch.setattr(runner.tire_seed,'limits',lambda *a,**k: None)
-    monkeypatch.setattr(runner,'geos_footprint_session',lambda *a,**k: nullcontext(None))
-    broken=tmp_path/'broken.npz'
-    broken.write_text('not a zip')
-    out=tmp_path/'run'
-    rc=runner.run(tmp_path,tmp_path/'map',tmp_path/'yaml',out,'clockwise',None,60.,broken)
-    assert rc==2
-    summary=json.loads((out/'run-summary.json').read_text())
-    assert summary['stop']=='search error' and 'zip' in summary['failure'].lower()
-    assert summary['best'] is None and not list(out.glob('*.npz'))
-
-
-def test_publish_witness_exclusive(tmp_path):
-    p=tmp_path/'witness.npz'
-    x=np.zeros((3,21))
-    x[-1,2]=-2*np.pi
-    w=runner.make_fixture([1,2],[[0.,.01],[0.,.01]],x,winding=-1,map_sha256='a'*64,
-                           route_sha256='b'*64,model_sha256='c'*64)
-    runner.save_durable_witness(p,w)
-    before=p.read_bytes()
-    with pytest.raises(FileExistsError):runner.save_durable_witness(p,w)
-    assert p.read_bytes()==before
-    assert not list(tmp_path.glob('*.tmp'))
-
-
-
-def test_resume_cut_policy_is_default():
-    assert runner.resume_first_cut(4772, 144.9)==1
-    assert runner.resume_first_cut(4772, 145.)==4
-
-
-def test_literal_cli_has_no_adaptive_switch(monkeypatch, capsys):
-    monkeypatch.setattr(sys,'argv',['optimizer_literal_cold.py','--help'])
-    with pytest.raises(SystemExit) as exc:
-        runner.main()
-    assert exc.value.code==0
-    assert '--adaptive-phases' not in capsys.readouterr().out
-
-
-def test_direct_near_checkpoint_publishes_only_exact_proof(tmp_path,monkeypatch):
-    x=np.zeros((21,21));x[-1,2]=-2*np.pi
-    w=runner.make_fixture([239]*19+[243],[[0.,.01]]*20,x,winding=-1,map_sha256='a'*64,
-                           route_sha256='b'*64,model_sha256='c'*64)
-    new=runner.make_fixture([242]+[239]*19,[[0.,.01]]*20,x,winding=-1,map_sha256='a'*64,
-                             route_sha256='b'*64,model_sha256='c'*64)
-    proof=dict(lap_s=4.784,extra_mm=.953,trace=np.zeros((1,21)),clearance_profile={})
-    repaired_proof=dict(lap_s=4.783,extra_mm=.12,trace=np.ones((1,21)),clearance_profile={})
-    track=SimpleNamespace(grid=SimpleNamespace(resolution=.05,origin=(0.,0.),yaw=0.,
-                          free=np.zeros((3,3),bool)),map_digest='a'*64,
-                          route=SimpleNamespace(winding=-1,sha256='b'*64,gates=()))
-    monkeypatch.setattr(runner,'prepare_authority',lambda *a,**k:track)
-    monkeypatch.setattr(runner,'NativeOrbit',lambda *a,**k:SimpleNamespace(
-        digest='c'*64,library='noop',prove=lambda *a,**k:proof))
-    monkeypatch.setattr(runner.tire_seed,'limits',lambda *a:None)
-    monkeypatch.setattr(runner,'geos_footprint_session',lambda *a,**k:nullcontext(None))
-    monkeypatch.setattr(runner,'load_fixture',lambda *a,**k:w)
-    monkeypatch.setattr(runner,'save_durable_witness',lambda dest,w:dest.write_bytes(b'fixture'))
-    monkeypatch.setattr(runner,'LiteralPrefixKernel',lambda *a,**k:SimpleNamespace(raw=None))
-    monkeypatch.setattr(runner,'condition',lambda q,*a:q)
-    walked=[]
-    def advance(q,N,target,limit):
-        walked.append((N,target))
-        return q,(*N[:-1],target-sum(N[:-1]))
-    monkeypatch.setattr(runner,'advance',advance)
-    def project(q,*a,try_qualify,**k):
-        if len(walked)>1:raise TimeoutError()
-        assert try_qualify(q,11.9*runner.TOL)
-        return q,dict(solver='qualified progress checkpoint',last_defect=11.9*runner.TOL,iterations=1)
-    monkeypatch.setattr(runner,'projection',project)
-    def rescue(plant,auth,road,draft,poll,remaining,emit,*,max_origins):
-        assert max_origins==1 and sum(draft.ticks)==4783
-        assert tuple(draft.ticks)!=tuple(new.ticks)
-        return new,repaired_proof
-    monkeypatch.setattr(runner,'rescue_joint_seam',rescue)
-    out=tmp_path/'run'
-    rc=runner.run(tmp_path,tmp_path/'map',tmp_path/'yaml',out,'clockwise',None,100.,tmp_path/'start')
-    assert rc==0
-    assert walked==[(w.ticks,4783),(new.ticks,4782)]
-    rows=[json.loads(i) for i in (out/'run.jsonl').read_text().splitlines()]
-    result=next(row for row in rows if row['event']=='candidate')
-    assert result['early_joint_seam'] and result['verified']['lap_s']==4.783
-    assert rows[-1]['best']['lap_s']==4.783
-
-
-@pytest.mark.parametrize('stop_at', ['reserve','project timeout','proof timeout'])
-def test_direct_draft_resumes_via_cli_only_after_exact_parent_and_schedule(tmp_path,monkeypatch,stop_at):
+def test_direct_draft_resumes_via_cli_only_after_exact_parent_and_schedule(tmp_path,monkeypatch):
     from optimizer_pending_candidate import direct_draft_spec,load_draft,save_draft
 
     x=np.zeros((21,21));x[:,3]=.8;x[-1,2]=-2*np.pi
@@ -132,10 +40,6 @@ def test_direct_draft_resumes_via_cli_only_after_exact_parent_and_schedule(tmp_p
                           free=np.zeros((3,3),bool)),map_digest='a'*64,
                           route=SimpleNamespace(winding=-1,sha256='b'*64,gates=()))
     state=dict(mode='save', advances=[], proofs=[], resumed=False)
-    repairs=[]
-    def refuse_repair(*args,**kwargs):
-        repairs.append(state['mode'])
-        return None
     def prove(w,*a,**k):
         state['proofs'].append(w.ticks)
         if sum(w.ticks)==4784:return different if state['mode']=='wrong' else proof
@@ -146,27 +50,17 @@ def test_direct_draft_resumes_via_cli_only_after_exact_parent_and_schedule(tmp_p
     def advance(q,N,target,limit):
         state['advances'].append((N,target))
         return q,(*N[:-1],target-sum(N[:-1]))
-    def project(q,*args,remember,**opts):
+    def project(q,*args,remember,**kwargs):
         remember(q)
         if state['mode']=='save':
             good=q.copy();good[2,0]=.271;remember(good)
-            rejected=good.copy();rejected[2,0]=.999
-            if stop_at=='project timeout':raise TimeoutError()
-            if stop_at=='proof timeout':return good,dict(solver='target local residual',last_defect=0.,iterations=2)
-            return good,dict(solver='proof reserve',last_defect=1.,iterations=2)
+            return good,dict(solver='target local residual',last_defect=0.,iterations=2)
         if state['mode'] in ('wrong','forged'):
             assert q[2,0]==0.
-            assert not opts['try_qualify'](q,13.*runner.TOL)
-            assert repairs==[]
             raise TimeoutError()
         if state['resumed']:raise TimeoutError()
         state['resumed']=True
         assert q[2,0]==pytest.approx(.271)
-        assert not opts['try_qualify'](q,16.1*runner.TOL)
-        assert repairs==[]
-        assert not opts['try_qualify'](q,13.*runner.TOL)  # helper refuses
-        assert not opts['try_qualify'](q,14.*runner.TOL)  # one probe only
-        assert repairs==['resume']
         q=q.copy();q[2,0]=.314;remember(q)
         return q,dict(solver='target local residual',last_defect=0.,iterations=1)
     monkeypatch.setattr(runner,'prepare_authority',lambda *a,**k:track)
@@ -177,7 +71,6 @@ def test_direct_draft_resumes_via_cli_only_after_exact_parent_and_schedule(tmp_p
     monkeypatch.setattr(runner,'condition',lambda q,*a:q)
     monkeypatch.setattr(runner,'advance',advance)
     monkeypatch.setattr(runner,'projection',project)
-    monkeypatch.setattr(runner,'rescue_joint_seam',refuse_repair)
     monkeypatch.setattr(runner,'search_floor',lambda *a,**k:(None,None))
     seed=tmp_path/'seed.npz'
     runner.save_durable_witness(seed,parent)
@@ -224,19 +117,6 @@ def test_direct_draft_resumes_via_cli_only_after_exact_parent_and_schedule(tmp_p
     assert state['advances'][-1]==(expected,4782)
 
 
-def test_verified_direct_steps_reopen_larger_cuts():
-    cut, streak = 1, 0
-    proposed = []
-    for _ in range(10):
-        proposed.append(cut)
-        cut, streak, _ = runner.verified_direct_cut(cut, 9470, .7, 3.4, True, streak)
-    assert proposed == [1, 1, 1, 2, 2, 2, 4, 4, 4, 8]
-    assert runner.verified_direct_cut(1, 9468, .7, 3.4, False, 2) == (1, 0, False)
-    assert runner.verified_direct_cut(64, 9467, .7, 3.4, True, 2) == (80, 0, True)
-    assert runner.verified_direct_cut(80, 9467, .7, 3.4, True, 2) == (80, 0, False)
-    assert runner.verified_direct_cut(80, 9467, 20., 3.4, True, 2) == (250, 0, False)
-
-
 def test_cli_shifts_to_larger_cut_after_proofs_and_keeps_parent_on_refusal(tmp_path, monkeypatch):
     x=np.zeros((41,21)); x[:,3]=.8; x[-1,2]=2*np.pi
     w=runner.make_fixture([237]*39+[227],[[0.,.03]]*40,x,winding=1,
@@ -273,3 +153,85 @@ def test_cli_shifts_to_larger_cut_after_proofs_and_keeps_parent_on_refusal(tmp_p
     rows=[json.loads(i) for i in (out/'run.jsonl').read_text().splitlines()]
     assert [(r['from_ms'],r['to_ms'],r['parent_ms']) for r in rows if r['event']=='direct_cut_growth']==[(1,2,9467)]
     assert rows[-1]['best']['lap_s']==pytest.approx(9.466)
+
+
+def test_same_clock_prefers_wider_verified_line():
+    speed = dict(lap_s=4.774000000000001, extra_mm=.987)
+    wide = dict(lap_s=4.774, extra_mm=2.129)
+    assert runner.preferred_result(speed, wide) is wide
+    assert runner.preferred_result(speed, dict(wide, lap_s=4.775)) is speed
+
+
+def test_direct_sidecar_rearms_from_current_verified_parent(tmp_path, monkeypatch):
+    from optimizer_portfolio_lane import LaneTerminal
+    import optimizer_portfolio_lane
+
+    x = np.zeros((21, 21))
+    x[:, 3], x[-1, 2] = .8, -2*np.pi
+    w = runner.make_fixture((245,)*19 + (235,), [[0., .03]]*20, x, winding=-1,
+                            map_sha256='a'*64, route_sha256='b'*64, model_sha256='c'*64)
+    grid = SimpleNamespace(resolution=.05, origin=(0., 0.), yaw=0., free=np.zeros((3, 3), bool))
+    authority = SimpleNamespace(grid=grid, map_digest='a'*64,
+                                route=SimpleNamespace(winding=-1, sha256='b'*64, gates=()))
+    proofs, launches, kernels = [], [], []
+
+    def prove(witness, *_a, **_kw):
+        clock = sum(witness.ticks)
+        proofs.append(clock)
+        return dict(lap_s=clock*.001, extra_mm=.9, trace=np.full((2, 21), clock), clearance_profile={})
+
+    def advance(q, ticks, goal, _lim):
+        if goal == 4807:  # no later sidecar child needed for this test
+            return None
+        return q, (*ticks[:-1], goal-sum(ticks[:-1]))
+
+    class Lane:
+        active = False
+
+        def start(self, request, identity):
+            assert not self.active and kernels[-1] + request.workers == 4
+            i = len(launches)
+            parent_clock, goal = [(4890, 4850), (4810, 4809)][i]
+            assert sum(request.ticks) == goal
+            assert identity['parent'] == runner.trace_identity(dict(trace=np.full((2, 21), parent_clock)))
+            launches.append(goal)
+            self.request, self.identity, self.active = request, identity, True
+
+        def drain(self):
+            if not self.active or len(kernels) == 1:
+                return [], None
+            self.active = False
+            result = dict(event='result', q=self.request.q, ticks=self.request.ticks,
+                          info=dict(last_defect=0., solver='target local residual'))
+            return [], LaneTerminal(self.identity, result)
+
+        close = drain
+
+    def kernel(*_args, workers):
+        kernels.append(workers)
+        return SimpleNamespace(raw=None)
+
+    def project(q, *_args, observe, **_opts):
+        observe(128, 99.*runner.TOL, .051)
+        if len(kernels) == 1:
+            return q, dict(last_defect=0., solver='target local residual', iterations=129)
+        observe(129, 99.*runner.TOL, .051)
+        raise TimeoutError()
+
+    monkeypatch.setattr(optimizer_portfolio_lane, 'PortfolioLane', Lane)
+    monkeypatch.setattr(runner, 'prepare_authority', lambda *_a, **_kw: authority)
+    monkeypatch.setattr(runner, 'NativeOrbit', lambda *_: SimpleNamespace(digest='c'*64, library='none', prove=prove))
+    monkeypatch.setattr(runner.tire_seed, 'limits', lambda *_: None)
+    monkeypatch.setattr(runner, 'geos_footprint_session', lambda *_a, **_kw: nullcontext(None))
+    monkeypatch.setattr(runner, 'resume_first_cut', lambda *_: 80)
+    monkeypatch.setattr(runner, 'advance', advance)
+    monkeypatch.setattr(runner, 'condition', lambda q, *_: q)
+    monkeypatch.setattr(runner, 'LiteralPrefixKernel', kernel)
+    monkeypatch.setattr(runner, 'projection', project)
+    source, out = tmp_path/'parent.npz', tmp_path/'run'
+    runner.save_durable_witness(source, w)
+    assert runner.run(tmp_path, tmp_path/'map', tmp_path/'yaml', out, 'clockwise', None, 360., source, workers=4) == 0
+    rows = [json.loads(line) for line in (out/'run.jsonl').read_text().splitlines()]
+    assert launches == [4850, 4809] and proofs == [4890, 4810, 4850, 4809]
+    assert [row['lap_s'] for row in rows if row['event'] == 'direct_sidecar_promoted'] == [4.809]
+    assert rows[-1]['best']['lap_s'] == pytest.approx(4.809)

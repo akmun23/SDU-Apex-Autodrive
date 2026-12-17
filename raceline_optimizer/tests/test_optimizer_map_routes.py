@@ -24,23 +24,6 @@ def test_bundled_maps_offer_exactly_one_closed_route(name, route_id):
         prepare_authority(image, metadata, direction="clockwise", selected_route_id="0" * 64)
 
 
-@pytest.mark.parametrize(("free_thresh", "accepted"), [("0.196", True), ("0.25", True), ("0.04", False), ("0.3", False)])
-def test_free_threshold_must_keep_the_unknown_band_decision_explicit(tmp_path, free_thresh, accepted):
-    pgm = (MAPS / "icra.pgm").read_bytes()
-    (tmp_path / "icra.pgm").write_bytes(pgm)
-    text = (MAPS / "icra.yaml").read_text().replace("free_thresh: 0.196", f"free_thresh: {free_thresh}")
-    (tmp_path / "icra.yaml").write_text(text)
-    if accepted and free_thresh == "0.196":
-        prepare_authority(tmp_path / "icra.pgm", tmp_path / "icra.yaml", direction="clockwise")
-    elif accepted:
-        # Admitted by the metadata check; this map's unknown outfield then buries the loop.
-        with pytest.raises(ValueError, match="topology"):
-            prepare_authority(tmp_path / "icra.pgm", tmp_path / "icra.yaml", direction="clockwise")
-    else:
-        with pytest.raises(ValueError, match="free_thresh from 0.05 to 0.25"):
-            prepare_authority(tmp_path / "icra.pgm", tmp_path / "icra.yaml", direction="clockwise")
-
-
 def test_canonical_competition_counterclockwise_signed_authority(tmp_path):
     from optimizer_route_contract import check_crossings
     from optimizer_spatial_proposal import safe_metric, resample

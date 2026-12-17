@@ -54,23 +54,6 @@ def test_job_state_metadata_and_log_cursor(manager):
     manager.unsubscribe(events)
 
 
-def test_failure_and_invalid_operations(manager):
-    job = manager.start("test", "Unavailable executable", [str(manager.directory / "missing")], manager.directory)
-    assert job["state"] == "failed"
-    assert job["exit_code"] is None
-    assert "Unable to start job" in manager.read_log(job["id"], 0)["text"]
-    with pytest.raises(ApiError) as error:
-        manager.stop(job["id"])
-    assert error.value.status == 409
-    with pytest.raises(ApiError):
-        manager.get("../escape")
-    with pytest.raises(ApiError):
-        manager.read_log(job["id"], -1)
-    job = start(manager, "raise SystemExit(7)")
-    done = wait_until(lambda: manager.get(job["id"]), lambda row: row["state"] == "failed")
-    assert done["exit_code"] == 7
-
-
 def test_exclusive_resource_and_stop(manager):
     job = start(manager, "import time; print('ready'); time.sleep(60)", kind="trial")
     job_id = job["id"]

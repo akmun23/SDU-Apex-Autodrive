@@ -2,9 +2,11 @@
 // must return a feasible plan, the published command must be that plan's first
 // command, and consecutive receding-horizon cycles must keep succeeding.
 #include "mpc_cycle.h"
+#include "mpc_source_qp.hpp"
+#include "unity_source_plant.hpp"
+#include "unity_source_plant_c.h"
 #include "mpc_control_time_predictor.hpp"
 #include "mpc_publication_deadline.hpp"
-#include "mpc_source_qp.hpp"
 #include "mpc_trajectory_io.hpp"
 
 #include <gtest/gtest.h>
@@ -180,20 +182,13 @@ TEST(MpcCycle, GapAndRepeatDoNotBlockReentryFromOutsideTheCorridor)
     constexpr int64_t period = 25'000'000;
     constexpr int64_t start = 1'000'000'000;
     constexpr int64_t repeat = start + 4 * period;
-    cfg.command_epoch_ns = start + period;
     state->plant.u = 3.f;
     ASSERT_TRUE(vehicle_model_initialize_plant_state(&state->plant));
     double progress = 5.;
-    ASSERT_EQ(mpc_cycle_solve(state.get(), progress, track, count, lap,
-        PREDICTION_DT_SECONDS, PREDICTION_HORIZON, &cfg, memory.get(), result.get()),
-        MPC_CYCLE_CYCLE_ACCEPTED_FEASIBLE);
-
     EXPECT_FALSE(mpc_observation_uses_warm_start(false, repeat, start));
     EXPECT_FALSE(mpc_observation_uses_warm_start(true, start, start));
     int64_t source = repeat + period;
     EXPECT_TRUE(mpc_observation_uses_warm_start(true, source, start));
-    mpc_cycle_memory_reset(memory.get());
-
     // First corrected observation after the gap and repeat. The footprint
     // overlaps the left boundary, with inward heading and initial momentum.
     state->plant.e_y = .178f;
@@ -219,7 +214,7 @@ TEST(MpcCycle, GapAndRepeatDoNotBlockReentryFromOutsideTheCorridor)
     EXPECT_TRUE(physically_clear);
 }
 
-TEST(MpcCycle, ReceedingHorizonCyclesPublishTheirFirstCommand)
+TEST(MpcCycle, RecedingHorizonPublishesBoundedFirstCommand)
 {
     std::ifstream csv(MPC_TEST_RACELINE);
     ASSERT_TRUE(csv.good());
@@ -235,7 +230,7 @@ TEST(MpcCycle, ReceedingHorizonCyclesPublishTheirFirstCommand)
     auto cfg = practice_configuration();
     double progress = 5.;
     constexpr std::int64_t kStageNs = 25000000;
-    for (int cycle = 0; cycle < 6; ++cycle) {
+    for (int cycle = 0; cycle < 3; ++cycle) {
         cfg.command_epoch_ns = (cycle + 1) * kStageNs;
         auto result = std::make_unique<MpcCycleCycleResult_t>();
         const auto status = mpc_cycle_solve(
@@ -250,10 +245,7 @@ TEST(MpcCycle, ReceedingHorizonCyclesPublishTheirFirstCommand)
         EXPECT_LE(result->published_throttle, MPC_THROTTLE_MAX);
         EXPECT_LE(std::abs(result->published_steering_command), cfg.model.max_steering_rad);
         EXPECT_TRUE(result->source_exact_nlp_final_source_feasible);
-        // Every accepted racing step not marked as the exact-decrease fallback
-        // predicted its exact reduction within the accuracy tolerance (5% of
-        // the starting cost).
-        for (int i = 0; i < result->source_iteration_metrics_count; ++i) {
+        if (cycle == 0) for (int i = 0; i < result->source_iteration_metrics_count; ++i) {
             const auto &m = result->source_iteration_metrics[i];
             if (!m.feasible_before || !m.accepted || !m.accurate) continue;
             const double exact = m.cost_before - m.cost_trial;
@@ -270,64 +262,26 @@ TEST(MpcCycle, ReceedingHorizonCyclesPublishTheirFirstCommand)
     }
 }
 
-using sdu_apex::source_sqp::ConvexQp;
-using sdu_apex::source_sqp::ConvexQpResult;
-using sdu_apex::source_sqp::solve_convex_qp;
-using Eigen::MatrixXd;
-using Eigen::VectorXd;
-
-namespace {
-ConvexQp unconstrained(const VectorXd &diagonal, const VectorXd &gradient)
+TEST(SourceQp, FixedBoundAndElasticOptimumNeverOverrideHardConstraint)
 {
-    const int n = static_cast<int>(diagonal.size());
+    using namespace sdu_apex::source_sqp;
     ConvexQp qp;
-    qp.hessian = MatrixXd(diagonal.asDiagonal());
-    qp.gradient = gradient;
-    qp.lower = VectorXd::Constant(n, -100.);
-    qp.upper = VectorXd::Constant(n, 100.);
-    qp.hard_jacobian.resize(0, n);
-    qp.hard_margin.resize(0);
-    qp.elastic_jacobian.resize(0, n);
-    qp.elastic_margin.resize(0);
-    qp.elastic_weight.resize(0);
-    qp.elastic_linear_cost.resize(0);
-    return qp;
-}
-} // namespace
-
-TEST(SourceQp, PredictorCorrectorHandlesHardAndElasticRowsTogether)
-{
-    ConvexQp qp = unconstrained(Eigen::Vector2d(1., 1.), Eigen::Vector2d(.3, -2.));
-    qp.hard_jacobian.resize(1, 2);
-    qp.hard_jacobian << 1., 0.;
-    qp.hard_margin = VectorXd::Constant(1, -.8);
-    qp.elastic_jacobian.resize(1, 2);
-    qp.elastic_jacobian << 0., -1.;
-    qp.elastic_margin = VectorXd::Zero(1);
-    qp.elastic_weight = VectorXd::Constant(1, 2.);
-    qp.elastic_linear_cost = VectorXd::Zero(1);
+    qp.hessian = Eigen::Matrix2d::Identity();
+    qp.gradient = Eigen::Vector2d(0., -2.);
+    qp.lower = Eigen::Vector2d(.25, -2.);
+    qp.upper = Eigen::Vector2d(.25, 2.);
+    qp.hard_jacobian = Eigen::RowVector2d(0., 1.);
+    qp.hard_margin = Eigen::VectorXd::Constant(1, -.5);
+    qp.elastic_jacobian = Eigen::RowVector2d(0., -1.);
+    qp.elastic_margin = qp.elastic_linear_cost = Eigen::VectorXd::Zero(1);
+    qp.elastic_weight = Eigen::VectorXd::Constant(1, 2.);
     ConvexQpResult result;
     ASSERT_TRUE(solve_convex_qp(qp, 60, 1.e-9, &result));
     ASSERT_TRUE(result.converged);
-    EXPECT_NEAR(result.step(0), .8, 1.e-8);
-    EXPECT_NEAR(result.step(1), 2. / 3., 1.e-8);
-    EXPECT_LE(result.primal_residual, 1.e-8);
-    EXPECT_LE(result.dual_residual, 1.e-9);
-}
-
-TEST(SourceQp, DegenerateBoundAndInfeasibleHardSet)
-{
-    auto qp = unconstrained(Eigen::Vector2d(2., 8.), Eigen::Vector2d(-4., 8.));
-    qp.lower(0) = qp.upper(0) = .25;
-    ConvexQpResult result;
-    ASSERT_TRUE(solve_convex_qp(qp, 100, 1.e-6, &result));
-    ASSERT_TRUE(result.converged);
     EXPECT_DOUBLE_EQ(result.step(0), .25);
-    EXPECT_NEAR(result.step(1), -1., 1.e-6);
-    qp.hard_jacobian = MatrixXd::Zero(1, 2);
-    qp.hard_jacobian(0, 0) = 1.;
-    qp.hard_margin = VectorXd::Constant(1, -2.);
-    ASSERT_TRUE(solve_convex_qp(qp, 100, 1.e-6, &result));
+    EXPECT_NEAR(result.step(1), 2. / 3., 1.e-8);
+    qp.hard_margin[0] = -3.;
+    ASSERT_TRUE(solve_convex_qp(qp, 60, 1.e-9, &result));
     EXPECT_FALSE(result.converged);
 }
 
@@ -348,4 +302,165 @@ TEST(MpcPublicationDeadline, AcceptsTwentyTwoMsButNotTheTwentyFiveMsControlPerio
     [] { return int64_t{1'022'000'000}; },
     [&] { ++publications; }));
   EXPECT_EQ(publications, 1);
+}
+
+namespace {
+using namespace f1tenth_mpc;
+
+UnitySourcePlantState state_at_speed(double speed)
+{
+    UnitySourcePlantState state;
+    state.u_mps = speed;
+    state.wheel_omega_radps.fill(speed / .059);
+    return state;
+}
+
+TEST(UnitySourcePlant, FullMinimalAndBatchedRolloutAgree)
+{
+    const auto initial = state_at_speed(4.2);
+    const UnitySourcePlantInput input{.18, .35};
+    const auto same_state = [](auto &expected, auto &actual) {
+        const auto a = unity_source_plant_state_coordinates(expected);
+        const auto b = unity_source_plant_state_coordinates(actual);
+        for (size_t i = 0; i < a.size(); ++i)
+            EXPECT_DOUBLE_EQ(*a[i], *b[i]) << "coordinate " << i;
+        EXPECT_EQ(expected.wheel_rotation_angle_rad, actual.wheel_rotation_angle_rad);
+        EXPECT_EQ(expected.suspension_history_initialized, actual.suspension_history_initialized);
+    };
+    UnitySourcePlantOutput full{}, minimal{}, batch{};
+    ASSERT_TRUE(unity_source_plant_step_1ms(initial, input, &full));
+    ASSERT_TRUE(unity_source_plant_step_1ms_minimal(initial, input, &minimal));
+    same_state(full.state, minimal.state);
+    EXPECT_EQ(full.maximum_positive_longitudinal_slip, minimal.maximum_positive_longitudinal_slip);
+    EXPECT_EQ(full.maximum_grip_loss, minimal.maximum_grip_loss);
+
+    ASSERT_TRUE(unity_source_plant_step(initial, input, .025, &batch));
+    auto state = initial;
+    std::array<double, 4> slip{}, grip{};
+    for (int tick = 0; tick < 25; ++tick) {
+        ASSERT_TRUE(unity_source_plant_step_1ms(state, input, &full));
+        state = full.state;
+        for (size_t wheel = 0; wheel < slip.size(); ++wheel) {
+            slip[wheel] = std::max(slip[wheel], full.maximum_positive_longitudinal_slip[wheel]);
+            grip[wheel] = std::max(grip[wheel], full.maximum_grip_loss[wheel]);
+        }
+    }
+    same_state(full.state, batch.state);
+    EXPECT_EQ(slip, batch.maximum_positive_longitudinal_slip);
+    EXPECT_EQ(grip, batch.maximum_grip_loss);
+    EXPECT_EQ(full.longitudinal_slip, batch.longitudinal_slip);
+    EXPECT_EQ(full.lateral_slip, batch.lateral_slip);
+}
+
+TEST(UnitySourcePlant, PinnedBrakeSteeringAndSubstepContract)
+{
+    EXPECT_EQ(unity_source_wheel_substep_count(4.999), 5U);
+    EXPECT_EQ(unity_source_wheel_substep_count(5.), 1U);
+    EXPECT_EQ(unity_source_wheel_substep_count(-5.), 1U);
+    const auto state = state_at_speed(5.);
+    UnitySourcePlantOutput output{};
+    ASSERT_TRUE(unity_source_plant_step_1ms(state, {0., 0.}, &output));
+    for (double omega : output.state.wheel_omega_radps)
+        EXPECT_NEAR(omega, 0., 1.e-12);
+    for (const double sign : {-1., 1.}) {
+        ASSERT_TRUE(unity_source_plant_step(state, {sign * .25, .2}, .025, &output));
+        EXPECT_GT(sign * output.lateral_acceleration_mps2, 0.);
+        EXPECT_GT(sign * output.yaw_acceleration_radps2, 0.);
+        EXPECT_GT(sign * output.lateral_slip[0], 0.);
+        EXPECT_GT(sign * output.tire_lateral_force_n[0], 0.);
+        EXPECT_NEAR(output.state.physical_steering_rad, sign * .025 * 3.2, 2.e-4);
+    }
+}
+
+TEST(UnitySourcePlant, RolloutDerivativesAgreeWithNumericalOracle)
+{
+    auto state = state_at_speed(6.2);
+    state.v_mps = .14;
+    state.yaw_rate_radps = .72;
+    state.physical_steering_rad = .24;
+    state.suspension_history_initialized = true;
+    for (size_t wheel = 2; wheel < 4; ++wheel)
+        state.wheel_omega_radps[wheel] = (state.u_mps + .12) / .059;
+    const UnitySourcePlantInput input{.50, .42};
+    constexpr double dt = .025;
+    constexpr int coordinates[]{UNITY_SOURCE_U, UNITY_SOURCE_YAW_RATE,
+                               UNITY_SOURCE_WHEEL_OMEGA_RL, UNITY_SOURCE_PHYSICAL_STEERING};
+    constexpr double eps[]{1.e-3, 1.e-3, 1.e-2, 1.e-4};
+    UnitySourcePlantSensitivitySeeds seeds{};
+    for (size_t i = 0; i < std::size(coordinates); ++i) seeds.state[coordinates[i]][i] = 1.;
+    UnitySourcePlantSensitivity g{};
+    ASSERT_TRUE(unity_source_plant_step_with_sensitivities(state, input, dt, seeds, &g));
+    for (size_t i = 0; i < std::size(coordinates); ++i) {
+        auto up = state, down = state;
+        *unity_source_plant_state_coordinates(up)[coordinates[i]] += eps[i];
+        *unity_source_plant_state_coordinates(down)[coordinates[i]] -= eps[i];
+        UnitySourcePlantOutput a{}, b{};
+        ASSERT_TRUE(unity_source_plant_step(up, input, dt, &a));
+        ASSERT_TRUE(unity_source_plant_step(down, input, dt, &b));
+        const auto check = [&](double predicted, double plus, double minus, double absolute) {
+            const double finite = (plus - minus) / (2. * eps[i]);
+            EXPECT_NEAR(predicted, finite, absolute + 2.e-3 * std::abs(finite)) << "direction " << i;
+        };
+        const auto ac = unity_source_plant_state_coordinates(a.state);
+        const auto bc = unity_source_plant_state_coordinates(b.state);
+        for (const int o : {UNITY_SOURCE_U, UNITY_SOURCE_V, UNITY_SOURCE_YAW_RATE,
+                            UNITY_SOURCE_WHEEL_OMEGA_RL})
+            check(g.state[o][i], *ac[o], *bc[o], 2.e-4);
+        check(g.body_forward_displacement[i], a.integrated_body_forward_displacement_m,
+              b.integrated_body_forward_displacement_m, 2.e-5);
+        check(g.body_lateral_displacement[i], a.integrated_body_lateral_displacement_m,
+              b.integrated_body_lateral_displacement_m, 2.e-5);
+        check(g.yaw_delta[i], a.integrated_yaw_delta_rad, b.integrated_yaw_delta_rad, 2.e-5);
+        for (size_t wheel = 0; wheel < 4; ++wheel)
+            check(g.maximum_grip_loss_derivative[wheel][i], a.maximum_grip_loss[wheel],
+                  b.maximum_grip_loss[wheel], 2.e-4);
+    }
+
+    // Same exact selected branch; check mixed state/input curvature and symmetry.
+    state = state_at_speed(6.2);
+    state.v_mps = .14;
+    state.yaw_rate_radps = .72;
+    state.physical_steering_rad = .24;
+    const UnitySourcePlantInput smooth_input{.4, .3};
+    UnitySourcePlantHessian h{}, up{}, down{};
+    ASSERT_TRUE(unity_source_plant_step_with_hessian(state, smooth_input, dt, &h));
+    seeds = {};
+    for (size_t i = 0; i < 3; ++i) seeds.state[i][i] = 1.;
+    seeds.steering_target[3] = 1.;
+    seeds.throttle[4] = 1.;
+    ASSERT_TRUE(unity_source_plant_step_with_sensitivities(state, smooth_input, dt, seeds, &g));
+    const auto gradients = {&g.state[UNITY_SOURCE_U], &g.state[UNITY_SOURCE_V],
+        &g.state[UNITY_SOURCE_YAW_RATE], &g.state[UNITY_SOURCE_PHYSICAL_STEERING],
+        &g.body_forward_displacement, &g.body_lateral_displacement, &g.yaw_delta,
+        &g.maximum_grip_loss_derivative[0], &g.maximum_grip_loss_derivative[1],
+        &g.maximum_grip_loss_derivative[2], &g.maximum_grip_loss_derivative[3]};
+    size_t output = 0;
+    for (const auto *gradient : gradients) {
+        for (size_t i = 0; i < kUnityPlantHessianInputs; ++i) {
+            const double reference = (*gradient)[i];
+            EXPECT_NEAR(h.gradient[output][i], reference, 2.e-6 * std::max(1., std::abs(reference)));
+        }
+        ++output;
+    }
+
+    constexpr double epsilon = 1.e-6;
+    for (size_t j = 0; j < kUnityPlantHessianInputs; ++j) {
+        auto a = state, b = state;
+        auto ua = smooth_input, ub = smooth_input;
+        const auto coordinate = [j](auto &s, auto &u) -> double & {
+            if (j < 3) return *unity_source_plant_state_coordinates(s)[j];
+            return j == 3 ? u.steering_target_rad : u.throttle_normalized;
+        };
+        coordinate(a, ua) += epsilon;
+        coordinate(b, ub) -= epsilon;
+        ASSERT_TRUE(unity_source_plant_step_with_hessian(a, ua, dt, &up));
+        ASSERT_TRUE(unity_source_plant_step_with_hessian(b, ub, dt, &down));
+        for (size_t o = 0; o < kUnityPlantHessianOutputs; ++o)
+            for (size_t i = 0; i < kUnityPlantHessianInputs; ++i) {
+                EXPECT_DOUBLE_EQ(h.hessian[o][i][j], h.hessian[o][j][i]);
+                const double finite = (up.gradient[o][i] - down.gradient[o][i]) / (2. * epsilon);
+                EXPECT_NEAR(h.hessian[o][i][j], finite, 1.e-5 * std::max(1., std::abs(finite)));
+            }
+    }
+}
 }

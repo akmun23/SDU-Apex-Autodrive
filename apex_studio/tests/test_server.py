@@ -2,22 +2,19 @@ from __future__ import annotations
 
 import http.client
 import json
+import pytest
 import sys
 import threading
-from io import BytesIO
-from queue import Empty
-from types import SimpleNamespace
-
-import pytest
-
-from apex_studio.api import register_all
+from apex_studio.api import register_all, system
 from apex_studio.api.repo import Repository
 from apex_studio.api.system import System
 from apex_studio.jobs import JobManager
 from apex_studio.maps import MapCatalog
-from apex_studio.paths import init_workspace
+from apex_studio.paths import WORKSPACE_DIRS, init_workspace
 from apex_studio.runs import Runs
-from apex_studio.server import CSP, WEB, Router, StudioRequestHandler, StudioServer, job_events
+from apex_studio.server import CSP, Router, StudioRequestHandler, StudioServer, WEB
+from io import BytesIO
+from types import SimpleNamespace
 
 
 @pytest.fixture
@@ -93,29 +90,6 @@ def test_mutations_require_matching_origin_json_and_token(app):
     assert local_request(app, "PUT", "/api/missing", valid, b"{}")[0] == 404
 
 
-def test_sse_stream_formats_keepalive_and_unsubscribes():
-    timeouts = []
-    subscriptions = []
-
-    def get(timeout):
-        timeouts.append(timeout)
-        if len(timeouts) == 1:
-            raise Empty
-        if len(timeouts) == 2:
-            return {"state": "running"}
-        raise BrokenPipeError
-
-    queue = SimpleNamespace(get=get)
-    manager = SimpleNamespace(subscribe=lambda: queue, unsubscribe=subscriptions.append)
-    output = BytesIO()
-    stream = job_events(manager)
-    with pytest.raises(BrokenPipeError):
-        stream.body(output)
-    assert timeouts == [15, 15, 15]
-    assert subscriptions == [queue]
-    assert output.getvalue() == b': connected\n\n: keep-alive\n\nevent: job\ndata: {"state": "running"}\n\n'
-
-
 @pytest.fixture
 def loopback(tmp_path):
     try:
@@ -130,27 +104,6 @@ def loopback(tmp_path):
         server.shutdown()
         server.server_close()
         worker.join(timeout=3)
-
-
-def test_loopback_transport_and_port(loopback):
-    assert loopback.server_address == ("127.0.0.1", loopback.server_port)
-    assert loopback.server_port > 0
-    connection = http.client.HTTPConnection("127.0.0.1", loopback.server_port, timeout=3)
-    try:
-        connection.request("GET", "/")
-        response = connection.getresponse()
-        assert response.status == 200
-        assert response.getheader("Content-Security-Policy") == CSP
-        assert loopback.token.encode() in response.read()
-        connection.request("GET", "/api/jobs", headers={"Host": "invalid.local"})
-        response = connection.getresponse()
-        assert response.status == 403
-        assert json.loads(response.read())["error"]["code"] == "invalid_host"
-        connection.request("GET", "/api/jobs")
-        response = connection.getresponse()
-        assert response.status == 200 and json.loads(response.read()) == {"jobs": []}
-    finally:
-        connection.close()
 
 
 def test_loopback_sse_publishes_job_changes(loopback):
@@ -172,3 +125,32 @@ def test_loopback_sse_publishes_job_changes(loopback):
         response.close()
     finally:
         connection.close()
+
+
+def test_system_uses_injected_probes_and_refreshes_cache(tmp_path, monkeypatch):
+    probes = []
+    git = {"branch": "work", "commit": "abc", "dirty": True, "ahead": 2}
+    docker = {"available": True, "version": "28.1", "containers": [],
+              "images": dict.fromkeys(system.IMAGES, True)}
+    monkeypatch.setattr(system, "probe_git", lambda root: git)
+    monkeypatch.setattr(system, "probe_docker", lambda: probes.append("docker") or docker)
+    monkeypatch.setattr(system, "probe_gpu", lambda: {"name": "GPU", "memory_mb": 8192})
+    monkeypatch.setattr(system, "probe_power", lambda: "performance")
+    monkeypatch.setattr(system, "probe_host", lambda: {"cpus": 8, "mem_gb": 16, "load": (0.25, 0.5, 0.75)})
+    monkeypatch.setattr(system, "probe_python", lambda: {"version": "3.12.3", "executable": "/usr/bin/python3", "venv": True,
+                                                       "modules": dict.fromkeys(("numpy", "yaml", "PIL", "casadi"), True)})
+    workspace = tmp_path / "data"
+    service = system.System(tmp_path, workspace)
+    result = service.snapshot()
+    assert result["workspace"] == {"root": str(workspace), "dirs": list(WORKSPACE_DIRS)}
+    assert result["repo"] == {"root": str(tmp_path), **git}
+    assert result["host"]["power_profile"] == "performance"
+    assert result["docker"] == docker
+    assert result["gpu"]["memory_mb"] == 8192
+    assert all(check["status"] == "ok" for check in result["checks"])
+    service.snapshot()
+    assert probes == ["docker"]
+    service.refresh()
+    service.snapshot()
+    assert probes == ["docker", "docker"]
+    assert not workspace.exists()

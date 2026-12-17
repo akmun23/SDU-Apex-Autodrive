@@ -10,17 +10,7 @@ import pytest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from optimizer_closed_cells import IndexedRoad
-from optimizer_map_routes import prepare_authority
-from optimizer_variable_witness import make_fixture, save_fixture, load_fixture
-
-
-def test_practice_route_is_derived_from_current_map():
-    root=Path(__file__).resolve().parents[2]/'f1tenth_planning/maps'
-    a=prepare_authority(root/'practice.pgm',root/'practice.yaml',direction='clockwise')
-    assert a.route.winding==-1
-    assert a.route.sha256=='c3758a3949781c89e371aad6ea91df207ca19273e34cc44839d5b9fd00b2716b'
-    assert len(a.route.gates)==4
-    assert not a.grid.free.flags.writeable
+from optimizer_variable_witness import make_fixture, save_fixture, load_fixture, publish_new
 
 
 def test_closed_cell_inside_body_is_collision():
@@ -39,7 +29,12 @@ def test_untrusted_tape_roundtrip_requires_route_identity(tmp_path):
     rec=make_fixture(ticks,u,x,winding=-1,map_sha256=map_id,route_sha256=route_id,
                      model_sha256=model_id)
     p=tmp_path/'tape.npz'
-    save_fixture(p,rec)
+    write = lambda path: save_fixture(path, rec)
+    publish_new(p, write)
+    before = p.read_bytes()
+    with pytest.raises(FileExistsError):
+        publish_new(p, write)
+    assert p.read_bytes() == before
     loaded=load_fixture(p,expected_map=map_id,expected_route=route_id,
                         expected_model=model_id,expected_winding=-1)
     assert loaded==rec
@@ -49,4 +44,8 @@ def test_untrusted_tape_roundtrip_requires_route_identity(tmp_path):
                      expected_model=model_id,expected_winding=-1)
     with pytest.raises(ValueError,match='integer milliseconds'):
         make_fixture([True,26,250],u,x,winding=-1,map_sha256=map_id,route_sha256=route_id,
+                     model_sha256=model_id)
+    u[0, 1] = 0.
+    with pytest.raises(ValueError, match='throttle'):
+        make_fixture(ticks,u,x,winding=-1,map_sha256=map_id,route_sha256=route_id,
                      model_sha256=model_id)

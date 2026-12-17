@@ -167,7 +167,7 @@ Studio is a development tool for one user on one machine, and it still treats th
 
 ```bash
 python3 -m pytest apex_studio/tests -q     # server, jobs, parsers, analysis
-node --test apex_studio/web/tests          # front-end model logic
+node --test apex_studio/web/tests/*.test.mjs  # front-end model logic
 node apex_studio/tests/e2e/capture.mjs --url http://127.0.0.1:8700 --out /tmp/shots '#/runs'
 ```
 

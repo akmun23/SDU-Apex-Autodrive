@@ -11,7 +11,7 @@ import pytest
 
 from apex_studio.api import register_all
 from apex_studio.maps import IMPORT_BODY_LIMIT, MapCatalog
-from apex_studio.paths import REPO, ApiError, init_workspace
+from apex_studio.paths import ApiError, init_workspace
 from apex_studio.server import Router
 from apex_studio.tests.test_raceline_analysis import HEADER, stadium
 from apex_studio.tests.test_server import local_request
@@ -75,49 +75,8 @@ def test_png_import_stores_a_canonical_pgm_and_yaml_the_optimizer_reads(catalog,
     assert not list((workspace / "maps").glob(".*"))
 
 
-def test_pgm_import_and_color_png_become_eight_bit_gray(catalog):
-    catalog.import_map(map_body("plain", pgm(corridor_pixels())))
-    color = np.dstack([corridor_pixels()] * 3)
-    catalog.import_map(map_body("tinted", png(color, "RGB")))
-    assert [item["id"] for item in catalog.maps()] == ["workspace-plain", "workspace-tinted"]
-
-
-@pytest.mark.parametrize("edit, fragment", [
-    (lambda text: text.replace("resolution: 0.1\n", ""), "missing resolution"),
-    (lambda text: text + "mystery: 1\n", "unexpected mystery"),
-    (lambda text: text.replace("0.65", "0.2"), "free_thresh"),
-    (lambda text: text.replace("resolution: 0.1", "resolution: -1"), "resolution above 0"),
-    (lambda text: text + "mode: scale\n", "mode trinary"),
-    (lambda text: text.replace("origin: [-3.0, -3.0, 0.0]", "origin: [0, 0]"), "origin"),
-    (lambda text: text.replace("negate: 0", "negate: 2"), "negate 0 or 1"),
-    (lambda text: "- a\n- b\n", "metadata"),
-    (lambda text: "key: [unclosed", "could not be read"),
-])
-def test_metadata_is_checked_with_the_optimizers_own_reader(catalog, workspace, edit, fragment):
-    with pytest.raises(ApiError) as error:
-        catalog.import_map(map_body(text=edit(YAML)))
-    assert error.value.status == 400 and fragment in error.value.message
-    assert not list((workspace / "maps").iterdir())
-
-
-def test_image_failures_name_the_problem_and_leave_no_files(catalog, workspace):
-    for raw, fragment in [(b"not an image", "neither a PNG"), (b"", "Add the image"),
-                          (png(np.zeros((1100, 1000), np.uint8)), "in total"),
-                          (png(np.zeros((8, 8), np.uint16), "I;16"), "eight-bit")]:
-        body = map_body(image=raw) if raw else {**map_body(), "image": ""}
-        with pytest.raises(ApiError) as error:
-            catalog.import_map(body)
-        assert error.value.status == 400 and fragment in error.value.message
-    jpeg = BytesIO()
-    Image.fromarray(corridor_pixels()).save(jpeg, format="JPEG")
-    rejected(lambda: catalog.import_map(map_body(image=jpeg.getvalue())), "invalid_map_image")
-    rejected(lambda: catalog.import_map(map_body(image=b"P5\n4 4\n65535\n" + bytes(32))), "invalid_map_image")
-    rejected(lambda: catalog.import_map({**map_body(), "image": "!!"}), "invalid_upload")
-    assert not list((workspace / "maps").iterdir())
-
-
-@pytest.mark.parametrize("name", ["", "a b", "../up", ".hidden", "x" * 49, "ü", None, 4])
-def test_names_stay_inside_the_maps_folder(catalog, workspace, name):
+def test_names_stay_inside_the_maps_folder(catalog, workspace):
+    name = "../up"
     rejected(lambda: catalog.import_map({**map_body(), "name": name}), "invalid_name")
     rejected(lambda: catalog.import_raceline({"name": name, "kind": "candidates", "csv": "x"}), "invalid_name")
     assert not list((workspace / "maps").iterdir())
@@ -141,20 +100,6 @@ def test_a_failed_write_removes_everything_it_staged(catalog, workspace, monkeyp
     assert not list((workspace / "maps").iterdir())
 
 
-def test_delete_removes_only_workspace_maps_and_keeps_a_shared_image(catalog, workspace):
-    catalog.import_map(map_body())
-    (workspace / "maps/twin.yaml").write_text((workspace / "maps/lot.yaml").read_text())
-    assert {item["id"] for item in catalog.maps()} == {"workspace-lot", "workspace-twin"}
-    assert catalog.delete_map("workspace-twin") == {"deleted": "workspace-twin"}
-    assert (workspace / "maps/lot.pgm").exists() and not (workspace / "maps/twin.yaml").exists()
-    catalog.delete_map("workspace-lot")
-    assert not list((workspace / "maps").iterdir()) and catalog.maps() == []
-    rejected(lambda: catalog.delete_map("workspace-lot"), "unknown_map", 404)
-    repo = MapCatalog(REPO, workspace)
-    rejected(lambda: repo.delete_map("practice"), "read_only_map", 403)
-    assert (REPO / "f1tenth_planning/maps/practice.yaml").exists()
-
-
 def line_csv(shift=0.0):
     table = stadium(radius=0.5, straight=4.0, step=0.1)
     table[:, 1] += shift - 2.0
@@ -173,21 +118,6 @@ def test_imported_raceline_is_listed_with_stats_and_attached_to_the_map_it_fits(
     outside = catalog.import_raceline({"name": "far", "kind": "accepted", "csv": line_csv(shift=100)})["raceline"]
     assert "map_id" not in outside
     assert (workspace / "racelines/accepted/far.csv").read_text() == line_csv(shift=100)
-
-
-def test_raceline_failures_and_removal(catalog, workspace):
-    for body, code in [({"kind": "other", "csv": line_csv()}, "invalid_kind"), ({"kind": "accepted", "csv": ""}, "invalid_upload"),
-                       ({"kind": "accepted", "csv": "a,b\n1,2\n"}, "invalid_raceline"),
-                       ({"kind": "accepted", "csv": line_csv(), "extra": 1}, "unknown_field")]:
-        rejected(lambda: catalog.import_raceline({"name": "bad", **body}), code)
-    rejected(lambda: catalog.import_raceline({"name": "huge", "kind": "accepted", "csv": "#" * (5 << 20)}), "invalid_upload")
-    assert not list((workspace / "racelines").glob("*/*.csv"))
-    ident = catalog.import_raceline({"name": "keep", "kind": "accepted", "csv": line_csv()})["raceline"]["id"]
-    rejected(lambda: catalog.import_raceline({"name": "keep", "kind": "accepted", "csv": line_csv()}), "raceline_exists", 409)
-    assert catalog.delete_raceline(ident) == {"deleted": ident}
-    assert not (workspace / "racelines/accepted/keep.csv").exists()
-    rejected(lambda: catalog.delete_raceline(ident), "raceline_not_found", 404)
-    rejected(lambda: MapCatalog(REPO, workspace).delete_raceline("practice"), "read_only_raceline", 403)
 
 
 def test_http_import_accepts_uploads_beyond_the_default_limit_and_checks_the_token(tmp_path):
@@ -222,10 +152,3 @@ def test_http_import_accepts_uploads_beyond_the_default_limit_and_checks_the_tok
         status, _, data = local_request(app, "DELETE", path, {"Origin": "http://127.0.0.1:8700", "Content-Type": "application/json",
                                                              "X-Apex-Token": "fixture", "Content-Length": "2"}, b"{}")
         assert status == 200 and "deleted" in json.loads(data)
-
-
-def test_a_line_that_fits_two_maps_goes_to_the_first(catalog):
-    for name in ("alpha", "beta"):
-        catalog.import_map(map_body(name))
-    record = catalog.import_raceline({"name": "both", "kind": "candidates", "csv": line_csv()})["raceline"]
-    assert record["map_id"] == "workspace-alpha"

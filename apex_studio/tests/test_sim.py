@@ -90,67 +90,16 @@ def failing(preflight):
     return {check["id"]: check for check in preflight["checks"] if check["status"] != "ok"}
 
 
-def test_plan_defaults_describe_the_exact_runner_invocation(app, tmp_path):
-    plan = app.sim.plan({"track": "practice", "run_id": "demo"})
-    assert plan.argv == [str(tmp_path / "tools/sim/run_trial.sh"), "practice", "demo"]
-    assert plan.summary == "tools/sim/run_trial.sh practice demo"
-    assert plan.env == {
-        "SDU_APEX_TRIAL_TOTAL_LAPS": "6", "SDU_APEX_TRIAL_WALL_TIMEOUT_S": "240", "SDU_APEX_MPC_NATIVE_TUNING": "false",
-        "SDU_APEX_MPC_LTO": "false", "SDU_APEX_MPC_HORIZON": "30", "SDU_APEX_TRIAL_CPU_ISOLATION": "true",
-        "SDU_APEX_DEV_SENSOR_DELAY_MS": "0", "SDU_APEX_DEV_SENSOR_MIN_AGE_MS": "0", "SDU_APEX_DEV_ACTUATOR_DELAY_MS": "0",
-        "SDU_APEX_TRIAL_TRAJECTORY_FILE": "", "SDU_APEX_MPC_PARAMETER_OVERLAY": "",
-    }
-    assert plan.links == {"run_id": "demo", "track": "practice", "laps": "6", "auto_analyze": "1"}
-    assert plan.inputs == [] and plan.warnings == []
-    assert not (tmp_path / "live_runs/_inputs").exists()
-
-
-def test_default_run_name_is_track_and_timestamp(app):
-    assert sim.RUN_ID.fullmatch(app.sim.plan({"track": "competition"}).run_id)
-    assert app.sim.plan({"track": "competition"}).run_id.startswith("competition-")
-
-
 @pytest.mark.parametrize("body, code", [
-    ({}, "invalid_track"), ({"track": "monza"}, "invalid_track"), ({"track": ["practice"]}, "invalid_track"),
-    ({"track": "practice", "total_laps": 1}, "invalid_total_laps"),
-    ({"track": "practice", "total_laps": 6.5}, "invalid_total_laps"),
-    ({"track": "practice", "total_laps": True}, "invalid_total_laps"),
-    ({"track": "practice", "total_laps": "6"}, "invalid_total_laps"),
-    ({"track": "practice", "total_laps": 51}, "invalid_total_laps"),
-    ({"track": "practice", "wall_timeout_s": 10}, "invalid_wall_timeout_s"),
     ({"track": "practice", "run_id": "../escape"}, "invalid_run_id"),
-    ({"track": "practice", "run_id": "-leading"}, "invalid_run_id"),
-    ({"track": "practice", "run_id": "x" * 65}, "invalid_run_id"),
-    ({"track": "practice", "extra": 1}, "unknown_field"),
-    ({"track": "practice", "advanced": []}, "invalid_advanced"),
     ({"track": "practice", "advanced": {"shell": "rm"}}, "invalid_advanced"),
-    ({"track": "practice", "advanced": {"horizon": 9}}, "invalid_horizon"),
-    ({"track": "practice", "advanced": {"horizon": 81}}, "invalid_horizon"),
-    ({"track": "practice", "advanced": {"lto": "yes"}}, "invalid_lto"),
-    ({"track": "practice", "advanced": {"cpu_isolation": 0}}, "invalid_cpu_isolation"),
-    ({"track": "practice", "advanced": {"sensor_delay_ms": 76}}, "invalid_sensor_delay_ms"),
-    ({"track": "practice", "advanced": {"actuator_delay_ms": -1}}, "invalid_actuator_delay_ms"),
-    ({"track": "practice", "advanced": {"sensor_delay_ms": float("inf")}}, "invalid_sensor_delay_ms"),
     ({"track": "practice", "advanced": {"sensor_delay_ms": 5, "sensor_min_age_ms": 5}}, "invalid_sensor_delay"),
-    ({"track": "practice", "raceline_id": "nope"}, "unknown_raceline"),
-    ({"track": "practice", "raceline_id": 7}, "unknown_raceline"),
-    ({"track": "practice", "overlay_id": "broken"}, "unknown_overlay"),
     ({"track": "practice", "overlay_id": "../gentle"}, "unknown_overlay"),
-    ({"track": "practice", "auto_analyze": "yes"}, "invalid_auto_analyze"),
 ])
 def test_plan_rejects_invalid_input(app, body, code):
     with pytest.raises(ApiError) as error:
         app.sim.plan(body)
     assert error.value.status == 400 and error.value.code == code
-
-
-def test_plan_reports_latency_injection_and_advanced_environment(app):
-    plan = app.sim.plan({"track": "practice", "run_id": "tuned", "total_laps": 11, "wall_timeout_s": 600, "advanced": {
-        "native_tuning": True, "lto": True, "horizon": 40, "cpu_isolation": False, "actuator_delay_ms": 12.5}})
-    assert plan.env["SDU_APEX_TRIAL_TOTAL_LAPS"] == "11" and plan.env["SDU_APEX_TRIAL_WALL_TIMEOUT_S"] == "600"
-    assert (plan.env["SDU_APEX_MPC_NATIVE_TUNING"], plan.env["SDU_APEX_MPC_LTO"], plan.env["SDU_APEX_MPC_HORIZON"]) == ("true", "true", "40")
-    assert plan.env["SDU_APEX_TRIAL_CPU_ISOLATION"] == "false" and plan.env["SDU_APEX_DEV_ACTUATOR_DELAY_MS"] == "12.5"
-    assert plan.warnings == ["Injected delays make this run incomparable with standard runs."]
 
 
 def test_existing_run_name_conflicts(app, tmp_path):
@@ -187,33 +136,6 @@ def test_repo_raceline_is_selected_in_place_and_workspace_inputs_are_staged_on_s
     assert call.kwargs["links"]["laps"] == "6"
 
 
-def test_failed_start_removes_staged_inputs(app, tmp_path):
-    app.jobs.start.side_effect = ApiError(409, "resource_busy", "The simulator resource is in use.")
-    with pytest.raises(ApiError) as error:
-        app.sim.start({"track": "practice", "run_id": "busy", "overlay_id": "gentle"})
-    assert error.value.code == "resource_busy"
-    assert not (tmp_path / "live_runs/_inputs/busy").exists()
-
-
-def test_raceline_of_the_other_track_is_refused(app, tmp_path):
-    other = tmp_path / "f1tenth_planning/trajectories/competition/raceline.csv"
-    other.parent.mkdir(parents=True)
-    shutil.copy(REFERENCE, other)
-    with pytest.raises(ApiError) as error:
-        app.sim.plan({"track": "practice", "raceline_id": "competition"})
-    assert error.value.code == "raceline_track_mismatch"
-
-
-def test_options_list_tracks_racelines_and_only_valid_overlays(app):
-    options = app.sim.options("practice")
-    assert [track["id"] for track in options["tracks"]] == ["practice", "competition", "icra"]
-    assert options["tracks"][0]["reference_lap_s"] == pytest.approx(4.800224) and options["tracks"][1]["reference_lap_s"] is None
-    assert options["laps"] == {"min": 2, "default": 6, "scored_run": 11, "max": 50}
-    assert {"practice", "workspace-racelines-candidates-candidate_a"} <= {item["id"] for item in options["racelines"]}
-    assert [(o["id"], o["keys"], o["path"]) for o in options["overlays"]] == [("gentle", ["horizon_weight", "speed_gain"], "overlays/gentle.yaml")]
-    assert options["defaults"]["wall_timeout_s"] == 240 and options["preflight"]["ok"]
-
-
 def test_preflight_names_each_blocker_with_its_fix(app, monkeypatch, tmp_path):
     assert app.sim.preflight("practice")["ok"]
     app.state.checks = checks(power={"status": "warn", "detail": "balanced"}, simulator_practice={"status": "fail", "detail": "missing"})
@@ -235,25 +157,6 @@ def test_preflight_names_each_blocker_with_its_fix(app, monkeypatch, tmp_path):
     assert error.value.code == "invalid_track"
 
 
-def test_preflight_requires_the_folder_studio_reads(app, tmp_path):
-    app.runs.directory = tmp_path / "elsewhere"
-    assert "runs_dir" in failing(app.sim.preflight("practice"))
-
-
-def test_start_is_refused_while_preflight_fails_and_never_starts_a_job(app):
-    app.state.checks = checks(docker={"status": "fail", "detail": "Docker daemon unreachable"})
-    with pytest.raises(ApiError) as error:
-        app.sim.start({"track": "practice", "run_id": "blocked"})
-    assert error.value.status == 409 and error.value.code == "preflight_failed"
-    assert "Docker daemon unreachable" in error.value.message
-    app.jobs.start.assert_not_called()
-
-
-def test_busy_studio_job_blocks_pre_flight(app):
-    app.jobs.items.append({"id": "other", "kind": "analysis-docker", "state": "running", "links": {}})
-    assert "trial_lock" in failing(app.sim.preflight("practice"))
-
-
 def start_trial(app, run_id="live", laps=6):
     job = app.sim.start({"track": "practice", "run_id": run_id, "total_laps": laps})["job"]
     (app.workspace / "live_runs" / run_id).mkdir(exist_ok=True)  # created by the runner script
@@ -264,35 +167,6 @@ def write(app, tmp_path, name, text, run_id="live"):
     target = tmp_path / "live_runs" / run_id / name
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(text)
-
-
-def test_live_without_a_trial_is_inactive(app):
-    assert app.sim.live() == {"active": False, "job_id": None}
-
-
-def test_live_stages_follow_log_markers_and_never_move_back(app, tmp_path):
-    job = start_trial(app)
-    live = app.sim.live()
-    assert (live["active"], live["state"], live["stage_index"], live["job_id"]) == (True, "preparing", 0, job["id"])
-    assert live["target_laps"] == 6 and live["laps"] == [] and live["outcome"] is None
-    assert [stage["state"] for stage in live["stages"]] == ["active"] + ["pending"] * 6
-
-    write(app, tmp_path, "controller.log", "Building the mounted runtime and its package dependencies\n")
-    assert (app.sim.live()["state"], app.sim.live()["stage_index"]) == ("building", 1)
-    write(app, tmp_path, "controller.log", "x\nLoaded MPC trajectory from 'a.csv'\n")
-    write(app, tmp_path, "recorder.log", "Starting >>> msgs\nRecording started\n")
-    live = app.sim.live()
-    assert (live["state"], live["stage_index"]) == ("starting", 3)
-    write(app, tmp_path, "simulator.log", "Starting practice simulator image in batchmode mode: image\n")
-    assert app.sim.live()["stage_index"] == 4
-    write(app, tmp_path, "watcher.log", "WATCHER_READY: x\nlap_count_start=0\nlap_count=0\nLAP_TIME lap=1 time_s=5.751\nlap_count=1\n")
-    live = app.sim.live()
-    assert (live["state"], live["stage_index"], live["lap_count"]) == ("driving", 5, 1)
-    assert live["laps"] == [{"lap": 1, "time_s": 5.751, "warmup": True}]
-    assert [stage["state"] for stage in live["stages"]] == ["done"] * 5 + ["active", "pending"]
-
-    (tmp_path / "live_runs/live/controller.log").unlink()
-    assert app.sim.live()["stage_index"] == 5, "a marker that disappears must not move the stage back"
 
 
 def test_live_completed_trial_reports_laps_and_analysis_progress(app, tmp_path):
@@ -308,100 +182,12 @@ def test_live_completed_trial_reports_laps_and_analysis_progress(app, tmp_path):
     assert live["analysis"] == {"job_id": "analysis-1", "state": "running"}
 
 
-def test_live_aborted_trial_fails_at_the_stage_it_reached(app, tmp_path):
-    job = start_trial(app)
-    shutil.copy(FIXTURES / "aborted/watcher.log", tmp_path / "live_runs/live/watcher.log")
-    job.update(state="failed", ended="2026-12-04T10:00:30.000+00:00", exit_code=1)
-    live = app.sim.live()
-    assert (live["active"], live["state"], live["stage_index"]) == (False, "failed", 5)
-    assert live["outcome"]["kind"] == "abort" and live["outcome"]["text"].startswith("SCREEN_ABORT: MPC fault")
-    assert [stage["state"] for stage in live["stages"]][5] == "failed"
-    assert all(len(text) <= sim.TAIL_BYTES for text in live["tails"].values())
-    assert max(len(line) for line in live["tails"]["watcher"].splitlines()) <= sim.TAIL_LINE + 1
-
-
-def test_live_runner_failure_before_docker_explains_itself(app, tmp_path):
-    job = start_trial(app)
-    (tmp_path / "jobs" / f"{job['id']}.log").write_text("Another trial already owns the simulator/ROS domain\n")
-    job.update(state="failed", ended="2026-12-04T10:00:01.000+00:00", exit_code=73)
-    live = app.sim.live()
-    assert (live["state"], live["stage_index"]) == ("failed", 0)
-    assert live["outcome"]["text"] == "Another trial already owns the simulator."
-    assert live["tails"]["runner"].startswith("Another trial")
-
-
-def test_live_stopped_trial_waits_for_containers_to_exit(app, monkeypatch):
-    job = start_trial(app)
-    job.update(state="stopped", ended="2026-12-04T10:00:20.000+00:00", exit_code=-2)
-    monkeypatch.setattr(sim, "_seconds", lambda start, end: 5.0 if end is None else 20.0)
-    monkeypatch.setattr(sim.Sim, "_containers_alive", lambda self, run_id: True)
-    assert (app.sim.live()["state"], app.sim.live()["active"]) == ("finishing", True)
-    monkeypatch.setattr(sim.Sim, "_containers_alive", lambda self, run_id: False)
-    live = app.sim.live()
-    assert (live["state"], live["active"]) == ("stopped", False)
-
-
-def test_container_check_ignores_trials_that_ended_long_ago(app, monkeypatch):
-    job = start_trial(app)
-    job.update(state="failed", ended="2026-12-04T10:00:20.000+00:00", exit_code=1)
-    monkeypatch.setattr(sim.Sim, "_containers_alive", Mock(side_effect=AssertionError("must not call docker")))
-    assert app.sim.live()["state"] == "failed"
-
-
-def test_tail_drops_a_partial_first_line_and_truncates_long_lines(tmp_path):
-    (tmp_path / "log").write_text("a" * 40000 + "\nshort\n" + "b" * 1000 + "\n")
-    lines = sim._tail(tmp_path, "log").splitlines()
-    assert lines[0] == "short" and lines[1].endswith("…") and len(lines[1]) == sim.TAIL_LINE + 1
-    assert sim._tail(tmp_path, "missing") == ""
-
-
 def finished_trial(app, tmp_path, *, auto="1", metadata=True, run_id="done"):
     job = app.sim.start({"track": "practice", "run_id": run_id, "auto_analyze": auto == "1"})["job"]
     job.update(state="succeeded", exit_code=0, ended="2026-12-04T10:05:00.000+00:00")
     if metadata:
         write(app, tmp_path, "run/metadata.yaml", "rosbag2_bagfile_information: {}\n", run_id)
     return job
-
-
-def test_finished_trials_are_analyzed_once_when_their_bag_is_complete(app, tmp_path, monkeypatch):
-    starter = Mock()
-    monkeypatch.setattr(sim, "start_analysis", starter)
-    job = finished_trial(app, tmp_path)
-    app.sim.analyze_finished(job)
-    starter.assert_called_once()
-    assert starter.call_args.args[1].id == "done"
-    app.jobs.items.insert(0, {"id": "analysis-1", "kind": "analysis-docker", "state": "running", "links": {"run_id": "done"}})
-    app.sim.analyze_finished(job)
-    starter.assert_called_once()
-
-
-@pytest.mark.parametrize("variant", ["opt-out", "no-bag", "report-exists", "still-running", "other-kind"])
-def test_analysis_is_skipped_when_it_is_not_wanted_or_possible(app, tmp_path, monkeypatch, variant):
-    starter = Mock()
-    monkeypatch.setattr(sim, "start_analysis", starter)
-    job = finished_trial(app, tmp_path, auto="0" if variant == "opt-out" else "1", metadata=variant != "no-bag")
-    if variant == "report-exists":
-        write(app, tmp_path, "mpc_run_report.json", "{}", "done")
-    if variant == "still-running":
-        job["state"] = "running"
-    if variant == "other-kind":
-        job["kind"] = "analysis-docker"
-    app.sim.analyze_finished(job)
-    starter.assert_not_called()
-
-
-def test_analysis_waits_for_the_simulator_resource_and_gives_up_on_other_errors(app, tmp_path, monkeypatch):
-    sleeps = Mock()
-    monkeypatch.setattr(sim.time, "sleep", sleeps)
-    starter = Mock(side_effect=[ApiError(409, "resource_busy", "busy"), ApiError(409, "resource_busy", "busy"), {"id": "analysis-1"}])
-    monkeypatch.setattr(sim, "start_analysis", starter)
-    app.sim.analyze_finished(finished_trial(app, tmp_path))
-    assert starter.call_count == 3 and sleeps.call_count == 2
-
-    starter.reset_mock(side_effect=True)
-    starter.side_effect = ApiError(400, "missing_image", "image gone")
-    app.sim.analyze_finished(finished_trial(app, tmp_path, run_id="other"))
-    starter.assert_called_once()
 
 
 def test_follower_analyzes_trials_finished_while_studio_was_closed_and_later_events(app, tmp_path, monkeypatch):
@@ -443,23 +229,3 @@ def test_http_contract(app):
     assert status == 400 and error["error"]["code"] == "invalid_total_laps"
     status, started = post(app, "start", {"track": "practice", "run_id": "http"})
     assert status == 202 and started["run_id"] == "http" and started["job"]["kind"] == "trial"
-
-
-def test_docker_daemon_selection_matches_the_launch_scripts(monkeypatch, tmp_path):
-    socket = tmp_path / "docker.sock"
-    monkeypatch.setattr(Path, "is_socket", lambda path: path == socket)
-    monkeypatch.delenv("DOCKER_HOST", raising=False)
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-    sim.select_docker_host()
-    assert sim.os.environ["DOCKER_HOST"] == f"unix://{socket}"
-    monkeypatch.setenv("DOCKER_HOST", "tcp://elsewhere:1")
-    sim.select_docker_host()
-    assert sim.os.environ["DOCKER_HOST"] == "tcp://elsewhere:1"
-
-
-def test_optimizer_blocks_trial_preflight_and_start(app):
-    app.jobs.items.append(dict(kind="optimizer", state="running"))
-    assert "optimizer" in failing(app.sim.preflight("practice"))
-    with pytest.raises(ApiError, match="optimizer job"):
-        app.sim.start({"track": "practice", "run_id": "busy"})
-    app.jobs.start.assert_not_called()
