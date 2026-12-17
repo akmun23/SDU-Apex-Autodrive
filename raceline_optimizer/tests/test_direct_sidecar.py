@@ -9,7 +9,7 @@ import optimizer_portfolio_lane as lane_module
 from optimizer_pending_candidate import direct_draft_spec,load_draft
 
 
-@pytest.mark.parametrize('mode',['foreground wins','foreground deadline','both deadline','natural stall','terminal lag','proof refusal','forged','missing','serial','margin busy','chain wins','chain loses','child refused'])
+@pytest.mark.parametrize('mode',['foreground wins','foreground deadline','both deadline','natural stall','terminal lag','proof refusal','forged','missing','serial','margin busy','chain wins','chain loses','child stall','child timeout','child reserve','proof runtime','repair reserve','repair error','repair not attempted'])
 def test_direct_sidecar_keeps_foreground_and_promotes_only_checked_best(tmp_path,monkeypatch,mode):
     arr=np.zeros((21,21));arr[:,3]=.8;arr[-1,2]=-2*np.pi
     ticks=(245,)*19+(235,)
@@ -18,17 +18,22 @@ def test_direct_sidecar_keeps_foreground_and_promotes_only_checked_best(tmp_path
     grid=SimpleNamespace(resolution=.05,origin=(0.,0.),yaw=0.,free=np.zeros((3,3),bool))
     authority=SimpleNamespace(grid=grid,map_digest='a'*64,route=SimpleNamespace(winding=-1,sha256='b'*64,gates=()))
     scope=SimpleNamespace(projects=0,proofs=[],kernels=[],launches=[],advance=[],parent_xy=[])
-    chain=mode in ('chain wins','chain loses','child refused')
+    ambiguous=mode in ('proof runtime','repair reserve','repair error','repair not attempted')
+    chain=mode in ('chain wins','chain loses','child stall','child timeout','child reserve') or ambiguous
+    expected_targets=([4850,4848,4849,4847] if mode=='child stall' else
+                      [4850,4848] if mode in ('child timeout','child reserve') or ambiguous else
+                      [4850,4848,4846] if chain else [4850])
     def proof(w,*args,**kwargs):
         scope.proofs.append(sum(w.ticks))
-        if (mode=='proof refusal' and sum(w.ticks)==4810
-                or mode=='child refused' and sum(w.ticks)==4849):
+        if mode=='proof refusal' and sum(w.ticks)==4810:
             raise ValueError('literal 50 mm proof required')
+        if mode=='proof runtime' and sum(w.ticks)==4848:
+            raise RuntimeError('simulated proof transport error')
         return dict(lap_s=sum(w.ticks)*.001,extra_mm=.9,trace=np.full((2,21),sum(w.ticks)),clearance_profile={})
     def advance(q,N,goal,lim):
         scope.advance.append((N,goal))
         scope.parent_xy.append((goal,q[1,0]))
-        if not chain and sum(N)==4850 and goal==4849:return None
+        if not chain and sum(N)==4850 and goal==4848:return None
         return q,(*N[:-1],goal-sum(N[:-1]))
     class Lane:
         def __init__(self):self.active=False;self.request=None;self.drains=0
@@ -36,19 +41,31 @@ def test_direct_sidecar_keeps_foreground_and_promotes_only_checked_best(tmp_path
             assert not self.active and request.direct and request.condition_seed
             assert request.wall_guide_by_hold is None and request.clearance_goal is None
             assert request.workers==1
-            assert sum(request.ticks)==([4850,4849,4848][len(scope.launches)] if chain else 4850)
-            assert identity['chain_depth']==len(scope.launches) and len(scope.proofs)>len(scope.launches)
+            i=len(scope.launches)
+            assert sum(request.ticks)==expected_targets[i]
+            assert identity['chain_depth']==([0,1,1,2][i] if mode=='child stall' else i)
+            assert identity['fallback']==(mode=='child stall' and i==2)
+            expected_parent=([4890,4850,4850,4849][i] if mode=='child stall' else
+                             [4890,4850,4848][i])
+            assert identity['parent']==runner.trace_identity(dict(trace=np.full((2,21),expected_parent)))
             scope.launches.append(request)
             self.request,self.identity=request,identity
             self.active=True
         def drain(self):
-            if not self.active or mode=='both deadline' or sum(self.request.ticks)==4848:return [],None
+            if not self.active or mode=='both deadline' or sum(self.request.ticks) in (4846,4847):return [],None
             self.drains+=1
             if mode=='terminal lag' and self.drains<3:return [],None
             self.active=False
             accepted=self.request.q.copy()
             if chain:accepted[1,0]=sum(self.request.ticks)*1.e-5
+            if mode=='child timeout' and sum(self.request.ticks)==4848:
+                return [],lane_module.LaneTerminal(self.identity,dict(event='timeout',draft=accepted,error='budget'))
             result=dict(event='result',q=accepted,info=dict(last_defect=0.,solver='target local residual'))
+            if sum(self.request.ticks)==4848:
+                if mode=='child reserve':result['info']=dict(last_defect=1.,solver='proof reserve')
+                if mode=='child stall':result['info']=dict(last_defect=1.,solver='bounded local stall')
+                if ambiguous and mode!='proof runtime':
+                    result['info']=dict(last_defect=4.*runner.TOL,solver='bounded local stall')
             if mode!='missing':
                 result['ticks']=self.request.ticks if mode!='forged' else (*self.request.ticks[1:],self.request.ticks[0])
             return [],lane_module.LaneTerminal(self.identity,result)
@@ -75,11 +92,18 @@ def test_direct_sidecar_keeps_foreground_and_promotes_only_checked_best(tmp_path
             assert scope.proofs==([4890] if mode in ('both deadline','terminal lag','forged','missing') else [4890,4850])
             if chain:
                 observe(131,97.*runner.TOL,.051)
-                assert scope.proofs==[4890,4850,4849]
-                assert any(goal==4849 and x==pytest.approx(.04850) for goal,x in scope.parent_xy)
-                assert len(scope.launches)==(2 if mode=='child refused' else 3)
+                assert any(goal==4848 and x==pytest.approx(.04850) for goal,x in scope.parent_xy)
+                if mode=='child stall':
+                    observe(132,96.*runner.TOL,.051)
+                    assert scope.proofs==[4890,4850,4849]
+                    assert any(goal==4849 and x==pytest.approx(.04850) for goal,x in scope.parent_xy)
+                    assert any(goal==4847 and x==pytest.approx(.04849) for goal,x in scope.parent_xy)
+                elif mode in ('child timeout','child reserve') or ambiguous and mode!='proof runtime':
+                    assert scope.proofs==[4890,4850]
+                else:assert scope.proofs==[4890,4850,4848]
+                assert [sum(req.ticks) for req in scope.launches]==expected_targets
         q=q.copy();q[1,0]=.123;remember(q)
-        if mode in ('foreground deadline','both deadline','forged','missing','chain wins','child refused'):raise TimeoutError()
+        if mode in ('foreground deadline','both deadline','forged','missing','chain wins','child stall','child timeout','child reserve') or ambiguous:raise TimeoutError()
         if mode in ('natural stall','terminal lag'):
             return q,dict(last_defect=1.,solver='bounded local stall',iterations=130)
         return q,dict(last_defect=0.,solver='target local residual',iterations=130)
@@ -101,6 +125,13 @@ def test_direct_sidecar_keeps_foreground_and_promotes_only_checked_best(tmp_path
         return SimpleNamespace(raw=None)
     monkeypatch.setattr(runner,'LiteralPrefixKernel',kernel)
     monkeypatch.setattr(runner,'projection',project)
+    if mode=='repair not attempted':
+        monkeypatch.setattr(runner,'joint_repair_eligible',lambda *a:False)
+    if mode in ('repair reserve','repair error'):
+        def repair(*args,**kwargs):
+            if mode=='repair error':raise RuntimeError('simulated helper error')
+            return None  # The helper did not say why it returned.
+        monkeypatch.setattr(runner,'rescue_joint_seam',repair)
     source=tmp_path/'parent.npz';runner.save_durable_witness(source,witness)
     out=tmp_path/'run'
     assert runner.run(tmp_path,tmp_path/'map',tmp_path/'yaml',out,'clockwise',None,360.,source,
@@ -109,17 +140,23 @@ def test_direct_sidecar_keeps_foreground_and_promotes_only_checked_best(tmp_path
     best=rows[-1]['best']
     if chain:
         side_proofs=[row for row in rows if row['event']=='verified_direct_sidecar']
-        expected=[4.850] if mode=='child refused' else [4.850,4.849]
+        timed=mode in ('child timeout','child reserve') or ambiguous
+        expected=[4.850] if timed else [4.850,4.849] if mode=='child stall' else [4.850,4.848]
         assert [row['lap_s'] for row in side_proofs]==pytest.approx(expected)
         if len(side_proofs)>1:assert side_proofs[1]['parent']==side_proofs[0]['trace_sha']
-        assert best['lap_s']==pytest.approx({'chain wins':4.849,'chain loses':4.810,'child refused':4.850}[mode])
-        pending_target=4849 if mode=='child refused' else 4848
-        pending=next(r for r in rows if r['event']=='direct_pending_saved' and r['target_ms']==pending_target)
-        assert pending['parent']==side_proofs[-1]['trace_sha']
-        ident,_=direct_draft_spec('c'*64,'a'*64,'b'*64,pending['parent'],(*ticks[:-1],pending_target-4655))
-        kept,schedule=load_draft(out/'pending'/pending['file'],ident)
-        assert sum(schedule)==pending_target
-        assert kept[1,0]==pytest.approx(.04849 if mode=='child refused' else .456)
+        assert best['lap_s']==pytest.approx(4.810 if mode=='chain loses' else expected[-1])
+        final_target=expected_targets[-1]
+        expected_drafts=[(final_target,side_proofs[-1]['trace_sha'],.04848 if timed else .456)]
+        if mode=='child stall':expected_drafts.append((4848,side_proofs[0]['trace_sha'],.04848))
+        for target,identity,qx in expected_drafts:
+            pending=next(r for r in rows if r['event']=='direct_pending_saved' and r['target_ms']==target)
+            assert pending['parent']==identity
+            ident,_=direct_draft_spec('c'*64,'a'*64,'b'*64,identity,(*ticks[:-1],target-4655))
+            kept,schedule=load_draft(out/'pending'/pending['file'],ident)
+            assert sum(schedule)==target and kept[1,0]==pytest.approx(qx)
+        fallback=[r for r in rows if r['event']=='direct_sidecar_fallback']
+        assert [r['next_target_ms'] for r in fallback]==([4849] if mode=='child stall' else [])
+        if fallback:assert fallback[0]['parent']==side_proofs[0]['trace_sha']
         assert sum(r['event']=='direct_sidecar_promoted' for r in rows)==(0 if mode=='chain loses' else 1)
     elif mode=='foreground deadline':
         assert best['lap_s']==pytest.approx(4.850) and rows[-1]['stop']=='search budget'
@@ -136,7 +173,7 @@ def test_direct_sidecar_keeps_foreground_and_promotes_only_checked_best(tmp_path
         assert saved<promoted
         if mode=='terminal lag':
             assert saved<proved
-            assert all(goal!=4849 for _,goal in scope.advance)
+            assert all(goal!=4848 for _,goal in scope.advance)
         issued=rows[saved]
         baseline=next(row['baseline']['trace_sha'] for row in rows if row['event']=='resume')
         assert issued['parent']==baseline and issued['parent']!=best['trace_sha']

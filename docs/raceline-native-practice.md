@@ -99,8 +99,10 @@ lend one worker to an independent margin candidate, or to a 40 ms direct cut
 when an eligible 80 ms cut is still far from proof. Both direct cuts start
 from the same verified parent. The 80 ms solve keeps running if the 40 ms cut
 qualifies. While the 80 ms projection is still live, the alternate lane can
-continue in 1 ms cuts, starting each cut from its most recent independently
-verified witness. The fastest alternate replaces the foreground parent only
+try 2 ms cuts from its most recent independently verified witness. A clear
+numerical stall before proof or repair can trigger a 1 ms cut from the same
+parent. A timeout or inconclusive proof/repair does not trigger that fallback.
+The fastest alternate replaces the foreground parent only
 at a safe boundary. All attempts share the original run budget; a deadline
 can save their separate unverified drafts. For
 repeatable comparisons, use the same map, starting witness, budget, build and
