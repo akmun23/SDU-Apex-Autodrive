@@ -315,11 +315,43 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                       workers if floor_lane is None else floor_lane.foreground_workers)
                 z=condition(z,N,k.raw,poll)
                 solve_start=paid()
-                q,info=projection(z,k,road,poll,reserve=lambda:budget_s-paid()<=2.)
+                checkpoint=None
+                tried_early=False
+                early_seconds=0.
+                def check_direct(z,defect):
+                    nonlocal checkpoint,tried_early,early_seconds
+                    # An extra qualification attempt, not a local stop or a new
+                    # physical tolerance. Resume the same projection if refused.
+                    if tried_early or not (8.*TOL<defect<=12.*TOL and budget_s-paid()>7.):
+                        return False
+                    tried_early=True
+                    early_start=paid()
+                    record('direct_joint_probe',dict(target_ms=target,defect=defect,cut_ms=cut))
+                    try:
+                        draft=make_fixture(N,z[:,21:],cycle(z,road.winding),winding=road.winding,
+                                           map_sha256=authority.map_digest,route_sha256=authority.route.sha256,
+                                           model_sha256=plant.digest)
+                        checkpoint=rescue_joint_seam(plant,authority,road,draft,poll,
+                                                      lambda:budget_s-paid(),record,max_origins=1)
+                    except (ValueError,RuntimeError) as err:
+                        record('candidate_refusal',dict(target_ms=target,reason=str(err)))
+                    finally:
+                        early_seconds=paid()-early_start
+                    return checkpoint is not None
+                opts=dict(try_qualify=check_direct) if parent is not None and cut==1 else {}
+                q,info=projection(z,k,road,poll,reserve=lambda:budget_s-paid()<=2.,**opts)
                 proof_start=paid()
                 row=dict(target_ms=target,cut_ms=cut,**info)
+                if tried_early:row['early_joint_seconds']=early_seconds
                 checked=None
-                if row['last_defect']<=TOL:
+                if checkpoint is not None:
+                    witness,checked=checkpoint
+                    N=witness.ticks
+                    if sum(N)!=target:
+                        raise ValueError('early joint proof changed lap clock')
+                    q=np.column_stack((witness.knots[:-1],witness.commands))
+                    row['early_joint_seam']=True
+                if checked is None and row['last_defect']<=TOL:
                     witness=make_fixture(N,q[:,21:],cycle(q,road.winding),winding=road.winding,
                         map_sha256=authority.map_digest,route_sha256=authority.route.sha256,
                         model_sha256=plant.digest)
@@ -369,8 +401,9 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                     floor_clock=fingerprint(N)
                     floor_paid=max(1.e-6,proof_paid-begin)
                     floor_censored=info['solver']=='proof reserve'
-                row['timing_s']=dict(initialize=solve_start-init_start,project=proof_start-solve_start,
-                                     proof=proof_paid-proof_start)
+                row['timing_s']=dict(initialize=solve_start-init_start,
+                                     project=max(0.,proof_start-solve_start-early_seconds),
+                                     proof=proof_paid-proof_start+early_seconds)
                 row['paid_s']=paid()
                 record('candidate',row)
                 if parent is None:
