@@ -1,4 +1,4 @@
-"""Clockwise map-only cold search using production plant and exact certification."""
+"""Signed map-only cold search using production plant and exact certification."""
 import argparse
 import hashlib
 import json
@@ -30,7 +30,7 @@ from optimizer_exact_seam import rescue_recursive_seam
 from optimizer_joint_seam import rescue_joint_seam
 from optimizer_phase_search import ParallelFloor,_fixture,_prove,fingerprint,search_floor,trace_identity
 
-def seed(profile,target,dynamics,lim):
+def seed(profile,target,dynamics,lim,winding=-1):
     X=profile[:,:2]
     assert np.array_equal(X[0],X[-1]) and len(X)>1000
     S=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(X,axis=0),axis=1))]
@@ -57,7 +57,7 @@ def seed(profile,target,dynamics,lim):
     beta=-.01*k*v*v/8.5
     yaw=course-beta
     dt=np.asarray(ns)*.001
-    heading_rate=np.diff(np.r_[yaw,yaw[0]-2*np.pi])/dt
+    heading_rate=np.diff(np.r_[yaw,yaw[0]+winding*2*np.pi])/dt
     r=.5*(heading_rate+np.roll(heading_rate,1))
     u=v*np.cos(beta)
     vc=v*np.sin(beta)+.15532*r
@@ -177,7 +177,8 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
         print(line,flush=True)
     def save_proof(witness, checked, kind='orbit'):
         proof_paid=paid()
-        dst=output/f'practice-{kind}-{sum(witness.ticks)}.npz'
+        track='competition' if direction=='counterclockwise' else 'practice'
+        dst=output/f'{track}-{kind}-{sum(witness.ticks)}.npz'
         save_durable_witness(dst,witness)
         return dict(lap_s=checked['lap_s'], extra_mm=checked['extra_mm'],
                     trace_sha=hashlib.sha256(np.asarray(checked['trace'],dtype='<f8').tobytes()).hexdigest(),
@@ -249,10 +250,11 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
         record('direct_sidecar_promoted',saved)
         return True
 
-    def start_sidecar(old,proof,road,wide_target):
+    def start_sidecar(old,proof,road,wide_target,foreground,*,depth=0,fallback=False):
         from optimizer_margin_lane import FloorLaneRequest
         nonlocal side_verified
-        goal=sum(old.ticks)-40
+        step=(1 if fallback else 2) if depth else 40
+        goal=sum(old.ticks)-step
         warm=advance(np.column_stack((old.knots[:-1],old.commands)),old.ticks,goal,lim)
         if warm is None:return
         seed_q,ticks=warm
@@ -260,8 +262,9 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
         if sum(ticks)!=goal:raise ValueError('direct sidecar changed requested clock')
         origin=trace_identity(proof)
         identity,name=direct_draft_spec(plant.digest,authority.map_digest,authority.route.sha256,origin,ticks)
-        context=dict(family='direct-sidecar',parent=origin,cut_ms=40,target_ms=goal,
-                     foreground_target_ms=wide_target,fingerprint=identity.fingerprint)
+        context=dict(family='direct-sidecar',parent=origin,cut_ms=step,target_ms=goal,
+                     foreground_target_ms=wide_target,fingerprint=identity.fingerprint,
+                     chain_depth=depth,fallback=fallback)
 
         def persist(q):
             if q is None:return
@@ -279,6 +282,9 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
             q=result.get('q',result.get('draft'))
             info=result.get('info',{})
             status=kind if kind!='result' else info['solver']
+            next_parent=None
+            terminal_nonproof=False
+            proof_started=False
             try:
                 actual=result.get('ticks')
                 if kind=='result' and (not isinstance(actual,tuple) or actual!=ticks):
@@ -287,9 +293,11 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                     started=paid()
                     candidate=None
                     if info['last_defect']<=TOL and budget_s-paid()>0.:
+                        proof_started=True
                         candidate=_prove(_fixture(q,ticks,old,road),plant,authority,road,poll,
                                          lambda:budget_s-paid(),record)
                     elif joint_repair_eligible(info,budget_s-paid()):
+                        proof_started=True
                         candidate=rescue_joint_seam(plant,authority,road,_fixture(q,ticks,old,road),
                                                     poll,lambda:budget_s-paid(),record)
                     if candidate is not None:
@@ -303,19 +311,47 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                         if side_verified is None or sum(side_verified[0].ticks)>goal:
                             side_verified=(witness,checked,saved)
                         status='verified'
+                        next_parent=(witness,checked)
                         record('verified_direct_sidecar',dict(context,proof_seconds=paid()-started,**saved))
-                    elif info['solver']=='proof reserve' or paid()>=budget_s:
-                        persist(q)
+                    else:
+                        # A missing proof is ambiguous if replay or repair was
+                        # attempted, or this defect was near enough for repair
+                        # but the reserve kept it from running. Only a clear
+                        # numerical stall can dispatch a smaller cut here.
+                        terminal_nonproof=(not proof_started and info['solver']=='bounded local stall'
+                                           and info['last_defect']>8.*TOL and budget_s-paid()>2.)
+                        if proof_started:status='proof inconclusive'
+                        if depth or proof_started or info['solver']=='proof reserve' or paid()>=budget_s:
+                            # Keep each width under its own literal vector and
+                            # verified parent, including a failed wider probe.
+                            persist(q)
                 else:
                     persist(q)
             except TimeoutError:
                 persist(q)
                 status='censored'
             except (ValueError,RuntimeError) as exc:
+                if proof_started:persist(q)
                 status='refused'
                 record('direct_sidecar_refused',dict(context,reason=str(exc)))
             record('direct_sidecar_terminal',dict(context,outcome=status,seconds=result.get('seconds'),
                                                    reason=result.get('error')))
+            # collect() releases the completed lane before this callback.
+            # Continue only this foreground's live chain, and only from a
+            # candidate that just passed the full proof and was archived.
+            if foreground.live and budget_s-paid()>2.:
+                if next_parent is not None:
+                    try:start_sidecar(*next_parent,road,wide_target,foreground,depth=depth+1)
+                    except (ValueError,RuntimeError,OSError) as exc:
+                        record('direct_sidecar_refused',dict(context,next_target_ms=goal-2,reason=str(exc)))
+                elif step==2 and terminal_nonproof:
+                    record('direct_sidecar_fallback',dict(context,next_target_ms=sum(old.ticks)-1))
+                    # No seed is taken from the failed 2 ms projection. The
+                    # fallback regenerates advance from the same proved parent.
+                    try:start_sidecar(old,proof,road,wide_target,foreground,depth=depth,fallback=True)
+                    except (ValueError,RuntimeError,OSError) as exc:
+                        record('direct_sidecar_refused',dict(context,next_target_ms=sum(old.ticks)-1,
+                                                             reason=str(exc)))
 
         request=FloorLaneRequest(str(plant.library),ticks,seed_q,grid.free,grid.resolution,
                                  grid.origin,grid.yaw,BODY_LIMITS,authority.route.gates,road.winding,
@@ -443,7 +479,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                     cut//=2
                     target=sum(ns)-cut
                     continue
-                z,N=warm if warm is not None else seed(profile,target,plant,lim)
+                z,N=warm if warm is not None else seed(profile,target,plant,lim,road.winding)
                 can_sidecar=(floor_lane is not None and not floor_lane.disabled and not floor_lane.busy
                              and not resumed and cut==80 and accepted_proof is not None
                              and accepted_proof['extra_mm']<3.)
@@ -507,18 +543,20 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 opts=dict(try_qualify=check_direct) if parent is not None and cut==1 else {}
                 if draft_spec is not None:opts['remember']=remember_direct
                 sidecar_dispatched=False
+                foreground=SimpleNamespace(live=True)
                 def observe_sidecar(iteration,defect,clearance):
                     nonlocal can_sidecar,sidecar_dispatched
                     if floor_lane.direct_busy:floor_lane.collect()
                     if can_sidecar and iteration>=128 and defect>16.*TOL and budget_s-paid()>2.:
                         can_sidecar=False
-                        try:sidecar_dispatched=bool(start_sidecar(accepted_witness,accepted_proof,road,target))
+                        try:sidecar_dispatched=bool(start_sidecar(accepted_witness,accepted_proof,road,target,foreground))
                         except (ValueError,RuntimeError,OSError) as exc:
                             record('direct_sidecar_refused',dict(target_ms=target+40,reason=str(exc)))
                 if can_sidecar or (floor_lane is not None and floor_lane.direct_busy):
                     opts['observe']=observe_sidecar
                 try:
-                    q,info=projection(z,k,road,poll,reserve=lambda:budget_s-paid()<=2.,**opts)
+                    try:q,info=projection(z,k,road,poll,reserve=lambda:budget_s-paid()<=2.,**opts)
+                    finally:foreground.live=False
                     proof_start=paid()
                     row=dict(target_ms=target,cut_ms=cut,**info)
                     if tried_early:row['early_joint_seconds']=early_seconds
@@ -661,7 +699,7 @@ def main():
     parser.add_argument('--repo-root',type=Path,default=Path(__file__).resolve().parents[1])
     parser.add_argument('--map',type=Path,required=True,help='ROS map YAML path')
     parser.add_argument('--output-dir',type=Path,required=True,help='unused output directory')
-    parser.add_argument('--direction',choices=('clockwise',),required=True)
+    parser.add_argument('--direction',choices=('clockwise','counterclockwise'),required=True)
     parser.add_argument('--route-id')
     parser.add_argument('--budget-s',type=float,default=600.)
     parser.add_argument('--workers',type=int,default=1,help='total native evaluation workers (shared by active candidates, not BLAS threads)')

@@ -39,3 +39,33 @@ def test_free_threshold_must_keep_the_unknown_band_decision_explicit(tmp_path, f
     else:
         with pytest.raises(ValueError, match="free_thresh from 0.05 to 0.25"):
             prepare_authority(tmp_path / "icra.pgm", tmp_path / "icra.yaml", direction="clockwise")
+
+
+def test_canonical_competition_counterclockwise_signed_authority(tmp_path):
+    from optimizer_route_contract import check_crossings
+    from optimizer_spatial_proposal import safe_metric, resample
+    from scipy.ndimage import gaussian_filter1d
+
+    image, metadata = MAPS / "competition.pgm", MAPS / "competition.yaml"
+    ccw = prepare_authority(image, metadata, direction="counterclockwise")
+    cw = prepare_authority(image, metadata, direction="clockwise")
+    assert ccw.map_digest == cw.map_digest
+    assert ccw.route.winding == 1 and cw.route.winding == -1
+    assert ccw.route.sha256 == "ba173308182314f10c23f00f41fcf5034170712ffd6ffaf999c0ed77167a6765"
+    assert ccw.route.sha256 != cw.route.sha256
+    xy = ccw.route.xy
+    assert sum(xy[:,0]*np.roll(xy[:,1],-1)-xy[:,1]*np.roll(xy[:,0],-1)) > 0
+    trace=np.vstack((xy,xy[0]))
+    assert [i for _,i in check_crossings(trace,ccw.route.gates)] == [0,1,2,3]
+    with pytest.raises(ValueError,match="reverse"):
+        check_crossings(trace[::-1],ccw.route.gates)
+    with pytest.raises(ValueError,match="canonical Competition"):
+        prepare_authority(MAPS/"practice.pgm",MAPS/"practice.yaml",direction="counterclockwise")
+    moved=tmp_path/"moved.yaml"
+    moved.write_text(metadata.read_text().replace("-20.0","-19.0"))
+    with pytest.raises(ValueError,match="canonical Competition"):
+        prepare_authority(image,moved,direction="counterclockwise")
+    length=np.linalg.norm(np.diff(trace,axis=0),axis=1).sum()
+    smooth=gaussian_filter1d(resample(xy,int(round(length/.135))),1.7,axis=0,mode="wrap")
+    assert safe_metric(smooth,ccw.route.gates,1) is not None
+    assert safe_metric(smooth,ccw.route.gates,-1) is None

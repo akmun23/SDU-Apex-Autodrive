@@ -1,4 +1,4 @@
-"""Identity and ordered physical crossings of the clockwise map route."""
+"""Identity and ordered physical crossings of a signed map route."""
 from dataclasses import dataclass
 import hashlib
 import json
@@ -15,12 +15,17 @@ class MapRoute:
     xy: np.ndarray
     csv_sha256: str
     gates: tuple[tuple[float, ...], ...]
-    winding = -1
+    winding: int = -1
+
+    def __post_init__(self):
+        if type(self.winding) is not int or self.winding not in (-1, 1):
+            raise ValueError('invalid route winding')
 
     @property
     def sha256(self):
         contract = dict(schema=SCHEMA, csv_sha256=self.csv_sha256,
-                        direction='clockwise', gates=self.gates)
+                        direction='clockwise' if self.winding==-1 else 'counterclockwise',
+                        gates=self.gates)
         raw = json.dumps(contract, sort_keys=True, allow_nan=False, separators=(',', ':'))
         return hashlib.sha256(raw.encode()).hexdigest()
 
