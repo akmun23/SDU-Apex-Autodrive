@@ -6,8 +6,9 @@ import time
 import casadi as ca
 import numpy as np
 
-from optimizer_alternative_timing import alternative_one_tick, alternative_transfer
+from optimizer_alternative_timing import alternative_one_tick, alternative_transfer, wider_transfer
 from optimizer_exact_seam import rescue_recursive_seam
+from optimizer_joint_seam import rescue_joint_seam
 from optimizer_literal_kernel import LiteralPrefixKernel
 from optimizer_margin_search import rigid_margin_candidate
 from optimizer_periodic_replay import TOL
@@ -99,7 +100,7 @@ def tail_margin_guide(ticks, proof, gain_mm):
     return guide
 
 
-def restored_attempts(log_path, identity, clock):
+def restored_attempts(log_path, identity, clock, signed_pairs=None):
     """Reuse completed probes for this independently re-proved resume seed.
 
     The log is only a scheduling hint: no proof, margin or route claim is read
@@ -121,6 +122,10 @@ def restored_attempts(log_path, identity, clock):
                 if (record.get('event')=='speed_retry' and record.get('target_ms')==clock-1
                         and isinstance(fp,str) and len(fp)==64 and all(c in '0123456789abcdef' for c in fp)):
                     clocks.add(fp)
+                    pair=record.get('signed_sectors')
+                    if (signed_pairs is not None and isinstance(pair,list) and len(pair)==2
+                            and all(type(i) is int and 0<=i<4 for i in pair) and pair[0]!=pair[1]):
+                        signed_pairs.add(tuple(pair))
                 gain=record.get('goal_gain_mm');family=record.get('family');sector=record.get('sector')
                 if (record.get('event')=='margin_retry' and record.get('lap_ms')==clock
                         and family in ('rigid','floor','regional','regional-tail') and
@@ -147,7 +152,8 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
     safest=root
     regional=[root]*4
     parents={seed_row:root}
-    prior_clocks,seen_margin=restored_attempts(previous_log,seed_row,fastest_ms)
+    wide_pairs={seed_row:set()}
+    prior_clocks,seen_margin=restored_attempts(previous_log,seed_row,fastest_ms,wide_pairs[seed_row])
     if ordinary_clock is not None:prior_clocks.add(ordinary_clock)
     seen_speed={seed_row:prior_clocks}
     drained=set()
@@ -220,6 +226,10 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
         excluded=seen_speed.setdefault(parent,set())
         if family=='sector-transfer':
             proposal=alternative_transfer(q,old.ticks,hold_sectors(old.ticks,p['gate_events']),raw,excluded,poll)
+        elif family in ('wide-transfer-2','wide-transfer-3'):
+            proposal=wider_transfer(q,old.ticks,hold_sectors(old.ticks,p['gate_events']),raw,excluded,poll,
+                                    give=2 if family=='wide-transfer-2' else 3,
+                                    used_pairs=wide_pairs.setdefault(parent,set()))
         else:
             proposal=alternative_one_tick(q,old.ticks,raw,excluded,poll)
         if proposal is None:
@@ -228,15 +238,42 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
         z,N,meta=proposal
         if sum(N)!=target:raise ValueError('speed proposal changed the target clock')
         excluded.add(meta['fingerprint'])
+        if 'signed_sectors' in meta:wide_pairs[parent].add(tuple(meta['signed_sectors']))
         kernel=LiteralPrefixKernel(plant.library,N,workers=workers)
         z=condition(z,N,kernel.raw,poll)
-        z,info=projection(z,kernel,road,poll,lambda:remaining()<=2.)
-        outcome='censored' if info['solver']=='proof reserve' else 'resolved'
         trial=None
-        if info['last_defect']<=TOL and remaining()>0.:
+        last_probe_defect=float('inf')
+        last_probe=None
+        def try_joint(z,defect,*,progress):
+            nonlocal trial,last_probe_defect,last_probe
+            if not (TOL<defect<=8.*TOL and remaining()>7.):
+                return False
+            # This checkpoint adds a proof opportunity. A refusal leaves the
+            # projector's iterate, damping and convergence criteria unchanged.
+            if progress and defect>.5*last_probe_defect:return False
+            if not progress and last_probe is not None and np.array_equal(last_probe,z):return False
+            last_probe_defect=defect
+            last_probe=z.copy()
+            emit('speed_joint_probe',dict(target_ms=target,parent=parent,family=family,
+                                          defect=defect,progress=progress,**meta))
+            try:
+                trial=rescue_joint_seam(plant,authority,road,_fixture(z,N,old,road),poll,remaining,emit)
+            except (ValueError,RuntimeError) as err:
+                emit('candidate_refusal',dict(target_ms=target,parent=parent,family=family,reason=str(err)))
+            if trial is not None:meta['repaired_joint_seam']=True
+            return trial is not None
+
+        # Use the checkpoint only on the new wider speed candidates.
+        options=dict(try_qualify=lambda z,err:try_joint(z,err,progress=True)) if 'signed_sectors' in meta else {}
+        z,info=projection(z,kernel,road,poll,lambda:remaining()<=2.,**options)
+        outcome='censored' if info['solver']=='proof reserve' else 'resolved'
+        if trial is None and info['last_defect']<=TOL and remaining()>0.:
             trial=_prove(_fixture(z,N,old,road),plant,authority,road,poll,remaining,emit)
-            if trial is not None:
-                store_speed(*trial);outcome='proved'
+        if trial is None and info['solver']=='bounded local stall':
+            try_joint(z,info['last_defect'],progress=False)
+        if trial is not None:
+            if sum(trial[0].ticks)!=target:raise ValueError('speed proof changed the target clock')
+            store_speed(*trial);outcome='proved'
         emit('speed_retry',dict(target_ms=target,parent=parent,family=family,
              outcome=outcome,seconds=time.monotonic()-started,defect=info['last_defect'],**meta))
         return trial
@@ -244,6 +281,7 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
     emit('phase',dict(phase='portfolio',reason='one-tick speed attempt stalled',lap_ms=fastest_ms,
                       speed_attempt_seconds=ordinary_paid,speed_attempt_censored=censored))
     speed_cursor=margin_cursor=family_cursor=0
+    speed_turns={}
     stop='tested portfolio exhausted'
     try:
         def all_margin():
@@ -288,18 +326,20 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
                 except (ValueError,RuntimeError) as err:
                     emit('candidate_refusal',dict(target_ms=fastest_ms,family=key[1],reason=str(err)))
             choices=[]
-            for pair in [safest,*regional,root]:
+            for pair in [root,safest,*regional]:
                 ident=trace_identity(pair[1])
                 if ident==trace_identity(verified):ident=seed_row
                 parents[ident]=pair
                 if ident not in choices:choices.append(ident)
-            families=('sector-transfer','single-hold')
-            ordered=[(p,f) for f in families for p in choices]
-            for offset in range(len(ordered)):
-                slot=(speed_cursor+offset)%len(ordered)
-                parent,family=ordered[slot]
-                if (parent,family) in drained:continue
-                speed_cursor=(slot+1)%len(ordered)
+            families=('wide-transfer-2','sector-transfer','wide-transfer-3','single-hold')
+            for offset in range(len(families)):
+                slot=(speed_cursor+offset)%len(families)
+                family=families[slot]
+                eligible=[p for p in choices if (p,family) not in drained]
+                if not eligible:continue
+                parent=min(eligible,key=lambda p:speed_turns.get((p,family),-1))
+                speed_cursor=(slot+1)%len(families)
+                speed_turns[parent,family]=for_turn
                 moved=True
                 before=len(seen_speed.get(parent,()))
                 try:trial=speed(parent,family)

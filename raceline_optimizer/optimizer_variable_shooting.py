@@ -115,7 +115,7 @@ def correction(A,f,lam,z,poll):
     # below; if the active loop reaches its cap this is not a QP optimality claim.
     return np.clip(d,lower,upper).reshape(-1,23)*UNIT
 
-def projection(z,model,road,poll,reserve,*,clearance_goal=None,wall_guide_by_hold=None):
+def projection(z,model,road,poll,reserve,*,clearance_goal=None,wall_guide_by_hold=None,try_qualify=None):
     if wall_guide_by_hold is None:
         guide=GUIDE if clearance_goal is None else clearance_goal
         threshold=.05 if clearance_goal is None else clearance_goal
@@ -142,6 +142,9 @@ def projection(z,model,road,poll,reserve,*,clearance_goal=None,wall_guide_by_hol
         soft_satisfied=wall_guide_by_hold is None or np.all(c>=guide-1.e-10)
         if err<=1.e-10 and min(c)>=threshold and soft_satisfied:
             why='target local residual'
+            break
+        if try_qualify is not None and try_qualify(z,err):
+            why='qualified progress checkpoint'
             break
         if reserve():
             why='proof reserve'

@@ -108,3 +108,65 @@ def alternative_transfer(q, ticks, sector, raw, excluded, poll):
     z[:,21]=np.clip(z[:,21],-STEER_MAX,STEER_MAX)
     z[:,22]=np.clip(z[:,22],.001,1.)
     return z,tuple(map(int,n)),dict(holds=[i,j],changes_ms=[-2,1],fingerprint=key,proposal_score=score)
+
+
+def wider_transfer(q, ticks, sector, raw, excluded, poll, *, give, used_pairs=()):
+    """Offer a larger redistribution while shortening the whole lap by one tick.
+
+    Re-evaluate the exact native local transition *after* clipping controls.
+    Alternate signed sector pairs before retrying different holds in one pair.
+    """
+    dt=np.asarray(ticks,dtype=np.int64)
+    sector=np.asarray(sector,dtype=int)
+    if sector.shape!=dt.shape or give not in (2,3):
+        raise ValueError('invalid wide timing transfer')
+    take=-give-1
+    scale=np.array(SCALES)
+    directions=np.array([.18,.16])
+    jac=raw.jacobian()
+    edits={take:[],give:[]}
+    for i,k in enumerate(dt):
+        if i%16==0:poll()
+        row=q[i]
+        try:base=np.asarray(raw(np.r_[row,k*.001])).reshape(21)
+        except RuntimeError:continue
+        for change in edits:
+            n=int(k+change)
+            if not 1<=n<=250:continue
+            u=np.r_[row,n*.001]
+            try:
+                end=np.asarray(raw(u)).reshape(21)
+                A=np.asarray(jac(u,end))[:,21:23]/scale[:,None]*directions
+                f=(end-base)/scale
+                du=-np.linalg.solve(A.T@A+5.e-4*np.eye(2),A.T@f)*directions
+                command=np.clip(row[21:]+du,[-STEER_MAX,.001],[STEER_MAX,1.])
+                actual=np.asarray(raw(np.r_[row[:21],command,n*.001])).reshape(21)
+            except (RuntimeError,np.linalg.LinAlgError):
+                continue
+            score=float(np.max(np.abs((actual-base)/scale))+.015*np.linalg.norm(command-row[21:]))
+            if np.isfinite(score):edits[change].append((score,i,command))
+
+    def shortlist(items):
+        return [v for k in np.unique(sector)
+                for v in sorted((p for p in items if sector[p[1]]==k),
+                                key=lambda p:(p[0],p[1]))[:10]]
+
+    counts={}
+    ranked=[]
+    subtract,add=map(shortlist,(edits[take],edits[give]))
+    for a,i,ui in subtract:
+        poll()
+        for b,j,uj in add:
+            if sector[i]==sector[j]:continue
+            pair=int(sector[i]),int(sector[j])
+            n=dt.copy();n[i]+=take;n[j]+=give
+            key=hashlib.sha256(n.astype('<i8').tobytes()).hexdigest()
+            if key in excluded:
+                counts[pair]=counts.get(pair,0)+1
+            else:
+                ranked.append((a+b,i,j,ui,uj,n,key,pair))
+    if not ranked:return None
+    score,i,j,ui,uj,n,key,pair=min(ranked,key=lambda p:(p[-1] in used_pairs,counts.get(p[-1],0),p[0],p[1],p[2]))
+    z=q.copy();z[i,21:]=ui;z[j,21:]=uj
+    return z,tuple(map(int,n)),dict(holds=[i,j],changes_ms=[take,give],fingerprint=key,
+                                  signed_sectors=list(pair),proposal_score=score)

@@ -66,6 +66,7 @@ def test_portfolio_rotates_after_local_failure_and_saves_regional_candidate(monk
         return q,retimed.ticks,{'fingerprint':str(state['speed'])}
     monkeypatch.setattr(phases,'alternative_one_tick',proposal)
     monkeypatch.setattr(phases,'alternative_transfer',proposal)
+    monkeypatch.setattr(phases,'wider_transfer',lambda *a,**k:proposal(*a))
     def prove(w,*a,**k):
         if w is retimed:return w,proof(23,30)
         x=proof(24,3+state['regional'])
@@ -89,8 +90,8 @@ def test_budget_censor_is_not_exhaustion(monkeypatch):
     left=iter([10.,1.])
     # Explicit timeout while trying a new policy is distinct from exhausting it.
     monkeypatch.setattr(phases.ca,'external',lambda *a:None)
-    def timeout(*args):raise TimeoutError()
-    monkeypatch.setattr(phases,'alternative_transfer',timeout)
+    def timeout(*args,**kw):raise TimeoutError()
+    monkeypatch.setattr(phases,'wider_transfer',timeout)
     best,_=phases.search_floor(ref,proof(),phases.trace_identity(proof()),None,1.,False,
         SimpleNamespace(library='test'),None,SimpleNamespace(footprint=None,gates=None),lambda:None,lambda:next(left),
         lambda e,d:logs.append((e,d)),lambda *a:None,lambda *a:None,1)
@@ -102,8 +103,8 @@ def test_resume_only_remembers_completed_probes_for_same_verified_seed(tmp_path)
     import json
     p=tmp_path/'run.jsonl'
     p.write_text('\n'.join(json.dumps(x) for x in [
-        dict(event='speed_retry',parent='same',target_ms=23,outcome='resolved',fingerprint='a'*64),
-        dict(event='speed_retry',parent='same',target_ms=23,outcome='censored',fingerprint='b'*64),
+        dict(event='speed_retry',parent='same',target_ms=23,outcome='resolved',fingerprint='a'*64,signed_sectors=[3,1]),
+        dict(event='speed_retry',parent='same',target_ms=23,outcome='censored',fingerprint='b'*64,signed_sectors=[1,3]),
         dict(event='speed_retry',parent='other',target_ms=23,outcome='resolved',fingerprint='c'*64),
         dict(event='margin_retry',parent='same',lap_ms=24,outcome='resolved',family='regional',sector=2,goal_gain_mm=.5),
         dict(event='margin_retry',parent='same',lap_ms=24,outcome='proved',family='regional',sector=3,goal_gain_mm=.5),
@@ -111,11 +112,13 @@ def test_resume_only_remembers_completed_probes_for_same_verified_seed(tmp_path)
         dict(event='margin_retry',parent='same',lap_ms=24,outcome='censored',family='regional',sector=1,goal_gain_mm=.5),
         dict(event='margin_retry',parent='same',lap_ms=24,outcome='resolved',family='regional-tail',sector=None,goal_gain_mm=2.8),
     ])+'\nmalformed\n')
-    assert phases.restored_attempts(p,'same',24)==({'a'*64},{('same','regional',2,.5),('same','regional-tail',None,2.8)})
+    pairs=set()
+    assert phases.restored_attempts(p,'same',24,pairs)==({'a'*64},{('same','regional',2,.5),('same','regional-tail',None,2.8)})
+    assert pairs=={(3,1)}
 
 
 def test_multi_hold_transfer_changes_two_distinct_sectors_without_duplicate():
-    from optimizer_alternative_timing import alternative_transfer
+    from optimizer_alternative_timing import alternative_transfer,wider_transfer
     class Raw:
         def __call__(self,row):
             y=np.asarray(row[:21]).copy()
@@ -141,3 +144,94 @@ def test_multi_hold_transfer_changes_two_distinct_sectors_without_duplicate():
     assert np.min(proposal[:,22])>=.001
     second=alternative_transfer(q,ticks,sectors,Raw(),{meta['fingerprint']},lambda:None)
     assert second[2]['fingerprint']!=meta['fingerprint']
+    ticks=(5,)*8
+    for give in (2,3):
+        q1,n1,a=wider_transfer(q,ticks,sectors,Raw(),set(),lambda:None,give=give)
+        assert tuple(a['changes_ms'])==(-give-1,give)
+        assert sum(n1)==39 and min(n1)>=1 and min(q1[:,22])>=.001
+        q2,n2,b=wider_transfer(q,ticks,sectors,Raw(),{a['fingerprint']},lambda:None,give=give,
+                                used_pairs={tuple(a['signed_sectors'])})
+        assert n2!=n1 and b['signed_sectors']!=a['signed_sectors']
+
+
+def test_wide_speed_requires_proof_after_natural_near_closure(monkeypatch):
+    logs=[]; saved=[]
+    init=witness()
+    retimed=witness((1,6,4,4,4,4))
+    rotated=witness((4,4,4,4,1,6))
+    result=proof(23,2)
+    ref=proof()
+    monkeypatch.setattr(phases,'rigid_margin_candidate',lambda *a,**k:None)
+    monkeypatch.setattr(phases,'LiteralPrefixKernel',lambda *a,**k:SimpleNamespace(raw=None))
+    monkeypatch.setattr(phases.ca,'external',lambda *a:None)
+    monkeypatch.setattr(phases,'condition',lambda q,*a:q)
+    monkeypatch.setattr(phases,'wider_transfer',lambda q,*a,**k:(q,retimed.ticks,
+                        {'fingerprint':'new','signed_sectors':[0,1]}))
+    monkeypatch.setattr(phases,'projection',lambda q,*a,**kw:(q,{'solver':'bounded local stall',
+                         'last_defect':4.*phases.TOL}))
+    monkeypatch.setattr(phases,'_fixture',lambda q,N,*a:retimed if N==retimed.ticks else init)
+    def rescue(plant,authority,road,draft,poll,remaining,emit):
+        assert draft is retimed and not saved
+        return rotated,result
+    monkeypatch.setattr(phases,'rescue_joint_seam',rescue)
+    best,_=phases.search_floor(init,ref,phases.trace_identity(ref),None,1.,False,
+        SimpleNamespace(library='test'),None,SimpleNamespace(footprint=None,gates=None),lambda:None,
+        lambda:30.,lambda e,d:logs.append((e,d)),lambda *a:None,lambda w,p:saved.append((w,p)),1)
+    assert best==(rotated,result) and saved==[best]
+    assert logs[-1][1]['repaired_joint_seam']
+    assert logs[-1][1]['fingerprint']=='new'
+
+
+def test_progress_checkpoint_refusal_keeps_iterating(monkeypatch):
+    logs=[]; saved=[]; calls=[]
+    init=witness()
+    retimed=witness((1,6,4,4,4,4))
+    result=proof(23,2)
+    ref=proof()
+    monkeypatch.setattr(phases,'rigid_margin_candidate',lambda *a,**k:None)
+    monkeypatch.setattr(phases,'LiteralPrefixKernel',lambda *a,**k:SimpleNamespace(raw=None))
+    monkeypatch.setattr(phases.ca,'external',lambda *a:None)
+    monkeypatch.setattr(phases,'condition',lambda q,*a:q)
+    monkeypatch.setattr(phases,'wider_transfer',lambda q,*a,**k:(q,retimed.ticks,
+                        {'fingerprint':'new','signed_sectors':[0,1]}))
+    def project(q,k,road,poll,reserve,*,try_qualify):
+        assert not try_qualify(q,8.*phases.TOL)
+        assert not try_qualify(q+1,7.*phases.TOL)
+        assert try_qualify(q+2,4.*phases.TOL)
+        return q+2,{'solver':'qualified progress checkpoint','last_defect':4.*phases.TOL}
+    monkeypatch.setattr(phases,'projection',project)
+    monkeypatch.setattr(phases,'_fixture',lambda q,N,*a:retimed)
+    def rescue(plant,authority,road,draft,poll,remaining,emit):
+        assert draft is retimed and not saved
+        calls.append(draft)
+        return (retimed,result) if len(calls)==2 else None
+    monkeypatch.setattr(phases,'rescue_joint_seam',rescue)
+    best,_=phases.search_floor(init,ref,phases.trace_identity(ref),None,1.,False,
+        SimpleNamespace(library='test'),None,SimpleNamespace(footprint=None,gates=None),lambda:None,
+        lambda:30.,lambda e,d:logs.append((e,d)),lambda *a:None,lambda w,p:saved.append((w,p)),1)
+    assert best==(retimed,result) and saved==[best]
+    assert len(calls)==2
+    assert [d['defect'] for e,d in logs if e=='speed_joint_probe']==[8.*phases.TOL,4.*phases.TOL]
+
+
+def test_real_projection_keeps_iterate_and_convergence_after_unqualified_checkpoint(monkeypatch):
+    import optimizer_variable_shooting as vs
+    road=SimpleNamespace(winding=-1,footprint=lambda xy,yaw:np.full(len(yaw),.08))
+    z=np.zeros((1,23));z[0,3]=1.;z[0,22]=.2;z[0,0]=1.e-7
+    model=SimpleNamespace(run=lambda q:np.zeros((1,33)),tangent=lambda z,y:None)
+    def residual(z,y,winding):
+        r=np.zeros((1,21));r[0,0]=z[0,0]
+        return r
+    def correction(A,f,reg,z,poll):
+        dz=np.zeros_like(z);dz[0,0]=-z[0,0]
+        return dz
+    monkeypatch.setattr(vs,'residual',residual)
+    monkeypatch.setattr(vs,'operator',lambda D:None)
+    monkeypatch.setattr(vs,'correction',correction)
+    visited=[]
+    result,info=vs.projection(z,model,road,lambda:None,lambda:False,
+              try_qualify=lambda q,err:(visited.append((q.copy(),err)) or False))
+    expected,base=vs.projection(z,model,road,lambda:None,lambda:False)
+    assert len(visited)==1 and np.array_equal(visited[0][0],z)
+    assert np.array_equal(result,expected) and info==base
+    assert info['solver']=='target local residual'
