@@ -14,7 +14,7 @@ import { table } from '../ui/table.js';
 import { detailHref, toBase64 } from './maps-model.js';
 import { referenceLayer } from './runs/common.js';
 import {
-  COUNTERCLOCKWISE_MAP, describeSearch, exportBody, fixed, lapProgress, lineUrl, margin, phaseLabels, searchDelay, seedKey, seedLabel, shownWitness, startBody,
+  COUNTERCLOCKWISE_MAP, describeSearch, exportBody, fixed, lapProgress, lineUrl, margin, phaseLabels, searchDelay, seedChoices, seedKey, seedLabel, shownWitness, startBody,
   verifiedWitnesses,
 } from './optimizer-model.js';
 
@@ -94,11 +94,11 @@ export default function optimizer({ signal, setTitle }) {
   let selected, current, timer, epoch = 0, pending = false, log, logJob, stopping;
   let seeds = [], runs = [], busy = false, maps = [], picked, view, viewMap, shownKey, lineEpoch = 0;
   const lines = new Map();
-  const map = select({ options: [], onchange: controls });
+  const map = select({ options: [], onchange: retarget });
   const direction = select({ value: 'clockwise', options: [
     { label: 'Clockwise', value: 'clockwise' },
     { label: 'Counterclockwise', value: 'counterclockwise' },
-  ] });
+  ], onchange: retarget });
   const budget = number({ min: 1, step: 'any', value: 600, required: true });
   const workers = number({ min: 1, max: 16, step: 1, value: 1, required: true });
   const power = note();
@@ -189,6 +189,13 @@ export default function optimizer({ signal, setTitle }) {
     }
   }
 
+  /** A new map or direction keeps "Map only" or an import, and drops a witness that no longer fits. */
+  function retarget() {
+    controls();
+    renderSeeds(['', 'import'].includes(seed.value) ? seed.value : '');
+    chooseSeed();
+  }
+
   function chooseSeed() {
     upload.hidden = seed.value !== 'import';
     const item = seeds.find((s) => seedKey(s) === seed.value);
@@ -199,7 +206,10 @@ export default function optimizer({ signal, setTitle }) {
   }
 
   function resume(row) {
-    seed.value = seedKey({ ...row, run: current.id });
+    if (current.map_id) map.value = current.map_id;
+    controls();
+    if (current.direction) direction.value = current.direction;
+    renderSeeds(seedKey({ ...row, run: current.id }));
     chooseSeed();
     budget.focus();
     setup.scrollIntoView({ block: 'nearest' });
@@ -341,6 +351,21 @@ export default function optimizer({ signal, setTitle }) {
     }));
   }
 
+  /** Starting points that suit the chosen map and direction only: the few fastest, not every witness ever found. */
+  function renderSeeds(keep) {
+    const previous = keep ?? (seed.options.length && seed.selectedIndex < 0 ? null : seed.value);
+    const choices = seedChoices(seeds, map.value, direction.value, previous);
+    reconcile(seed, JSON.stringify([map.value, direction.value, choices]), () => [option('', 'Map only'),
+      option('import', 'Import an external .npz…'), ...choices.map((item) => option(seedKey(item), seedLabel(item)))]);
+    if (previous == null) seed.selectedIndex = -1;
+    else seed.value = previous;
+    if (previous && seed.selectedIndex < 0) {
+      error.textContent = 'The selected witness is not on this map and direction. Choose a starting point again.';
+      error.hidden = false;
+    }
+    controls();
+  }
+
   async function refresh() {
     clearTimeout(timer);
     if (signal.aborted) return;
@@ -352,15 +377,7 @@ export default function optimizer({ signal, setTitle }) {
       seeds = data.seeds;
       busy = data.trial_active;
       connection.hidden = true;
-      const previous = seed.options.length && seed.selectedIndex < 0 ? null : seed.value;
-      reconcile(seed, JSON.stringify(seeds), () => [option('', 'Map only'), option('import', 'Import an external .npz…'),
-        ...seeds.map((item) => option(seedKey(item), seedLabel(item)))]);
-      if (previous == null) seed.selectedIndex = -1;
-      else seed.value = previous;
-      if (previous && seed.selectedIndex < 0) {
-        error.textContent = 'The selected witness changed. Choose a starting point again.';
-        error.hidden = false;
-      }
+      renderSeeds();
       reconcile(picker, JSON.stringify(runs), () => runs.length ? runs.map((run) => option(run.id,
         [run.started ? dateTime(run.started) : 'CLI', run.map_id, phaseLabels[run.phase],
           run.best && `${fixed(run.best.lap_s)} s`, run.id].filter(Boolean).join(' · '))) : option('', 'No searches yet'));
@@ -394,7 +411,7 @@ export default function optimizer({ signal, setTitle }) {
       map.replaceChildren(...maps.map((m) => option(m.id, `${m.name} · ${m.source}`)));
       if (!maps.length) map.append(option('', 'Add a map in Maps & lines'));
       if (maps.some((m) => m.id === value)) map.value = value;
-      controls();
+      renderSeeds();
       showLine(current);
     } catch (reason) {
       error.textContent = reason.message;

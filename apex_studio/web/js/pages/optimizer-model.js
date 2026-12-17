@@ -68,7 +68,18 @@ export const lineUrl = (run, row) =>
 export const seedKey = (seed) => `${seed.run}/${seed.witness}/${seed.witness_sha}`;
 
 export function seedLabel(seed) {
-  return `${fixed(seed.lap_s)} s · ${margin(seed.extra_mm)} mm · ${seed.map_id || 'CLI'} · ${seed.run.slice(0, 12)} · ${seed.witness}`;
+  return `${fixed(seed.lap_s)} s · ${margin(seed.extra_mm)} mm · search ${seed.run.slice(0, 8)}`;
+}
+
+export const SEED_CHOICES = 5;
+
+/** The fastest verified witnesses searched on this map in this direction, plus the one already picked. */
+export function seedChoices(seeds, map, direction, keep) {
+  const fits = seeds.filter((s) => s.map_id === map && (s.direction ?? 'clockwise') === direction)
+    .sort((a, b) => a.lap_s - b.lap_s);
+  const shown = fits.slice(0, SEED_CHOICES);
+  const picked = fits.find((s) => seedKey(s) === keep);
+  return picked && !shown.includes(picked) ? [...shown, picked] : shown;
 }
 
 export function startBody(map, budget, seed, workers = 1, direction = 'clockwise') {

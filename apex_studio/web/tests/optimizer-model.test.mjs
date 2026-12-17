@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { describeSearch, exportBody, lapProgress, lineUrl, searchDelay, seedKey, seedLabel, shownWitness, startBody } from '../js/pages/optimizer-model.js';
+import { describeSearch, exportBody, seedChoices, lapProgress, lineUrl, searchDelay, seedKey, seedLabel, shownWitness, startBody } from '../js/pages/optimizer-model.js';
 
 test('distinguishes preparation, search errors, stopped jobs and missing evidence', () => {
   assert.match(describeSearch({ phase: 'starting' }), /proposing a lap/);
@@ -33,7 +33,7 @@ test('counts attempts separately from the verified baseline and plots only check
 
 test('launches with a map or hash-pinned witness using logged measurements', () => {
   const seed = { witness: 'practice-orbit-1234.npz', run: 'cli', witness_sha: 'abc', lap_s: 4.805, extra_mm: .975 };
-  assert.match(seedLabel(seed), /4.805 s · \+0.975 mm/);
+  assert.match(seedLabel(seed), /4.805 s · \+0.975 mm · search cli/);
   assert.notEqual(seedKey(seed), seedKey({ ...seed, witness_sha: 'def' }));
   assert.deepEqual(startBody('practice', 600), { map_id: 'practice', budget_s: 600, direction: 'clockwise', workers: 1 });
   assert.deepEqual(startBody('practice', 1, seed).resume, { witness: seed.witness, witness_sha: 'abc', run: 'cli' });
@@ -42,6 +42,17 @@ test('launches with a map or hash-pinned witness using logged measurements', () 
   assert.equal(startBody('map', 600, undefined, 4).workers, 4);
   assert.equal(startBody('competition', 600, undefined, 1, 'counterclockwise').direction, 'counterclockwise');
   assert.throws(() => startBody('practice', 600, undefined, 1, 'counterclockwise'));
+});
+
+test('starting points are the few fastest on the chosen map and direction', () => {
+  const seed = (run, lap_s, map_id = 'practice', direction = 'clockwise') => ({ run, witness: `${lap_s}.npz`, witness_sha: 'x', lap_s, map_id, direction });
+  const seeds = [seed('cli', 4.0, null, null), seed('o', 4.1, 'competition'), seed('c', 4.2, 'practice', 'counterclockwise'),
+    ...[4.9, 4.8, 4.7, 4.6, 4.5, 4.4, 5.0].map((lap, i) => seed('r' + i, lap))];
+  const laps = (keep) => seedChoices(seeds, 'practice', 'clockwise', keep).map((s) => s.lap_s);
+  assert.deepEqual(laps(), [4.4, 4.5, 4.6, 4.7, 4.8]);
+  assert.deepEqual(laps(seedKey(seeds.at(-1))), [4.4, 4.5, 4.6, 4.7, 4.8, 5.0]);
+  assert.deepEqual(seedChoices(seeds, 'practice', 'counterclockwise').map((s) => s.run), ['c']);
+  assert.deepEqual(seedChoices(seeds, 'icra', 'clockwise'), []);
 });
 
 test('draws the picked verified witness, else the best one', () => {

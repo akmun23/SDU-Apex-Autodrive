@@ -13,7 +13,7 @@ import { modal } from '../ui/modal.js';
 import { skeleton } from '../ui/skeleton.js';
 import { tabs } from '../ui/tabs.js';
 import { delta, deltaTone, fixed, link, outcomeBadge, runHref } from './runs/common.js';
-import { LAPS, LOGS, PRESETS, clock, lapChips, outline, planText, racelineOptions, requestBody, startBlock } from './sim-model.js';
+import { LAPS, LOGS, PRESETS, clock, lapChips, outline, planText, racelineOptions, requestBody, startBlock, trackRacelines } from './sim-model.js';
 
 const DISMISSED = 'apex-sim-dismissed';
 const stateLabels = { preparing: 'Preparing', building: 'Building', starting: 'Starting', driving: 'Driving',
@@ -178,7 +178,7 @@ export default function sim({ query, signal, setTitle }) {
         if (wanted) form.raceline = wanted.id;
         if (options.overlays.some(({ id }) => id === query.get('overlay'))) form.overlay = query.get('overlay');
       }
-      if (!racelineOptions(options, form.track).some(({ value }) => value === form.raceline)) {
+      if (!trackRacelines(options, form.track).some(({ id }) => id === form.raceline)) {
         form.raceline = options.racelines.find(({ id }) => id === form.track)?.id ?? '';
       }
       if (!config) {
@@ -307,7 +307,7 @@ export default function sim({ query, signal, setTitle }) {
       el,
       refresh() {
         tiles.forEach((tile) => tile.setAttribute('aria-checked', String(tile.dataset.track === form.track)));
-        const lines = racelineOptions(state.options, form.track);
+        const lines = racelineOptions(state.options, form.track, form.raceline);
         racelineSelect.replaceChildren(select({ options: lines, value: form.raceline, 'aria-label': 'Raceline',
           onchange: (event) => update({ raceline: event.target.value }) }));
         overlaySelect.replaceChildren(select({ value: form.overlay, 'aria-label': 'MPC overlay',

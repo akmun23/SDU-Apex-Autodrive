@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { clock, lapChips, outline, planText, racelineOptions, requestBody, startBlock } from '../js/pages/sim-model.js';
+import { clock, lapChips, outline, planText, racelineOptions, requestBody, startBlock, trackRacelines } from '../js/pages/sim-model.js';
 
 const form = { track: 'practice', laps: 6, raceline: '', overlay: '', runId: ' ', timeout: 240, native: false, lto: true,
   horizon: 30, isolation: true, sensorDelay: 0, sensorAge: 0, actuatorDelay: 12.5 };
@@ -27,18 +27,18 @@ test('start is blocked with the first reason that matters', () => {
   assert.equal(startBlock({ preflight: passing, planError: '', active: false }), null);
 });
 
-test('raceline choices list the track reference first and skip the other track', () => {
+test('raceline choices are only this track\'s reference and its few fastest lines', () => {
+  const line = (id, time, map = 'practice') => ({ id, name: id.toUpperCase(), source: 'workspace', group: 'candidates', map_id: map, lap_time_s: time });
   const options = { racelines: [
-    { id: 'b', name: 'Beta', source: 'workspace', group: 'candidates', map_id: null, lap_time_s: 4.9 },
-    { id: 'competition', name: 'Competition', source: 'repo', group: 'competition', map_id: 'competition', lap_time_s: 10 },
-    { id: 'practice', name: 'Practice', source: 'repo', group: 'practice', map_id: 'practice', lap_time_s: 4.8002 },
-    { id: 'a', name: 'Alpha', source: 'repo', group: 'practice_x', map_id: 'practice', lap_time_s: null },
+    line('unplaced', 4.0, null), line('competition', 10, 'competition'), { ...line('practice', 4.8002), name: 'Practice' },
+    line('a', null), ...[4.91, 4.92, 4.93, 4.94, 4.95, 4.96].map((time, i) => line('t' + i, time)),
   ] };
-  assert.deepEqual(racelineOptions(options, 'practice'), [
-    { value: 'practice', label: 'Practice · 4.800 s · Repository' },
-    { value: 'a', label: 'Alpha · no lap time · Repository' },
-    { value: 'b', label: 'Beta · 4.900 s · candidates' },
-  ]);
+  const values = (keep) => racelineOptions(options, 'practice', keep).map(({ value }) => value);
+  assert.deepEqual(values(), ['practice', 't0', 't1', 't2', 't3', 't4']);
+  assert.deepEqual(values('a'), ['practice', 't0', 't1', 't2', 't3', 't4', 'a']);
+  assert.equal(racelineOptions(options, 'practice')[0].label, 'Practice · 4.800 s');
+  assert.equal(racelineOptions(options, 'practice', 'a').at(-1).label, 'A · no lap time');
+  assert.equal(trackRacelines(options, 'practice').length, 8);
 });
 
 test('lap chips compare scored laps with the reference and flag the best one', () => {

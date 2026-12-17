@@ -118,7 +118,7 @@ class Optimizer:
                                  best=snapshot["best"], started=linked.get(ident, {}).get("started")))
                 for row in snapshot["witnesses"]:
                     if row["verified"]:
-                        seeds.append(dict(row, run=ident, map_id=snapshot["map_id"]))
+                        seeds.append(dict(row, run=ident, map_id=snapshot["map_id"], direction=snapshot["direction"]))
                 if ident == selected or (not selected and current is None):
                     current = dict(snapshot, id=ident)
             self.observers = observed

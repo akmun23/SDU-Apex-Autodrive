@@ -30,15 +30,24 @@ export function startBlock({ preflight, planError, active }) {
   return planError || null;
 }
 
-export function racelineOptions(options, track) {
-  const source = (item) => (item.source === 'repo' ? 'Repository' : item.group);
+export const RACELINE_CHOICES = 5;
+
+/** Every raceline placed on this track: the track reference first, then the fastest. */
+export function trackRacelines(options, track) {
+  const time = (item) => (Number.isFinite(item.lap_time_s) ? item.lap_time_s : Infinity);
   return options.racelines
-    .filter((item) => item.map_id === track || item.map_id == null)
-    .sort((a, b) => (b.id === track) - (a.id === track) || a.name.localeCompare(b.name))
-    .map((item) => ({
-      value: item.id,
-      label: `${item.name} · ${Number.isFinite(item.lap_time_s) ? `${item.lap_time_s.toFixed(3)} s` : 'no lap time'} · ${source(item)}`,
-    }));
+    .filter((item) => item.map_id === track)
+    .sort((a, b) => (b.id === track) - (a.id === track) || time(a) - time(b) || a.name.localeCompare(b.name));
+}
+
+/** The reference, the few fastest lines on this track and the one already chosen. */
+export function racelineOptions(options, track, keep) {
+  const lines = trackRacelines(options, track);
+  const shown = lines.filter((item, index) => index < 1 + RACELINE_CHOICES || item.id === keep);
+  return shown.map((item) => ({
+    value: item.id,
+    label: `${item.name} · ${Number.isFinite(item.lap_time_s) ? `${item.lap_time_s.toFixed(3)} s` : 'no lap time'}`,
+  }));
 }
 
 export function lapChips(laps, reference) {
