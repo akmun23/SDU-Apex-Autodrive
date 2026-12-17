@@ -14,7 +14,7 @@ import { table } from '../ui/table.js';
 import { detailHref, toBase64 } from './maps-model.js';
 import { referenceLayer } from './runs/common.js';
 import {
-  describeSearch, exportBody, fixed, lapProgress, lineUrl, margin, phaseLabels, searchDelay, seedKey, seedLabel, shownWitness, startBody,
+  COUNTERCLOCKWISE_MAP, describeSearch, exportBody, fixed, lapProgress, lineUrl, margin, phaseLabels, searchDelay, seedKey, seedLabel, shownWitness, startBody,
   verifiedWitnesses,
 } from './optimizer-model.js';
 
@@ -97,7 +97,7 @@ export default function optimizer({ signal, setTitle }) {
   const map = select({ options: [], onchange: controls });
   const direction = select({ value: 'clockwise', options: [
     { label: 'Clockwise', value: 'clockwise' },
-    { label: 'Counterclockwise · Unavailable', value: 'counterclockwise', disabled: true },
+    { label: 'Counterclockwise', value: 'counterclockwise' },
   ] });
   const budget = number({ min: 1, step: 'any', value: 600, required: true });
   const workers = number({ min: 1, max: 16, step: 1, value: 1, required: true });
@@ -118,7 +118,7 @@ export default function optimizer({ signal, setTitle }) {
       h('div', { class: 'opt-pair' },
         h('div', { class: 'opt-stack' },
           field({ label: 'Map', input: map, hint: h('a', { href: '#/maps' }, 'Import a map in Maps & lines') }),
-          field({ label: 'Direction', input: direction, hint: 'Only clockwise routes have been qualified.' })),
+          field({ label: 'Direction', input: direction, hint: 'Counterclockwise is qualified on the Competition map only.' })),
         h('div', { class: 'opt-stack' },
           field({ label: 'Wall-clock budget (s)', input: budget,
             hint: 'At least 1 s, including build and replay. The optimizer reserves time for final proof.' }),
@@ -206,6 +206,9 @@ export default function optimizer({ signal, setTitle }) {
   }
 
   function controls() {
+    const reverse = map.value === COUNTERCLOCKWISE_MAP;
+    direction.options[1].disabled = !reverse;
+    if (!reverse) direction.value = 'clockwise';
     start.disabled = busy || pending || !map.value || seed.selectedIndex < 0;
     advisory.textContent = pending ? 'Checking the toolchain and starting the job…'
       : busy ? 'Wait for the Unity trial to finish or stop it from Jobs.' : 'Runs on this CPU. Unity trials must wait until the search ends.';
@@ -218,7 +221,7 @@ export default function optimizer({ signal, setTitle }) {
     controls();
     try {
       const item = seeds.find((s) => seedKey(s) === seed.value);
-      const body = startBody(map.value, budget.valueAsNumber, item, workers.valueAsNumber);
+      const body = startBody(map.value, budget.valueAsNumber, item, workers.valueAsNumber, direction.value);
       if (seed.value === 'import') {
         const input = file.files[0];
         if (!input || !/\.npz$/i.test(input.name) || !input.size || input.size > 2000000) {
@@ -249,7 +252,7 @@ export default function optimizer({ signal, setTitle }) {
     exported.replaceChildren(`Replaying ${row.witness} and writing its raceline…`);
     try {
       const { raceline } = await api.post(`${base}/${encodeURIComponent(run)}/export`,
-        exportBody(row, current.map_id ? undefined : map.value));
+        exportBody(row, current.map_id ? undefined : map.value, direction.value));
       exported.replaceChildren(`Added ${raceline.name} to Maps & lines as a candidate. `,
         h('a', { href: `#/sim?raceline=${encodeURIComponent(raceline.id)}` }, 'Use in simulator'), ' · ',
         raceline.map_id ? h('a', { href: detailHref(raceline.map_id, [raceline.id]) }, 'Open in Maps & lines') : null);

@@ -40,6 +40,8 @@ test('launches with a map or hash-pinned witness using logged measurements', () 
   for (const budget of [0, NaN, Infinity]) assert.throws(() => startBody('map', budget));
   for (const workers of [0, 17, 1.5, NaN]) assert.throws(() => startBody('map', 600, undefined, workers));
   assert.equal(startBody('map', 600, undefined, 4).workers, 4);
+  assert.equal(startBody('competition', 600, undefined, 1, 'counterclockwise').direction, 'counterclockwise');
+  assert.throws(() => startBody('practice', 600, undefined, 1, 'counterclockwise'));
 });
 
 test('draws the picked verified witness, else the best one', () => {
@@ -51,6 +53,6 @@ test('draws the picked verified witness, else the best one', () => {
   assert.equal(shownWitness(run, 'c.npz').witness, 'b.npz');
   assert.equal(shownWitness({ witnesses: [rows[2]], best: null }, 'c.npz'), null);
   assert.deepEqual(exportBody(rows[0]), { witness: 'a.npz', witness_sha: 'aa' });
-  assert.deepEqual(exportBody(rows[0], 'practice'), { witness: 'a.npz', witness_sha: 'aa', map_id: 'practice' });
+  assert.deepEqual(exportBody(rows[0], 'practice', 'clockwise'), { witness: 'a.npz', witness_sha: 'aa', map_id: 'practice', direction: 'clockwise' });
   assert.equal(lineUrl('workspace:x', rows[0]), '/api/optimizer/workspace%3Ax/line/a.npz?sha=aa');
 });

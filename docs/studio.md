@@ -105,7 +105,7 @@ The optimizer searches for faster laps in the offline source model. Use a Simula
 Unity lap times.
 
 1. Choose a catalog map with one unambiguous route. Add a ROS map in **Maps & lines** if needed.
-   Only clockwise routes have been qualified. Follow the [optimizer setup](raceline-native-practice.md#python-setup)
+   Counterclockwise is qualified on the Competition map only. Follow the [optimizer setup](raceline-native-practice.md#python-setup)
    for Python, C++ and GEOS.
 2. Leave **Map only** selected, choose a verified workspace witness or import a witness file (`.npz`)
    up to 2,000,000 bytes. The optimizer replays the input at 1 ms. The map, directed route and

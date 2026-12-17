@@ -196,13 +196,26 @@ def test_symlinks_and_path_escape(app, tmp_path):
 
 
 def test_invalid_inputs_and_trial_conflict(app):
-    for changes in (dict(direction="counterclockwise"), dict(map_id="../map"), dict(budget_s=True),
+    for changes in (dict(direction="counterclockwise"), dict(direction="sideways"), dict(map_id="../map"), dict(budget_s=True),
                     dict(budget_s=0), dict(budget_s=float("inf")), dict(budget_s=float("nan")), dict(workers=0), dict(workers=17), dict(workers=True), dict(workers=2.0), dict(adaptive_phases=1), dict(output_dir="/tmp")):
         request(app, {**INPUT, **changes}, status=400)
     app.jobs.list.return_value = [dict(kind="trial", state="running")]
     assert request(app)["trial_active"]
     assert request(app, INPUT, status=409)["error"]["code"] == "resource_busy"
     app.jobs.start.assert_not_called()
+
+
+def test_competition_counterclockwise_search_exports_in_its_direction(app, tmp_path, exporter):
+    ident = request(app, dict(map_id="competition", direction="counterclockwise"), status=202)["id"]
+    argv = app.jobs.start.call_args[0][2]
+    assert argv[argv.index("--direction") + 1] == "counterclockwise"
+    out = tmp_path / optimizer.ROOT / ident / "output"
+    out.mkdir()
+    (out / FILE).write_bytes(DATA)
+    sha = hashlib.sha256(DATA).hexdigest()
+    (out / "run.jsonl").write_text(line(dict(ATTEMPT, verified=dict(PROOF, witness_sha=sha))))
+    assert export_post(app, ident, dict(witness=FILE, witness_sha=sha))[0] == 200
+    assert exporter[0][exporter[0].index("--direction") + 1] == "counterclockwise"
 
 
 @pytest.mark.parametrize("kind,active", [("optimizer", "trial"), ("trial", "optimizer")])
@@ -354,6 +367,7 @@ def test_export_rejects_unverified_witnesses_missing_maps_and_failures(app, tmp_
     assert export_post(app, ident, dict(witness=FILE, witness_sha=sha, map_id="practice", extra=1))[0] == 400
     assert export_post(app, ident, dict(witness=FILE, witness_sha=sha))[0] == 400
     assert export_post(app, ident, dict(witness=FILE, witness_sha=sha, map_id="nowhere"))[0] == 400
+    assert export_post(app, ident, dict(witness=FILE, witness_sha=sha, map_id="practice", direction="up"))[0] == 400
     assert not exporter
     app.jobs.list.return_value = [dict(kind="trial", state="running")]
     assert export_post(app, ident, dict(witness=FILE, witness_sha=sha, map_id="practice"))[0] == 409

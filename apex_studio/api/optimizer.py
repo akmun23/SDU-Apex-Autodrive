@@ -32,6 +32,8 @@ EXPORT_TIMEOUT_S = 300
 ENV = dict(OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
 ROOT = Path(OPTIMIZER_DIR)
 MAX_WORKERS = 16  # raceline_optimizer/optimizer_literal_cold.py --workers
+DIRECTIONS = ("clockwise", "counterclockwise")
+COUNTERCLOCKWISE_MAP = "competition"  # the only repository map whose route the optimizer qualifies in both directions
 NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_. -]{0,126}")
 PENDING = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,119}\.pending\.npz")
 MAX_PENDING = 256
@@ -181,8 +183,8 @@ class Optimizer:
 
     def export(self, ident, body):
         """Replay a verified witness afresh and add its controller raceline to the workspace candidates."""
-        if (not isinstance(body, dict) or not {"witness", "witness_sha"} <= set(body) <= {"witness", "witness_sha", "map_id"}
-                or not all(isinstance(v, str) for v in body.values())):
+        if (not isinstance(body, dict) or not {"witness", "witness_sha"} <= set(body) <= {"witness", "witness_sha", "map_id", "direction"}
+                or not all(isinstance(v, str) for v in body.values()) or body.get("direction", "clockwise") not in DIRECTIONS):
             raise ApiError(400, "invalid_export", "Choose a verified witness.")
         if any(j["kind"] == "trial" and j["state"] in ACTIVE for j in self.jobs.list()):
             raise ApiError(409, "resource_busy", "Wait for the Unity trial to finish or stop it from Jobs.")
@@ -194,21 +196,24 @@ class Optimizer:
         with tempfile.TemporaryDirectory() as scratch:
             work = Path(scratch)
             (work / "witness.npz").write_bytes(data)
-            if bundle == folder:  # a command-line search carries no map: use the one chosen
+            if bundle == folder:  # a command-line search carries no map or direction: use the ones chosen
                 if not isinstance(body.get("map_id"), str):
                     raise ApiError(400, "invalid_map", "Choose the map this witness was searched on.")
                 _, image, yaml = self._frozen_map(body["map_id"])
+                direction = body.get("direction", "clockwise")
             else:
                 try:
-                    image, yaml = (read_bounded(self.workspace, str(bundle / name), limit, follow_links=False)
-                                   for name, limit in (("map.pgm", MAX_PGM), ("map.yaml", MAX_YAML)))
-                except (ApiError, OSError) as error:
+                    image, yaml, meta = (read_bounded(self.workspace, str(bundle / name), limit, follow_links=False)
+                                         for name, limit in (("map.pgm", MAX_PGM), ("map.yaml", MAX_YAML),
+                                                             ("studio.json", TEXT_LIMIT)))
+                    direction = json.loads(meta)["direction"]
+                except (ApiError, OSError, ValueError, KeyError, TypeError) as error:
                     raise ApiError(409, "map_missing", "The frozen map of this search is unavailable.") from error
             (work / "map.pgm").write_bytes(image)
             (work / "map.yaml").write_bytes(yaml)
             try:
                 result = subprocess.run(
-                    [sys.executable, str(EXPORT), "--map", str(work / "map.yaml"), "--direction", "clockwise",
+                    [sys.executable, str(EXPORT), "--map", str(work / "map.yaml"), "--direction", direction,
                      "--witness", str(work / "witness.npz"), "--native-cache", str(cache), "--output", str(work / "line.csv")],
                     cwd=REPO, env={**os.environ, **ENV}, capture_output=True, text=True, errors="replace",
                     timeout=EXPORT_TIMEOUT_S)
@@ -246,10 +251,12 @@ class Optimizer:
         workers = body.get("workers", 1)
         if (set(body) - {"map_id", "direction", "budget_s", "workers", "resume", "upload"}
                 or not isinstance(ident, str)
-                or direction != "clockwise" or type(budget) not in (int, float) or not math.isfinite(budget) or budget < 1
+                or direction not in DIRECTIONS or type(budget) not in (int, float) or not math.isfinite(budget) or budget < 1
                 or type(workers) is not int or not 1 <= workers <= MAX_WORKERS):
-            raise ApiError(400, "invalid_search", f"Choose a map, clockwise direction, a budget of at least 1 second "
+            raise ApiError(400, "invalid_search", f"Choose a map, a direction, a budget of at least 1 second "
                                                   f"and 1–{MAX_WORKERS} workers.")
+        if direction == "counterclockwise" and ident != COUNTERCLOCKWISE_MAP:
+            raise ApiError(400, "invalid_direction", "Only the Competition map has a qualified counterclockwise route.")
         if any(j["kind"] == "trial" and j["state"] in ACTIVE for j in self.jobs.list()):
             raise ApiError(409, "resource_busy", "Wait for the Unity trial to finish or stop it from Jobs.")
         resume, upload = body.get("resume"), body.get("upload")
