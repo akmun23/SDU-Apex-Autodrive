@@ -235,3 +235,36 @@ def test_real_projection_keeps_iterate_and_convergence_after_unqualified_checkpo
     assert len(visited)==1 and np.array_equal(visited[0][0],z)
     assert np.array_equal(result,expected) and info==base
     assert info['solver']=='target local residual'
+
+
+def test_earlier_probe_failure_does_not_skip_original_checkpoint(monkeypatch):
+    logs=[]; saved=[]; calls=[]
+    init=witness()
+    retimed=witness((1,6,4,4,4,4))
+    result=proof(23,2)
+    ref=proof()
+    monkeypatch.setattr(phases,'rigid_margin_candidate',lambda *a,**k:None)
+    monkeypatch.setattr(phases,'LiteralPrefixKernel',lambda *a,**k:SimpleNamespace(raw=None))
+    monkeypatch.setattr(phases.ca,'external',lambda *a:None)
+    monkeypatch.setattr(phases,'condition',lambda q,*a:q)
+    monkeypatch.setattr(phases,'wider_transfer',lambda q,*a,**k:(q,retimed.ticks,
+                        {'fingerprint':'new','signed_sectors':[0,1]}))
+    def project(q,k,road,poll,reserve,*,try_qualify):
+        assert not try_qualify(q,13.*phases.TOL)
+        assert not try_qualify(q+1,12.*phases.TOL)
+        assert not try_qualify(q+2,9.*phases.TOL)
+        assert try_qualify(q+3,8.*phases.TOL)
+        return q+3,{'solver':'qualified progress checkpoint','last_defect':8.*phases.TOL}
+    monkeypatch.setattr(phases,'projection',project)
+    monkeypatch.setattr(phases,'_fixture',lambda q,N,*a:retimed)
+    def rescue(plant,authority,road,draft,poll,remaining,emit,*,max_origins=3):
+        assert draft is retimed and not saved
+        calls.append(max_origins)
+        return (retimed,result) if len(calls)==2 else None
+    monkeypatch.setattr(phases,'rescue_joint_seam',rescue)
+    best,_=phases.search_floor(init,ref,phases.trace_identity(ref),None,1.,False,
+        SimpleNamespace(library='test'),None,SimpleNamespace(footprint=None,gates=None),lambda:None,
+        lambda:30.,lambda e,d:logs.append((e,d)),lambda *a:None,lambda w,p:saved.append((w,p)),1)
+    assert best==(retimed,result) and saved==[best]
+    assert calls==[1,3]
+    assert [d.get('early',False) for e,d in logs if e=='speed_joint_probe']==[True,False]

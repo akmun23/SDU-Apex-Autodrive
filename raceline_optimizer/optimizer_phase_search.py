@@ -244,23 +244,33 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
         trial=None
         last_probe_defect=float('inf')
         last_probe=None
+        early_probed=False
         def try_joint(z,defect,*,progress):
-            nonlocal trial,last_probe_defect,last_probe
-            if not (TOL<defect<=8.*TOL and remaining()>7.):
-                return False
-            # This checkpoint adds a proof opportunity. A refusal leaves the
-            # projector's iterate, damping and convergence criteria unchanged.
-            if progress and defect>.5*last_probe_defect:return False
-            if not progress and last_probe is not None and np.array_equal(last_probe,z):return False
-            last_probe_defect=defect
-            last_probe=z.copy()
+            nonlocal trial,last_probe_defect,last_probe,early_probed
+            if not (TOL<defect<=12.*TOL and remaining()>7.):return False
+            early=progress and 8.*TOL<defect<=12.*TOL
+            if early:
+                if early_probed:return False
+                early_probed=True
+            else:
+                if defect>8.*TOL:return False
+                if progress and defect>.5*last_probe_defect:return False
+                if not progress and last_probe is not None and np.array_equal(last_probe,z):return False
+                last_probe_defect=defect
+                last_probe=z.copy()
+            # Try one promising cyclic origin in the wider numeric band,
+            # without changing projection or suppressing later usual probes.
+            extra=dict(early=True) if early else {}
             emit('speed_joint_probe',dict(target_ms=target,parent=parent,family=family,
-                                          defect=defect,progress=progress,**meta))
+                                          defect=defect,progress=progress,**extra,**meta))
             try:
-                trial=rescue_joint_seam(plant,authority,road,_fixture(z,N,old,road),poll,remaining,emit)
+                opts=dict(max_origins=1) if early else {}
+                trial=rescue_joint_seam(plant,authority,road,_fixture(z,N,old,road),poll,remaining,emit,**opts)
             except (ValueError,RuntimeError) as err:
                 emit('candidate_refusal',dict(target_ms=target,parent=parent,family=family,reason=str(err)))
-            if trial is not None:meta['repaired_joint_seam']=True
+            if trial is not None:
+                meta['repaired_joint_seam']=True
+                if early:meta['early_joint_seam']=True
             return trial is not None
 
         # Use the checkpoint only on the new wider speed candidates.

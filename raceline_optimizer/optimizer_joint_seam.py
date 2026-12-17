@@ -104,8 +104,10 @@ def _search(plant,authority,road,witness,z,N,poll,remaining,emit):
     return None
 
 
-def rescue_joint_seam(plant,authority,road,witness,poll,remaining,emit):
+def rescue_joint_seam(plant,authority,road,witness,poll,remaining,emit,*,max_origins=3):
     """Try independent cyclic origins without changing hold lengths or rules."""
+    if type(max_origins) is not int or not 1<=max_origins<=3:
+        raise ValueError('invalid cyclic-origin scope')
     if remaining()<=7.:return None
     if (witness.model_sha256!=plant.digest or witness.map_sha256!=authority.map_digest
             or witness.route_sha256!=authority.route.sha256
@@ -126,7 +128,7 @@ def rescue_joint_seam(plant,authority,road,witness,poll,remaining,emit):
             bank.append((max(0.,(.0501-float(min(C)))*4)+float(np.max(np.abs(err))),int(index),z,N))
         except (ValueError,RuntimeError):
             continue
-    for _,index,z,N in sorted(bank,key=lambda x:(x[0],x[1]))[:3]:
+    for _,index,z,N in sorted(bank,key=lambda x:(x[0],x[1]))[:max_origins]:
         if remaining()<=6.:return None
         emit('joint_seam_rebase',dict(lap_ms=sum(N),pivot=index))
         try:
