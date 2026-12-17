@@ -284,7 +284,7 @@ def build_manifest(args: argparse.Namespace, root: Path) -> dict:
         "sealed_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "source": source,
         "runtime": runtime,
-        # Report metadata fields consumed by export_mpc_run_report.py.
+        # Report metadata fields consumed by export_trial_performance_report.py.
         "commit_sha": source["commit_sha"],
         "compiler": {key: build_record["cache_values"].get(key)
                      for key in ("CMAKE_C_COMPILER", "CMAKE_CXX_COMPILER")},

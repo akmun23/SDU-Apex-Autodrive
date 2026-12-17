@@ -21,6 +21,6 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 cd "$repo"
-python3 "$repo/tools/tuner/competition_tuner.py" "$@" &
+python3 "$repo/tools/unity_tuning/competition_mpc_tuner.py" "$@" &
 child_pid=$!
 wait "$child_pid"

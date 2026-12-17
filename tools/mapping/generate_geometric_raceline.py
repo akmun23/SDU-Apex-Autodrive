@@ -2,7 +2,7 @@
 """Build a footprint-safe, constant-speed initial raceline from a ROS occupancy map.
 
 Example:
-    python3 tools/raceline/build_mapped_raceline.py --map f1tenth_planning/maps/practice.yaml --output-dir /tmp/practice_seed --direction auto
+    python3 tools/mapping/generate_geometric_raceline.py --map f1tenth_planning/maps/practice.yaml --output-dir /tmp/practice_seed --direction auto
 """
 from __future__ import annotations
 

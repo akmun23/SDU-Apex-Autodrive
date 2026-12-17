@@ -127,6 +127,7 @@ def test_analysis_preview_command_busy_image_and_artifact_visibility(app, monkey
     kind, title, command, cwd = app.jobs.start.call_args.args
     assert kind == "analysis-docker" and cwd == REPO and title == "Analyze aborted"
     assert app.jobs.start.call_args.kwargs["links"] == {"run_id": "aborted"}
+    assert "tools/trial_analysis/export_trial_performance_report.py" in command[command.index("-lc") + 1]
     assert command[command.index("--trajectory") + 1].startswith("/workspace/src/")
     assert command[command.index("--output-csv") + 1] == "/apex-run/" + CYCLES
     for name in (CYCLES, REPORT):

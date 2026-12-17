@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Supervised closed-loop MPC trial against the Unity simulator.
 #
-#   tools/sim/run_trial.sh {practice|competition|icra} RUN_ID
+#   tools/sim/run_closed_loop_trial.sh {practice|competition|icra} RUN_ID
 #
 # The controller is built from the bind-mounted working tree inside the
 # development image, so every run exercises the current source. Results are
@@ -18,9 +18,9 @@
 set -euo pipefail
 repo_root="$(cd -- "$(dirname -- "$0")/../.." && pwd)"
 cd "$repo_root"
-source tools/docker_env.sh
+source tools/select_host_docker_daemon.sh
 if [[ $# -ne 2 ]]; then
-  echo "Usage: run_trial.sh {practice|competition|icra} RUN_ID" >&2
+  echo "Usage: run_closed_loop_trial.sh {practice|competition|icra} RUN_ID" >&2
   exit 2
 fi
 track="$1"
@@ -172,7 +172,7 @@ fi
 jacobian_workers="$(python3 - "$mpc_config" "$mpc_overlay" <<'PY'
 import os, sys, yaml
 from pathlib import Path
-from tools.analysis.write_run_manifest import validate_mpc_overlay
+from tools.trial_analysis.write_run_manifest import validate_mpc_overlay
 parameters = yaml.safe_load(Path(sys.argv[1]).read_text())["/**"]["ros__parameters"]
 if os.environ.get("SDU_APEX_MPC_JACOBIAN_THREADS"):
     parameters["jacobian_threads"] = int(os.environ["SDU_APEX_MPC_JACOBIAN_THREADS"])
@@ -199,7 +199,7 @@ esac
 if [[ -n "${SDU_APEX_SIM_IMAGE_OVERRIDE:-}" ]]; then
   manifest_sim_image="$SDU_APEX_SIM_IMAGE_OVERRIDE"
 fi
-python3 tools/analysis/write_run_manifest.py --run-id "$run_id" \
+python3 tools/trial_analysis/write_run_manifest.py --run-id "$run_id" \
   --output "$run_dir/run_manifest.json" --acknowledge-not-started \
   --track "$track" --unity-mode batchmode \
   --simulator-image "$manifest_sim_image" \
@@ -207,7 +207,7 @@ python3 tools/analysis/write_run_manifest.py --run-id "$run_id" \
   --simulator-container "$simulator" --controller-container "$controller" \
   --map "$map" --trajectory "$trajectory" "$@" \
   --initial-pose "$initial_pose" \
-  --supervisor "tools/sim/watch_sim_run.sh $controller $simulator $recorder mpc-lap-$total_laps 180" \
+  --supervisor "tools/sim/supervise_trial_containers.sh $controller $simulator $recorder mpc-lap-$total_laps 180" \
   --diagnostics on --ros-executor-threads 4 \
   --openmp-threads "${OMP_NUM_THREADS:-8}" \
   --jacobian-workers "$jacobian_workers"
@@ -229,10 +229,10 @@ env AUTODRIVE_REBUILD=0 SDU_APEX_MPC_PARAMETER_OVERLAY="$mpc_overlay" \
   SDU_APEX_MPC_PUBLISH_DIAGNOSTICS=true \
   SDU_APEX_MPC_START_DELAY_SEC=2 SDU_APEX_DEV_SIM_RESET_ENABLED=true \
   SDU_APEX_MAP_YAML="$map" SDU_APEX_TRAJECTORY_FILE="$trajectory" \
-  tools/sim/start_dev.sh >"$run_dir/controller.log" 2>&1 &
+  tools/sim/launch_development_controller.sh >"$run_dir/controller.log" 2>&1 &
 controller_job=$!
-env SDU_APEX_RUN_ID="$run_id" SDU_APEX_RECORD_PROFILE=mpc_performance \
-  tools/sim/record_debug_bag.sh >"$run_dir/recorder.log" 2>&1 &
+env SDU_APEX_RUN_ID="$run_id" \
+  tools/sim/record_trial_rosbag.sh >"$run_dir/recorder.log" 2>&1 &
 recorder_job=$!
 wait_log() {
   local log_file="$1" pattern="$2"
@@ -249,7 +249,7 @@ wait_log "$run_dir/recorder.log" Recording
 env SDU_APEX_WATCH_STALL_TIMEOUT_S=30 \
   SDU_APEX_MPC_RUNTIME_AFFINITY_CPUS="$runtime_affinity" \
   SDU_APEX_WATCH_MIN_DISTANCE_PER_LAP_M="$min_lap_distance_m" \
-  tools/sim/watch_sim_run.sh "$controller" "$simulator" "$recorder" \
+  tools/sim/supervise_trial_containers.sh "$controller" "$simulator" "$recorder" \
   "mpc-lap-$total_laps" "${SDU_APEX_TRIAL_WALL_TIMEOUT_S:-240}" >"$run_dir/watcher.log" 2>&1 &
 watcher_job=$!
 wait_log "$run_dir/watcher.log" WATCHER_READY
@@ -270,7 +270,7 @@ fi
 if [[ -n "${SDU_APEX_SIM_RUNTIME_AFFINITY_CPUS:-}" ]]; then
   monitor_args+=(--monitor-cpus "$SDU_APEX_SIM_RUNTIME_AFFINITY_CPUS")
 fi
-python3 tools/sim/monitor_trial_host.py "${monitor_args[@]}" "$run_dir/host_scheduler.jsonl" \
+python3 tools/sim/sample_host_scheduler.py "${monitor_args[@]}" "$run_dir/host_scheduler.jsonl" \
   >"$run_dir/host_scheduler.log" 2>&1 &
 host_monitor_job=$!
 case "$track" in
@@ -279,7 +279,7 @@ case "$track" in
 esac
 env SDU_APEX_SIM_TRACK="$sim_track" SDU_APEX_SIM_MODE=batchmode \
   SDU_APEX_SIM_CONTAINER="$simulator" SDU_APEX_SIM_CPUSET_CPUS="${SDU_APEX_SIM_CPUSET_CPUS:-12-15}" \
-  tools/sim/start_simulator.sh >"$run_dir/simulator.log" 2>&1 &
+  tools/sim/launch_unity_player.sh >"$run_dir/simulator.log" 2>&1 &
 simulator_job=$!
 set +e
 wait "$watcher_job"

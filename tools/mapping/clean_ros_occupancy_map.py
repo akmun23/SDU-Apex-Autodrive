@@ -15,7 +15,7 @@ The tidy map sets free_thresh just under the unknown probability, which keeps
 unknown cells out of free space.
 
 Example (optimizer environment):
-    python tools/mapping/tidy_map.py --map live_runs/mapping_x/map.yaml --output-dir /tmp/map_tidy
+    python tools/mapping/clean_ros_occupancy_map.py --map live_runs/mapping_x/map.yaml --output-dir /tmp/map_tidy
 """
 from __future__ import annotations
 

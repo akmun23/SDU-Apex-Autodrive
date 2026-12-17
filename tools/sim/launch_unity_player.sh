@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-source "${repo_root}/tools/docker_env.sh"
+source "${repo_root}/tools/select_host_docker_daemon.sh"
 
 track="${SDU_APEX_SIM_TRACK:-icra}"
 mode="${SDU_APEX_SIM_MODE:-batchmode}"

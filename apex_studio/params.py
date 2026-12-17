@@ -16,7 +16,7 @@ from typing import Any
 
 import yaml
 
-from tools.analysis.write_run_manifest import validate_mpc_overlay
+from tools.trial_analysis.write_run_manifest import validate_mpc_overlay
 
 from .paths import ApiError, display_path
 
@@ -25,7 +25,7 @@ COMPONENTS = {
     "localization": ("Localization", "f1tenth_localization/config"),
     "bridge": ("Bridge", "sdu_apex_autodrive/config"),
 }
-TUNER = "tools/tuner/competition_tuner.py"
+TUNER = "tools/unity_tuning/competition_mpc_tuner.py"
 GROUP_MIN = 3
 OVERLAY_NAME = re.compile(r"[A-Za-z0-9_-]{1,48}")
 OVERLAY_LIMIT = 256 << 10

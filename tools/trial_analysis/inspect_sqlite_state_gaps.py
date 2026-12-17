@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Align state receipt, controller epochs and shutdown using RUN/analysis/diag.jsonl from tools/analysis/summarize_trial.py."""
+"""Compare SQLite bag state receipts with MPC epochs from an exported trial."""
 from __future__ import annotations
 
 import argparse
@@ -23,13 +23,16 @@ def distribution(values):
 
 
 def analyze(run: Path):
+    databases = sorted((run / "run").glob("*.db3"))
+    if not databases:
+        raise ValueError(f"{run}: state-gap inspection requires a SQLite ROS bag in run/")
     records = [json.loads(line) for line in (run / "analysis/diag.jsonl").open()]
     cycles = [record["payload"] for record in records
               if record["payload"].get("state")]
     failures = [record for record in records if record["status"].startswith("rejected")]
     topics = {}
     collision_ns = None
-    for database in sorted((run / "run").glob("*.db3")):
+    for database in databases:
         with sqlite3.connect(database) as connection:
             for topic_id, name, kind in connection.execute("select id,name,type from topics"):
                 if name in STATE_TOPICS:
@@ -100,7 +103,10 @@ def main():
     parser.add_argument("runs", nargs="+", type=Path)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    result = [analyze(run) for run in args.runs]
+    try:
+        result = [analyze(run) for run in args.runs]
+    except ValueError as exc:
+        parser.error(str(exc))
     encoded = json.dumps(result, indent=2) + "\n"
     if args.output:
         args.output.write_text(encoded)

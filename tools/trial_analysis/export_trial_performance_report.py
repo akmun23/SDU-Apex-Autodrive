@@ -18,10 +18,10 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from tools.analysis import evaluate_mpc_bag as evaluator
+    from tools.trial_analysis import analyze_trial_rosbag as evaluator
 except ModuleNotFoundError:
     # Direct script execution imports the evaluator from the same directory.
-    import evaluate_mpc_bag as evaluator
+    import analyze_trial_rosbag as evaluator
 
 
 REPORT_SCHEMA = "sdu_apex_mpc_run_report/v4"

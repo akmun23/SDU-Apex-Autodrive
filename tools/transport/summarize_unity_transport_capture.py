@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarize a directory written by tools/analysis/gui_transport_experiment.sh."""
+"""Summarize a directory written by tools/transport/capture_unity_transport.sh."""
 from __future__ import annotations
 
 import json
@@ -116,7 +116,7 @@ def report_transport(out: Path):
         print("transport: no JSON captured")
         return
     data = json.loads(path.read_text())
-    print("transport (measure_transport_latency.py):")
+    print("transport (measure_ros_topic_latency.py):")
     def flatten(prefix, value, depth=0):
         if isinstance(value, dict) and depth < 3:
             for key, item in value.items():

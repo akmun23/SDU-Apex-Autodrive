@@ -41,7 +41,7 @@ COMPONENTS = (
     ("studio", "Apex Studio", "apex_studio", "offline",
      "Runs Unity trials and optimizer searches, inspects recordings and explores the repository.", ("Python", "JavaScript", "CSS"), ("__main__.py", "web/index.html"), ("docs/studio.md",), ("tools", "docs")),
     ("tools", "Engineering tools", "tools", "offline",
-     "Contains simulator trial, analysis, mapping, and raceline utilities.", ("Python", "Shell", "ROS 2"), ("sim/run_trial.sh", "analysis/export_mpc_run_report.py"), ("docs/trials.md", "docs/development.md"), ("docker", "optimizer")),
+     "Contains simulator trial, analysis, mapping, and raceline utilities.", ("Python", "Shell", "ROS 2"), ("sim/run_closed_loop_trial.sh", "trial_analysis/export_trial_performance_report.py"), ("docs/trials.md", "docs/development.md"), ("docker", "optimizer")),
     ("docs", "Documentation", "docs", "data",
      "Explains the architecture, workflows, and measured driving results.", ("Markdown", "CSV"), ("architecture.md", "data"), ("docs/architecture.md",), ("mpc", "localization", "tools")),
     ("docker", "Docker runtime", "docker", "data",

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Supervised, recorded FTG/SLAM mapping of one simulator image's track.
 #
-#   tools/mapping/run_mapping.sh {iros|icra}
+#   tools/mapping/run_unity_mapping.sh {iros|icra}
 #
 # Starts that track's simulator in batchmode, drives one slow lap with Follow
 # the Gap while SLAM builds the grid, and stops the simulator when the lap is
@@ -10,9 +10,9 @@
 # in place until you choose to replace it.
 set -euo pipefail
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-source "${repo_root}/tools/docker_env.sh"
+source "${repo_root}/tools/select_host_docker_daemon.sh"
 if [[ $# -ne 1 ]]; then
-  echo "Usage: run_mapping.sh {iros|icra}" >&2
+  echo "Usage: run_unity_mapping.sh {iros|icra}" >&2
   exit 2
 fi
 track="$1"
@@ -43,7 +43,7 @@ for name in "$container" "$simulator"; do
   fi
 done
 # Check source identity on every launch; Docker caches unchanged build inputs.
-SDU_APEX_IMAGE="$image" "${repo_root}/tools/build_competition.sh"
+SDU_APEX_IMAGE="$image" "${repo_root}/tools/competition/build_runtime_image.sh"
 cleanup() {
   docker stop --timeout 0 "$simulator" >/dev/null 2>&1 || true
   docker stop --timeout 3 "$container" >/dev/null 2>&1 || true
@@ -53,7 +53,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 echo "Mapping output: $output"
 env SDU_APEX_SIM_TRACK="$track" SDU_APEX_SIM_MODE=batchmode SDU_APEX_SIM_CONTAINER="$simulator" \
-  "${repo_root}/tools/sim/start_simulator.sh" >"$output/simulator.log" 2>&1 &
+  "${repo_root}/tools/sim/launch_unity_player.sh" >"$output/simulator.log" 2>&1 &
 docker run --rm --name "$container" \
   --network=host --ipc=host --privileged --gpus all \
   -e NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics,display \

@@ -54,7 +54,7 @@ def report_command(run_dir: Path, reference: Path, repo: Path, *, diagnostics_js
             'source /home/autodrive_devkit/install/setup.bash; '
             'source /workspace/install/setup.bash; cd /workspace/src; '
             'cmake --build /workspace/build/f1tenth_mpc --target unity_source_plant_eval --parallel 2; '
-            'exec python3 tools/analysis/export_mpc_run_report.py "$@"', 'mpc-report',
+            'exec python3 tools/trial_analysis/export_trial_performance_report.py "$@"', 'mpc-report',
             run_target + '/run', '--root', '/workspace/src', '--trajectory', reference_target,
             '--experiment-regime', 'live_closed_loop',
             '--output-json', run_target + '/' + output_names[0],

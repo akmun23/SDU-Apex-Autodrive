@@ -2,7 +2,7 @@
 """Measure odometry and MPC rollout errors against Unity bag truth.
 
 Usage (in a ROS 2 environment):
-    python3 tools/analysis/evaluate_mpc_bag.py live_runs/<run>/run
+    python3 tools/trial_analysis/analyze_trial_rosbag.py live_runs/<run>/run
 """
 
 from __future__ import annotations

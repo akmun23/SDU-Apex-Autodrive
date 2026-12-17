@@ -132,7 +132,7 @@ def test_repo_raceline_is_selected_in_place_and_workspace_inputs_are_staged_on_s
     call = app.jobs.start.call_args
     assert call.args[:2] == ("trial", "Trial staged")
     assert call.kwargs["env"]["SDU_APEX_MPC_PARAMETER_OVERLAY"] == "live_runs/_inputs/staged/mpc_overlay.yaml"
-    assert call.kwargs["summary"] == "tools/sim/run_trial.sh practice staged"
+    assert call.kwargs["summary"] == "tools/sim/run_closed_loop_trial.sh practice staged"
     assert call.kwargs["links"]["laps"] == "6"
 
 
@@ -221,7 +221,7 @@ def test_http_contract(app):
     assert json.loads(local_request(app, "GET", "/api/sim/live")[2]) == {"active": False, "job_id": None}
 
     status, plan = post(app, "plan", {"track": "practice", "run_id": "http", "total_laps": 4})
-    assert status == 200 and plan["argv_summary"] == "tools/sim/run_trial.sh practice http"
+    assert status == 200 and plan["argv_summary"] == "tools/sim/run_closed_loop_trial.sh practice http"
     assert plan["env_summary"]["SDU_APEX_TRIAL_TOTAL_LAPS"] == "4" and plan["inputs"] == [] and plan["warnings"] == []
     app.jobs.start.assert_not_called()
 

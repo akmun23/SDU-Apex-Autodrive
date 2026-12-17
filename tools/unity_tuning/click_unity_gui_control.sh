@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Press a button in the AutoDRIVE Unity GUI: connect or reset.
 #
-#   tools/tuner/unity_gui_click.sh connect|reset|view|camera|quality|light [virtual|desktop]
+#   tools/unity_tuning/click_unity_gui_control.sh connect|reset|view|camera|quality|light [virtual|desktop]
 #
 # virtual: the player runs on the private Xvfb display started by
-#          run_competition_gui.sh with SDU_APEX_GUI_VIRTUAL=1; nothing on the desktop is touched.
+#          launch_competition_unity_gui.sh with SDU_APEX_GUI_VIRTUAL=1; nothing on the desktop is touched.
 # desktop: the player runs on your own X11 desktop. The pointer is moved for about
 #          three seconds and put back; keep your hands off the mouse meanwhile.
 # The buttons sit in the left menu: open it, click the row, close it again.
@@ -15,7 +15,7 @@ where="${2:-virtual}"
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 helper=sdu-apex-x11tools
 docker image inspect "$helper" >/dev/null 2>&1 ||
-  docker build -q -t "$helper" "$repo_root/tools/tuner/x11tools" >/dev/null
+  docker build -q -t "$helper" "$repo_root/tools/unity_tuning/x11-click-helper" >/dev/null
 
 # Button rows in the 1280x720 player area (see the left menu of the player).
 case "$action" in

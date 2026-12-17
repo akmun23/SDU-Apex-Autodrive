@@ -12,7 +12,7 @@
 set -Eeuo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-source "$repo_root/tools/docker_env.sh"
+source "$repo_root/tools/select_host_docker_daemon.sh"
 image="${SDU_APEX_IMAGE:-sdu-apex-autodrive:competition}"
 controller="${SDU_APEX_CONTAINER:-sdu_apex_autodrive_competition}"
 sim="${SDU_APEX_SIM_CONTAINER:-sdu_apex_sim_iros_gui}"
@@ -78,7 +78,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 cd "$repo_root"
-SDU_APEX_IMAGE="$image" SDU_APEX_CONTAINER="$controller" ./tools/run_competition.sh &
+SDU_APEX_IMAGE="$image" SDU_APEX_CONTAINER="$controller" ./tools/competition/launch_competition_controller.sh &
 controller_pid=$!
 controller_started=true
 ready=false
@@ -130,7 +130,7 @@ if [[ "$autoconnect" == 1 ]]; then
     connected=false
     for attempt in $(seq 1 8); do
         sleep 10   # the player takes a while to start; retry until the bridge sees responses
-        "$repo_root/tools/tuner/unity_gui_click.sh" connect "$where" || true
+        "$repo_root/tools/unity_tuning/click_unity_gui_control.sh" connect "$where" || true
         sleep 3
         if docker exec "$controller" bash -c 'source /opt/ros/humble/setup.bash; timeout 5 ros2 topic echo --once /odom/bridge_stats std_msgs/msg/String --field data' 2>/dev/null |
                 grep -Eq '"responses":[1-9]'; then

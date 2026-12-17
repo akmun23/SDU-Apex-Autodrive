@@ -5,8 +5,7 @@ from __future__ import annotations
 import subprocess
 from typing import Any
 
-from tools.analysis.docker_report import report_command
-
+from .bag_report_container import report_command
 from .paths import ApiError
 from .runs import MANIFEST, Run, json_object
 

@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 # One graphical-Unity transport experiment: starts the competition controller and the
-# GUI player (tools/tuner/run_competition_gui.sh), waits for the operator to press
+# GUI player (tools/unity_tuning/launch_competition_unity_gui.sh), waits for the operator to press
 # Connect, then records sensor timing, the bridge pipeline counters, GPU load, CPU
 # clocks and per-thread CPU use for SECONDS seconds and prints a summary.
 #
-#   tools/analysis/gui_transport_experiment.sh LABEL [SECONDS]
+#   tools/transport/capture_unity_transport.sh LABEL [SECONDS]
 #
 # Variants are chosen with the launcher's environment, for example
-#   SDU_APEX_SIM_CPUS=0-3 tools/analysis/gui_transport_experiment.sh unity_p_cores
+#   SDU_APEX_SIM_CPUS=0-3 tools/transport/capture_unity_transport.sh unity_p_cores
 #   SDU_APEX_SIM_EXTRA_ENV="__GL_SYNC_TO_VBLANK=0 vblank_mode=0" ... novsync
 #   SDU_APEX_SIM_WINDOW_WIDTH=640 SDU_APEX_SIM_WINDOW_HEIGHT=480 ... small_window
 # Output: live_runs/gui_experiments/<time>_LABEL/
 set -Eeuo pipefail
 
-label="${1:?usage: gui_transport_experiment.sh LABEL [SECONDS]}"
+label="${1:?usage: capture_unity_transport.sh LABEL [SECONDS]}"
 seconds="${2:-60}"
 [[ "$label" =~ ^[A-Za-z0-9_-]+$ && "$seconds" =~ ^[0-9]+$ ]] || { echo 'invalid arguments' >&2; exit 2; }
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -46,7 +46,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-"$repo_root/tools/tuner/run_competition_gui.sh" > "$out/launcher.log" 2>&1 &
+"$repo_root/tools/unity_tuning/launch_competition_unity_gui.sh" > "$out/launcher.log" 2>&1 &
 launcher=$!
 for _ in $(seq 1 120); do
   docker ps --format '{{.Names}}' | grep -Fxq "$controller" && break
@@ -59,7 +59,7 @@ if command -v notify-send >/dev/null; then notify-send "Unity transport experime
 ros='source /opt/ros/humble/setup.bash; source /workspace/install/setup.bash'
 # Full recording of the run (MCAP) for offline analysis of the drive and any crash.
 SDU_APEX_BAG_DIR="$out" SDU_APEX_BAG_NAME=bag SDU_APEX_RECORDER_CONTAINER="sdu_apex_recorder_$label" \
-  "$repo_root/tools/record_bag.sh" > "$out/recorder.log" 2>&1 &
+  "$repo_root/tools/competition/record_competition_mcap.sh" > "$out/recorder.log" 2>&1 &
 pids+=($!)
 docker exec "$controller" bash -c "$ros; ros2 topic echo /odom/bridge_stats std_msgs/msg/String --field data" \
   > "$out/bridge_stats.raw" 2>"$out/bridge_stats.err" &
@@ -84,6 +84,6 @@ pids+=($!)
 top -H -b -d 1 -n "$seconds" -w 200 > "$out/top_threads.txt" 2>/dev/null &
 pids+=($!)
 docker exec -i "$controller" bash -c "$ros; python3 - --seconds $seconds --wait-for-imu --json-output /tmp/transport.json" \
-  < "$repo_root/tools/analysis/measure_transport_latency.py" > "$out/transport.txt" 2>&1 || true
+  < "$repo_root/tools/transport/measure_ros_topic_latency.py" > "$out/transport.txt" 2>&1 || true
 docker cp "$controller:/tmp/transport.json" "$out/transport.json" >/dev/null 2>&1 || true
-python3 "$repo_root/tools/analysis/summarize_gui_experiment.py" "$out" | tee "$out/summary.txt"
+python3 "$repo_root/tools/transport/summarize_unity_transport_capture.py" "$out" | tee "$out/summary.txt"

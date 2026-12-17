@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-source "${repo_root}/tools/docker_env.sh"
+source "${repo_root}/tools/select_host_docker_daemon.sh"
 
 if [[ "$#" -lt 4 || "$#" -gt 5 ]]; then
   echo "Usage: $0 <controller-container> <simulator-container> <recorder-container> <target-lap|collision|mpc|mpc-lap-N> [timeout-s]" >&2
@@ -87,11 +87,11 @@ trap 'watch_status=143; exit 143' TERM
 set +e
 if [[ "${target_lap}" == "collision" ]]; then
   docker exec "${watcher_container}" "${watcher_prefix[@]}" /bin/bash -lc \
-    'source /opt/ros/humble/setup.bash && python3 /workspace/src/tools/sim/watch_sim_run.py --collision-only --timeout-s "$1" --stall-timeout-s "$2"' \
+    'source /opt/ros/humble/setup.bash && python3 /workspace/src/tools/sim/monitor_trial_topics.py --collision-only --timeout-s "$1" --stall-timeout-s "$2"' \
     _ "${timeout_s}" "${stall_timeout_s}"
 elif [[ "${target_lap}" == "mpc" ]]; then
   docker exec "${watcher_container}" "${watcher_prefix[@]}" /bin/bash -lc \
-    'source /opt/ros/humble/setup.bash && python3 /workspace/src/tools/sim/watch_sim_run.py --mpc-run --timeout-s "$1" --stall-timeout-s "$2"' \
+    'source /opt/ros/humble/setup.bash && python3 /workspace/src/tools/sim/monitor_trial_topics.py --mpc-run --timeout-s "$1" --stall-timeout-s "$2"' \
     _ "${timeout_s}" "${stall_timeout_s}"
 elif [[ "${target_lap}" =~ ^mpc-lap-([1-9][0-9]*)$ ]]; then
   mpc_target_lap="${BASH_REMATCH[1]}"
@@ -100,11 +100,11 @@ elif [[ "${target_lap}" =~ ^mpc-lap-([1-9][0-9]*)$ ]]; then
     observe_args=(--continue-after-mpc-rejection)
   fi
   docker exec "${watcher_container}" "${watcher_prefix[@]}" /bin/bash -lc \
-    'source /opt/ros/humble/setup.bash && python3 /workspace/src/tools/sim/watch_sim_run.py --mpc-run --target-lap "$1" --timeout-s "$2" --stall-timeout-s "$3" --post-target-lap-guard-s "$4" --minimum-lap-distance-m "$5" "${@:6}"' \
+    'source /opt/ros/humble/setup.bash && python3 /workspace/src/tools/sim/monitor_trial_topics.py --mpc-run --target-lap "$1" --timeout-s "$2" --stall-timeout-s "$3" --post-target-lap-guard-s "$4" --minimum-lap-distance-m "$5" "${@:6}"' \
     _ "${mpc_target_lap}" "${timeout_s}" "${stall_timeout_s}" "${post_target_lap_guard_s}" "${minimum_lap_distance_m}" "${observe_args[@]}"
 else
   docker exec "${watcher_container}" "${watcher_prefix[@]}" /bin/bash -lc \
-    'source /opt/ros/humble/setup.bash && python3 /workspace/src/tools/sim/watch_sim_run.py --target-lap "$1" --timeout-s "$2" --stall-timeout-s "$3" --post-target-lap-guard-s "$4" --minimum-lap-distance-m "$5"' \
+    'source /opt/ros/humble/setup.bash && python3 /workspace/src/tools/sim/monitor_trial_topics.py --target-lap "$1" --timeout-s "$2" --stall-timeout-s "$3" --post-target-lap-guard-s "$4" --minimum-lap-distance-m "$5"' \
     _ "${target_lap}" "${timeout_s}" "${stall_timeout_s}" "${post_target_lap_guard_s}" "${minimum_lap_distance_m}"
 fi
 watch_status=$?

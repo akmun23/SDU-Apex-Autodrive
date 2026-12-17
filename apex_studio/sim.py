@@ -37,12 +37,12 @@ RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 FIELDS = {"track", "total_laps", "run_id", "raceline_id", "overlay_id", "wall_timeout_s", "advanced", "auto_analyze"}
 ADVANCED = {"native_tuning", "lto", "horizon", "cpu_isolation", "sensor_delay_ms", "sensor_min_age_ms", "actuator_delay_ms"}
 MIN_FREE_BYTES = 5 << 30
-SCRIPT = "tools/sim/run_trial.sh"
+SCRIPT = "tools/sim/run_closed_loop_trial.sh"
 INPUTS = "live_runs/_inputs"
 
 STAGES = (("preparing", "Preparing"), ("building", "Building"), ("controller", "Controller"),
           ("recorder", "Recorder"), ("simulator", "Simulator"), ("driving", "Driving"), ("finishing", "Finishing"))
-# Log markers written by run_trial.sh and the scripts it starts: stage index reached once the marker appears.
+# Log markers written by run_closed_loop_trial.sh and the scripts it starts: stage index reached once the marker appears.
 MARKERS = (("controller.log", b"Building the mounted runtime", 1), ("controller.log", b"Loaded MPC trajectory", 2),
            ("recorder.log", b"Recording", 3), ("simulator.log", b"simulator image in", 4))
 DRIVING, FINISHING = 5, 6
@@ -56,7 +56,7 @@ RUNNER_EXIT = {73: "Another trial already owns the simulator.", 2: "The trial ru
 
 
 def select_docker_host() -> None:
-    """Use the daemon the trial scripts select (tools/docker_env.sh) unless one is chosen explicitly."""
+    """Use the daemon the trial scripts select (tools/select_host_docker_daemon.sh) unless one is chosen explicitly."""
     if os.environ.get("DOCKER_HOST"):
         return
     runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
@@ -177,7 +177,7 @@ class Plan:
 
 
 class Sim:
-    """Trial planning and observation on top of the job manager; trials themselves are run_trial.sh jobs."""
+    """Trial planning and observation on top of the job manager; trials themselves are run_closed_loop_trial.sh jobs."""
 
     def __init__(self, app: Any):
         self.app = app

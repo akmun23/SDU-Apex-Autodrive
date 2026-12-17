@@ -198,8 +198,8 @@ The competition socket uses `TCP_NODELAY` and periodically re-arms
 ## Development tools
 
 The [trial runner](trials.md) manages the simulator, recorder and collision/lap watcher.
-Scripts in [tools/analysis](../tools/analysis/) decode bags, score runs and write manifests;
-[tools/sim/watch_sim_run.sh](../tools/sim/watch_sim_run.sh) stops supervised runs.
+Scripts in [tools/trial_analysis](../tools/trial_analysis/) decode bags, score runs and write manifests;
+[tools/sim/supervise_trial_containers.sh](../tools/sim/supervise_trial_containers.sh) stops supervised runs.
 [Development](development.md) covers frozen-problem diagnostics in
 [f1tenth_mpc/util](../f1tenth_mpc/util/).
 The [offline optimizer](raceline-native-practice.md) verifies laps by replaying

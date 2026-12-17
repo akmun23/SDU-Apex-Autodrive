@@ -468,7 +468,7 @@ def hairpin_gate(run, track, station_reference=None, scoring=SCORING["competitio
 
 def score(run, track, clearance, world_to_map, plant_step, details, gain, reset_m,
           replay_dir=None, scan_shift_ns=0, replay_gain=None, scoring=SCORING["competition"]):
-    import evaluate_mpc_bag as bag
+    import analyze_trial_rosbag as bag
 
     data = bag.read_bag(run / "run", {
         bag.GT, bag.IPS, bag.COLLISION, bag.PLANT, bag.ODOM, bag.EKF,
@@ -723,7 +723,7 @@ def main():
     clearance = FootprintClearance(args.map)
     if args.world_to_map is None or args.plant_library is None:
         parser.error("bag analysis requires --world-to-map and --plant-library")
-    import evaluate_mpc_bag as bag
+    import analyze_trial_rosbag as bag
 
     library = ctypes.CDLL(str(args.plant_library.resolve()))
     step = library.unity_source_plant_step_c

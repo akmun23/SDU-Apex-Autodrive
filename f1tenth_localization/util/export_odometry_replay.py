@@ -10,8 +10,8 @@ import math
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "analysis"))
-import evaluate_mpc_bag as bag  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "trial_analysis"))
+import analyze_trial_rosbag as bag  # noqa: E402
 
 COLUMNS = ("stamp_ns left right ax ay yaw_rate yaw roll pitch roll_rate pitch_rate "
            "steering_command throttle_command steering_feedback_rad throttle_feedback "

@@ -7,7 +7,7 @@
 The track and raceline figures read the maps and trajectories in
 f1tenth_planning/. The closed-loop figures read the small CSV extracts in
 docs/data/, which --collect rebuilds from the trial directories written by
-tools/sim/run_trial.sh.
+tools/sim/run_closed_loop_trial.sh.
 """
 from __future__ import annotations
 
