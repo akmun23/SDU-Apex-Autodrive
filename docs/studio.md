@@ -113,7 +113,7 @@ Unity lap times.
 3. Set **Wall-clock budget** to at least 1 second (default 600). Build and replay consume part of it.
    With two seconds or less left, the optimizer skips further attempts to reserve time for proof.
    Check the power profile beside the budget. A throttled CPU can finish fewer attempts.
-   **Evaluation workers** (1–16, default 1) work in parallel on one candidate at a time.
+   **Evaluation workers** (1–16, default 1) cap the total workers across concurrent candidates.
    The number of attempts can vary between runs with the same budget.
    When the direct speed search stalls, or a tight verified lap stalls on a large cut, the optimizer
    works on fixed-clock clearance and tries other speed candidates from each verified parent. Studio shows the current phase and lists every

@@ -254,5 +254,33 @@ The recorder writes MCAP with embedded message definitions to `bags/`.
 Use `SDU_APEX_BAG_NAME` for a custom name and
 `SDU_APEX_RECORDER_CPUSET_CPUS` to pin the recorder. See
 [architecture](architecture.md#bridge-timing) for bridge timing and
-[graphical testing](gui-testing.md#launch-and-tune) for the tuner.
+[Graphical Unity](#graphical-unity) for the tuner.
 `tools/sim/stop_autodrive.sh` stops the default development controller.
+
+## Graphical Unity
+
+Build the [competition image](#competition-image), then launch
+`tools/tuner/run_competition_tuner.sh` from a graphical Ubuntu session. Choose
+**Start Unity + MPC** and press **Connect** in Unity. With the car stopped,
+**Apply & Restart MPC** loads changed weights without closing Unity. Use Unity's
+**Restart** to reset the car and reconnect if the bridge drops. **Stop Both**
+or closing the tuner stops its own containers. The YAML and revision history
+are under `~/.local/share/sdu-apex/competition-tuner/`.
+
+For one graphical transport capture, run:
+
+```bash
+SDU_APEX_GUI_VIRTUAL=1 SDU_APEX_GUI_AUTOCONNECT=1 \
+  tools/analysis/gui_transport_experiment.sh LABEL 60
+```
+
+The bag, bridge counters and host load are saved in `live_runs/gui_experiments/`.
+The virtual display keeps the rendering workload without the desktop compositor.
+Use identical controller, AMCL, raceline and startup settings when comparing
+graphical and batch runs. Keep lap results separate. In a sourced ROS workspace,
+run `python3 tools/analysis/measure_transport_latency.py --seconds 15 --json-output gui.json`
+to record packet timing. Add `--wait-for-imu` when Unity needs a manual Connect.
+Repeat for the development run, then compare with
+`python3 tools/analysis/compare_transport_profiles.py --development dev.json --graphical gui.json`. Development trials can simulate 0–75 ms of sensor or
+actuator delay with `SDU_APEX_DEV_SENSOR_DELAY_MS` and
+`SDU_APEX_DEV_ACTUATOR_DELAY_MS`; both default to zero.

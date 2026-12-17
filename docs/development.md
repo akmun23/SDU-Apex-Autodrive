@@ -27,7 +27,7 @@ and run the Python and Node.js checks.
 
 ```bash
 python -m pytest raceline_optimizer/tests apex_studio/tests tools/tests
-node --test apex_studio/web/tests
+node --test apex_studio/web/tests/*.test.mjs
 python3 tools/verify_runtime_topic_policy.py
 ```
 
@@ -60,7 +60,7 @@ exported case:
 ```bash
 build/f1tenth_mpc/mpc_sqp_bench solve "$case_file" 4 0.5
 build/f1tenth_mpc/mpc_sqp_bench drive "$case_file" 300 4 22 0.5
-python3 f1tenth_mpc/util/bench_cases.py build/f1tenth_mpc/mpc_sqp_bench "$case_file" --repeats 9
+python3 f1tenth_mpc/util/bench_cases.py build/f1tenth_mpc/mpc_sqp_bench "$(dirname "$case_file")" --repeats 9
 ```
 
 Keep inputs and CPU placement identical for comparisons. `MPC_OVERRIDE` applies

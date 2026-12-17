@@ -15,7 +15,7 @@ offline optimizer searches for faster laps and verifies them against the source 
 | Build and run the competition stack | `tools/build_competition.sh`, then `tools/run_competition.sh`. [Competition runtime](docs/trials.md#competition-image) |
 | Map a new track | `tools/mapping/run_mapping.sh icra`, then `tools/mapping/tidy_map.py`. [Mapping a track](docs/mapping.md) |
 | Optimize from the terminal | [Set up Python](docs/raceline-native-practice.md#python-setup) and [run the optimizer](docs/raceline-native-practice.md#from-the-command-line) |
-| Tune the competition MPC in the graphical simulator | `tools/tuner/run_competition_tuner.sh`. [Tuner workflow](docs/gui-testing.md#launch-and-tune) |
+| Tune the competition MPC in the graphical simulator | `tools/tuner/run_competition_tuner.sh`. [Tuner workflow](docs/trials.md#graphical-unity) |
 
 The optimizer saves NPZ witnesses for replay. Unity trials use separate controller
 CSV references. The runtime and trial runner need
@@ -54,4 +54,3 @@ and [lap-time data](docs/data/lap_times.csv).
 - [MPC design](docs/mpc.md)
 - [Mapping a track](docs/mapping.md) and [raceline optimization](docs/raceline-native-practice.md)
 - [Development, benchmarks and tests](docs/development.md)
-- [Graphical Unity tests, tuning and latency](docs/gui-testing.md)
