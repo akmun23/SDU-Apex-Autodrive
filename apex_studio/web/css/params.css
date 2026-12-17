@@ -53,8 +53,7 @@
 .drawer .dialog-body { padding: 16px; }
 .drawer .dialog-body > .switch { margin-top: 4px; }
 .drawer .dialog-actions > span { margin-inline-end: auto; font-size: 12px; }
-.drawer { display: flex; flex-direction: column; }
-.drawer[open] { display: flex; }
+.drawer[open] { display: flex; flex-direction: column; }
 .drawer .dialog-body { flex: 1; overflow: auto; }
 @media (max-width: 1100px) {
   .params-layout { grid-template-columns: minmax(0, 1fr); }
