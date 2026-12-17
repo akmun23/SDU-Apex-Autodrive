@@ -1,4 +1,4 @@
-"""Clockwise map-only cold search using production plant and exact certification."""
+"""Signed map-only cold search using production plant and exact certification."""
 import argparse
 import hashlib
 import json
@@ -30,7 +30,7 @@ from optimizer_exact_seam import rescue_recursive_seam
 from optimizer_joint_seam import rescue_joint_seam
 from optimizer_phase_search import ParallelFloor,_fixture,_prove,fingerprint,search_floor,trace_identity
 
-def seed(profile,target,dynamics,lim):
+def seed(profile,target,dynamics,lim,winding=-1):
     X=profile[:,:2]
     assert np.array_equal(X[0],X[-1]) and len(X)>1000
     S=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(X,axis=0),axis=1))]
@@ -57,7 +57,7 @@ def seed(profile,target,dynamics,lim):
     beta=-.01*k*v*v/8.5
     yaw=course-beta
     dt=np.asarray(ns)*.001
-    heading_rate=np.diff(np.r_[yaw,yaw[0]-2*np.pi])/dt
+    heading_rate=np.diff(np.r_[yaw,yaw[0]+winding*2*np.pi])/dt
     r=.5*(heading_rate+np.roll(heading_rate,1))
     u=v*np.cos(beta)
     vc=v*np.sin(beta)+.15532*r
@@ -177,7 +177,8 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
         print(line,flush=True)
     def save_proof(witness, checked, kind='orbit'):
         proof_paid=paid()
-        dst=output/f'practice-{kind}-{sum(witness.ticks)}.npz'
+        track='competition' if direction=='counterclockwise' else 'practice'
+        dst=output/f'{track}-{kind}-{sum(witness.ticks)}.npz'
         save_durable_witness(dst,witness)
         return dict(lap_s=checked['lap_s'], extra_mm=checked['extra_mm'],
                     trace_sha=hashlib.sha256(np.asarray(checked['trace'],dtype='<f8').tobytes()).hexdigest(),
@@ -478,7 +479,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                     cut//=2
                     target=sum(ns)-cut
                     continue
-                z,N=warm if warm is not None else seed(profile,target,plant,lim)
+                z,N=warm if warm is not None else seed(profile,target,plant,lim,road.winding)
                 can_sidecar=(floor_lane is not None and not floor_lane.disabled and not floor_lane.busy
                              and not resumed and cut==80 and accepted_proof is not None
                              and accepted_proof['extra_mm']<3.)
@@ -698,7 +699,7 @@ def main():
     parser.add_argument('--repo-root',type=Path,default=Path(__file__).resolve().parents[1])
     parser.add_argument('--map',type=Path,required=True,help='ROS map YAML path')
     parser.add_argument('--output-dir',type=Path,required=True,help='unused output directory')
-    parser.add_argument('--direction',choices=('clockwise',),required=True)
+    parser.add_argument('--direction',choices=('clockwise','counterclockwise'),required=True)
     parser.add_argument('--route-id')
     parser.add_argument('--budget-s',type=float,default=600.)
     parser.add_argument('--workers',type=int,default=1,help='total native evaluation workers (shared by active candidates, not BLAS threads)')

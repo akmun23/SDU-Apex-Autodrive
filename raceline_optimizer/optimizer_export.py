@@ -50,7 +50,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repo-root', type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument('--map', type=Path, required=True, help='ROS map YAML path')
-    parser.add_argument('--direction', choices=('clockwise',), required=True)
+    parser.add_argument('--direction', choices=('clockwise','counterclockwise'), required=True)
     parser.add_argument('--route-id')
     parser.add_argument('--witness', type=Path, required=True)
     parser.add_argument('--native-cache', type=Path, required=True)

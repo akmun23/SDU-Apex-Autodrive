@@ -185,13 +185,17 @@ class MapAuthority:
 
 def prepare_authority(image, metadata, *, direction, selected_route_id=None):
     """Derive the grid and the selected route from the same immutable map bytes."""
-    if direction != 'clockwise':
-        raise ValueError('only clockwise routes have been qualified')
+    if direction not in ('clockwise','counterclockwise'):
+        raise ValueError('unsupported signed direction')
+    winding=-1 if direction=='clockwise' else 1
     pixels, image = decode_pgm(Path(image).read_bytes())
     if min(pixels.shape) < 20:
         raise ValueError('PGM shape or payload is outside limits')
     cfg = parse_ros_yaml(Path(metadata).read_bytes(), pixels.shape)
     metadata = _encode(cfg)
+    map_digest=_hash(image + b'\0' + metadata)
+    if winding==1 and map_digest!='74e0df00e96f7b0331b3afc769abd2b189d0f1784b3a7753d2c84ea1a8248faf':
+        raise ValueError('counterclockwise is supported only for the canonical Competition map')
     grid = MapGrid.from_pixels(pixels, cfg)
     eroded = grid.clearance >= .15 + math.sqrt(2)*grid.resolution
     routes = []
@@ -208,7 +212,7 @@ def prepare_authority(image, metadata, *, direction, selected_route_id=None):
         xy=grid.pixel_to_world(rc[:,1],rc[:,0])
         area2=float(np.sum(xy[:,0]*np.roll(xy[:,1],-1)-xy[:,1]*np.roll(xy[:,0],-1)))
         if abs(area2)<1.: raise ValueError('A possible loop is too small to identify a driveable route.')
-        if area2>0: xy=np.vstack((xy[:1],xy[1:][::-1]))
+        if area2*winding<0: xy=np.vstack((xy[:1],xy[1:][::-1]))
         length=float(np.sum(np.linalg.norm(np.roll(xy,-1,axis=0)-xy,axis=1)))
         if not 4.<=length<=220.: raise ValueError('A possible loop is outside supported physical path lengths.')
         csv=''.join('%.9f,%.9f\n'%tuple(p) for p in xy).encode()
@@ -228,5 +232,5 @@ def prepare_authority(image, metadata, *, direction, selected_route_id=None):
     xy = np.loadtxt(io.BytesIO(csv), delimiter=',', ndmin=2)
     for field in (xy, grid.image, grid.free, grid.origin, grid.clearance):
         field.setflags(write=False)
-    route = MapRoute(xy, _hash(csv), gates)
-    return MapAuthority(grid, route, _hash(image + b'\0' + metadata))
+    route = MapRoute(xy, _hash(csv), gates, winding)
+    return MapAuthority(grid, route, map_digest)

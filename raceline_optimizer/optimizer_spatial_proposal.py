@@ -1,4 +1,4 @@
-"""Clockwise closed-course geometric and tire-effort proposal, not a proof."""
+"""Signed closed-course geometric and tire-effort proposal, not a proof."""
 from dataclasses import dataclass
 import hashlib
 import io
@@ -20,8 +20,8 @@ class PathMetric:
     k95: float
     kmax: float
 
-def safe_metric(q, gates):
-    """Check clockwise spline winding, signed gate topology, and compute a proposal proxy."""
+def safe_metric(q, gates, winding=-1):
+    """Check declared spline winding, signed gate topology, and compute a proposal proxy."""
     flat = np.vstack((q, q[:1]))
     intervals = np.linalg.norm(np.diff(flat, axis=0), axis=1)
     if np.min(intervals) < .02 or np.max(intervals) > .40:
@@ -34,7 +34,7 @@ def safe_metric(q, gates):
     if np.min(speed2)<.09 or np.max(speed2)>4.:
         return None
     yaw=np.unwrap(np.arctan2(d[:,1],d[:,0]))
-    if abs(yaw[-1]-yaw[0]+2*np.pi)>1.e-9:
+    if abs(yaw[-1]-yaw[0]-winding*2*np.pi)>1.e-9:
         return None
     try:
         check_crossings(xy, gates)
@@ -81,12 +81,12 @@ def proposals(q, start, span):
         r[idx]=q[idx]+tension*cart+shift*lateral
         yield r
 
-def derive(q, wall, gates, poll):
+def derive(q, wall, gates, poll, winding=-1):
     # Soft/hysteretic proposal floor only; no physical conditions relaxed.
     floor=.068
     def score(p):
         return p.pace + .82*p.length + .045*p.k95 + 1.5*max(0.,p.kmax-1.6)**2
-    p=safe_metric(q,gates)
+    p=safe_metric(q,gates,winding)
     if p is None or min(wall(p.xy,p.yaw))<floor:
         raise ValueError('map origin would not pass geometry preflight')
     for k, span in enumerate((44,36,18,30,50,24,16,26)):
@@ -99,7 +99,7 @@ def derive(q, wall, gates, poll):
             poll()
             best=(score(p),q,p)
             for r in proposals(q,start,span):
-                c=safe_metric(r,gates)
+                c=safe_metric(r,gates,winding)
                 if c is None:
                     continue
                 rank=score(c)
@@ -124,7 +124,8 @@ def propose(route, wall, road, lim, poll, remaining):
     L=float(np.sum(np.linalg.norm(np.diff(np.vstack((raw,raw[:1])),axis=0),axis=1)))
     base=gaussian_filter1d(resample(raw,int(round(L/.135))),1.7,axis=0,mode='wrap')
     poll()
-    chart=derive(base,wall,route.gates,poll)
+    chart=(derive(base,wall,route.gates,poll) if route.winding==-1
+           else derive(base,wall,route.gates,poll,route.winding))
     n=128
     anchor=resample(chart.xy,n)
     tangent=np.roll(anchor,-1,axis=0)-np.roll(anchor,1,axis=0)
@@ -191,7 +192,7 @@ def propose(route, wall, road, lim, poll, remaining):
         tick=np.linspace(0.,s[-1],int(np.ceil(s[-1]/.012))+1)
         pp,dd=curve(tick),curve(tick,1)
         hd=np.unwrap(np.arctan2(dd[:,1],dd[:,0]))
-        if abs(hd[-1]-hd[0]+2*np.pi)>1.e-8:continue
+        if abs(hd[-1]-hd[0]-route.winding*2*np.pi)>1.e-8:continue
         try:check_crossings(pp, route.gates)
         except ValueError:continue
         c=wall(pp,hd)
