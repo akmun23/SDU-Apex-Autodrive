@@ -22,7 +22,7 @@ from raceline_optimizer.ros_map_io import MAX_PGM, MAX_YAML, decode_pgm, read_ro
 
 from ..maps import decode_upload
 from ..optimizer import ACTIVE, OptimizerObserver, WITNESS, WITNESS_LIMIT, receipt, witness_line
-from ..paths import ApiError, OPTIMIZER_DIR, REPO, open_directory, read_bounded
+from ..paths import ApiError, OPTIMIZER_DIR, REPO, TEXT_LIMIT, open_directory, read_bounded
 from ..server import Response, Router
 
 BASE = "/api/optimizer"
@@ -33,6 +33,8 @@ ENV = dict(OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
 ROOT = Path(OPTIMIZER_DIR)
 MAX_WORKERS = 16  # raceline_optimizer/optimizer_literal_cold.py --workers
 NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_. -]{0,126}")
+PENDING = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,119}\.pending\.npz")
+MAX_PENDING = 256
 
 
 def preflight():
@@ -151,6 +153,21 @@ class Optimizer:
         except ValueError as error:
             raise ApiError(422, "witness_unreadable", "This witness has no readable raceline.") from error
 
+    def _write_input(self, folder, witness, log, drafts):
+        """Private input directory: the witness beside the earlier search's log and drafts."""
+        with open_directory(self.workspace, str(folder.parent), follow_links=False) as (parent, _):
+            os.mkdir(folder.name, mode=0o700, dir_fd=parent)
+        with open_directory(self.workspace, str(folder), follow_links=False) as (fd, _):
+            _write(fd, "resume.npz", witness)
+            if log:
+                _write(fd, "run.jsonl", log)
+            if drafts:
+                os.mkdir("pending", mode=0o700, dir_fd=fd)
+        if drafts:
+            with open_directory(self.workspace, str(folder / "pending"), follow_links=False) as (fd, _):
+                for name, data in drafts.items():
+                    _write(fd, name, data)
+
     def _frozen_map(self, ident):
         """The catalog map as canonical `map.pgm` and `map.yaml` bytes, which define replay identity."""
         try:
@@ -204,6 +221,26 @@ class Optimizer:
         name = f'optimizer-{body["witness_sha"][:8]}'
         return self.maps.import_raceline(dict(name=name, kind="candidates", csv=csv))
 
+    def _history(self, ident):
+        """The earlier search's log and unverified drafts, which the optimizer reuses from beside its input."""
+        folder = next(out for key, _, out, _ in _runs(self.workspace) if key == ident)
+        try:
+            log = read_bounded(self.workspace, str(folder / "run.jsonl"), TEXT_LIMIT, follow_links=False)
+        except (ApiError, OSError):
+            log = None
+        drafts = {}
+        try:
+            with open_directory(self.workspace, str(folder / "pending"), follow_links=False) as (fd, _):
+                with os.scandir(fd) as entries:
+                    names = [e.name for e in islice(entries, MAX_PENDING) if PENDING.fullmatch(e.name)
+                             and e.is_file(follow_symlinks=False)]
+            for name in names:
+                drafts[name] = read_bounded(self.workspace, str(folder / "pending" / name), WITNESS_LIMIT,
+                                            follow_links=False)
+        except (ApiError, OSError):
+            pass
+        return log, drafts
+
     def start(self, body):
         budget, direction, ident = body.get("budget_s", 600), body.get("direction"), body.get("map_id")
         workers = body.get("workers", 1)
@@ -217,6 +254,7 @@ class Optimizer:
             raise ApiError(409, "resource_busy", "Wait for the Unity trial to finish or stop it from Jobs.")
         resume, upload = body.get("resume"), body.get("upload")
         seed = source = None
+        log, drafts = None, {}
         if upload is not None:
             if (resume is not None or not isinstance(upload, dict) or set(upload) != {"name", "data"}
                     or not isinstance(upload["name"], str) or not NAME.fullmatch(upload["name"])
@@ -230,6 +268,7 @@ class Optimizer:
                 raise ApiError(400, "invalid_resume", "Choose a verified witness.")
             seed = self.witness(resume["run"], resume["witness"], resume["witness_sha"])
             source = f'{resume["run"]}/{resume["witness"]}'
+            log, drafts = self._history(resume["run"])
         item, image, yaml = self._frozen_map(ident)
         preflight()
         search = uuid.uuid4().hex
@@ -243,13 +282,13 @@ class Optimizer:
         with open_directory(self.workspace, str(folder), follow_links=False) as (fd, _):
             _write(fd, "map.pgm", image)
             _write(fd, "map.yaml", yaml)
-            if seed:
-                _write(fd, "resume.npz", seed)
             _write(fd, "studio.json", json.dumps(meta).encode())
+        if seed:
+            self._write_input(folder / "resume", seed, log, drafts)
         argv = [sys.executable, str(SCRIPT), "--map", str(path / "map.yaml"), "--direction", direction,
                 "--output-dir", str(path / "output"), "--budget-s", str(budget), "--workers", str(workers)]
         if seed:
-            argv.extend(["--resume-witness", str(path / "resume.npz")])
+            argv.extend(["--resume-witness", str(path / "resume" / "resume.npz")])
         job = self.jobs.start("optimizer", f'Optimizer · {item["name"]}', argv, REPO,
                               env=ENV, links={"optimizer": search})
         return dict(id=search, job=job)

@@ -112,7 +112,7 @@ class OptimizerObserver:
 
     def __init__(self, workspace: Path, folder: Path):
         self.workspace, self.folder = workspace, folder
-        self.identity = self.stamp = None
+        self.identity = self.stamp = self.logged = None
         self.offset = 0
         self.events = []
         self.digests = {}
@@ -125,7 +125,7 @@ class OptimizerObserver:
                         or (info.st_size == self.offset and self.stamp != info.st_ctime_ns)):
                     self.events.clear()
                     self.offset = 0
-                self.identity, self.stamp = identity, info.st_ctime_ns
+                self.identity, self.stamp, self.logged = identity, info.st_ctime_ns, info.st_mtime
                 stream.seek(self.offset)
                 data = stream.read(min(info.st_size, TEXT_LIMIT) - self.offset)
                 end = data.rfind(b"\n") + 1
@@ -238,7 +238,7 @@ class OptimizerObserver:
                     workers=_number(summary.get("workers")) or _number(metadata.get("workers")),
                     map_id=_text(metadata.get("map_id")), map_sha256=_text(metadata.get("map_sha256")),
                     direction=_text(metadata.get("direction")), resume_source=_text(metadata.get("resume_source")),
-                    note=note,
+                    note=note, logged_at=self.logged,
                     proposal=proposal, baseline=baseline, candidates=candidates, best=best,
                     last_target_ms=_number(summary.get("last_target_ms")) if stop else target,
                     stop=stop, failure=_text(summary.get("failure")), witnesses=list(files.values()))

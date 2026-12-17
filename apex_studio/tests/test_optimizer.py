@@ -130,10 +130,17 @@ def test_cli_baseline_continue_download_and_tamper(app, tmp_path):
     status, headers, data = local_request(app, "GET", url)
     assert status == 200 and data == DATA and "attachment" in headers["Content-Disposition"]
     resume = {k: state["seeds"][0][k] for k in ("run", "witness", "witness_sha")}
+    (folder / "pending").mkdir()
+    (folder / "pending" / "speed-a.pending.npz").write_bytes(b"draft")
+    (folder / "pending" / "notes.txt").write_bytes(b"not a draft")
+    (folder / "pending" / "link.pending.npz").symlink_to(folder / FILE)
     result = request(app, dict(INPUT, resume=resume, budget_s=7200, workers=4), status=202)
-    copy = tmp_path / optimizer.ROOT / result["id"] / "resume.npz"
+    copy = tmp_path / optimizer.ROOT / result["id"] / "resume" / "resume.npz"
     assert copy.read_bytes() == DATA
     assert app.jobs.start.call_args.args[2][-4:] == ["--workers", "4", "--resume-witness", str(copy)]
+    assert (copy.parent / "run.jsonl").read_bytes() == (folder / "run.jsonl").read_bytes()
+    assert sorted(p.name for p in (copy.parent / "pending").iterdir()) == ["speed-a.pending.npz"]
+    assert (copy.parent / "pending" / "speed-a.pending.npz").read_bytes() == b"draft"
     assert request(app, query="?run=" + result["id"])["current"]["workers"] == 4
     (folder / FILE).write_bytes(b"changed")
     state = request(app, query="?run=" + run["id"])
@@ -146,7 +153,7 @@ def test_import_and_setup_error_without_events(app, tmp_path):
     upload = dict(name="lap.npz", data=base64.b64encode(DATA).decode())
     ident = request(app, dict(INPUT, upload=upload, budget_s=1), status=202)["id"]
     folder = tmp_path / optimizer.ROOT / ident
-    assert (folder / "resume.npz").read_bytes() == DATA
+    assert (folder / "resume" / "resume.npz").read_bytes() == DATA
     output = folder / "output"
     output.mkdir()
     failure = "map, model or route identity mismatch"
@@ -382,6 +389,7 @@ def test_clearance_by_sector_and_widest_witness_claims(app, tmp_path):
         + line(dict(event="complete", stop="user interrupted", paid_s=30, budget_s=70)))
     run = request(app, query="?run=workspace:cli")["current"]
     rows = {w["witness"]: w for w in run["witnesses"]}
+    assert abs(run["logged_at"] - (folder / "run.jsonl").stat().st_mtime) < 1
     assert run["phase"] == "stopped" and all(w["verified"] for w in rows.values())
     assert rows[names["profile"]]["widest_sectors"] == [0, 3] and rows[names["orbit"]]["widest_sectors"] == [1, 2]
     assert rows[names["profile"]]["clearance"]["mean_p10_mm"] == 4.5

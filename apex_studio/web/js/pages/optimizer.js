@@ -1,6 +1,6 @@
 import { api } from '../core/api.js';
 import { h } from '../core/dom.js';
-import { dateTime } from '../core/format.js';
+import { ago, dateTime } from '../core/format.js';
 import { systemState, trackReady } from '../core/store.js';
 import { lineChart } from '../charts/chart.js';
 import { mapView } from '../map/mapview.js';
@@ -130,6 +130,7 @@ export default function optimizer({ signal, setTitle }) {
   const picker = select({ options: [], onchange: () => { selected = picker.value; refresh(); } });
   const selection = field({ label: 'Search runs', input: picker });
   const metrics = h('div', { class: 'opt-kpis' });
+  const quiet = note();
   const header = h('div'), candidates = h('div'), witnesses = h('div'), output = h('div');
   const chart = graphicSlot();
   const lineChoice = select({ options: [], onchange: () => { picked = lineChoice.value; showLine(current); } });
@@ -139,7 +140,7 @@ export default function optimizer({ signal, setTitle }) {
   const racelineCard = card({ title: 'Raceline on the map', subtitle: 'Path of a verified witness, coloured by planned speed. Pick another verified witness to compare.',
     body: h('div', { class: 'opt-stack' }, field({ label: 'Witness', input: lineChoice }), lineStatus, lineHost, sectors) });
   const exported = h('p', { class: 'opt-note', role: 'status', hidden: true });
-  const results = h('div', { class: 'opt-stack', hidden: true }, header, metrics, chart.el, racelineCard,
+  const results = h('div', { class: 'opt-stack', hidden: true }, header, quiet, metrics, chart.el, racelineCard,
     card({ title: 'Candidates', subtitle: 'Extra clearance is measured above the 50 mm wall requirement. A timeout leaves the target’s feasibility open.',
       body: candidates }),
     card({ title: 'Witnesses', subtitle: 'Each witness is input to a fresh replay. Export raceline replays it again and writes the controller CSV for the Simulator. Verification requires a matching log entry and file hash.',
@@ -303,6 +304,8 @@ export default function optimizer({ signal, setTitle }) {
           disabled: stopping === job || run.job_state !== 'running', onclick: () => stop(job) })
           : best ? button({ label: 'Continue from best', onclick: () => resume(best) }) : null),
       body: details(run) }));
+    quiet.hidden = !active || !run.logged_at;
+    quiet.textContent = `Last log entry ${ago(run.logged_at * 1000)}. One attempt, such as a clearance search, can work for many minutes before it logs.`;
     const clock = `${fixed(elapsed, 1)} / ${limit ?? '—'}`;
     reconcile(metrics, JSON.stringify([best, clock, count]), () => [
       kpi({ label: 'Best verified lap', value: fixed(best?.lap_s), unit: 's' }),

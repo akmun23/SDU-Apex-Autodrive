@@ -114,6 +114,9 @@ Unity lap times.
    A timeout leaves the target’s feasibility open. **Stop** interrupts the job. The optimizer then keeps its verified witnesses and records
    `user interrupted`; stopping during the vehicle-model build can leave no summary.
    Reopen the job log in **Jobs** or select the search again under **Search runs**.
+   While a search runs, the page shows when it last wrote a log entry. A single attempt, such as a
+   clearance search, can work for many minutes before it logs, so a quiet log alone does not mean the
+   job died. **Job details** shows whether the process still runs.
    **Raceline on the map** draws the path of the best verified witness on the search's map,
    coloured by planned speed. Choose another verified witness to compare. The path comes from the
    witness's stored knot states. Below the map, the witness's clearance above the 50 mm requirement
@@ -122,7 +125,9 @@ Unity lap times.
    this witness has the widest verified clearance at the current fastest lap time; the search
    keeps one such witness per sector, and the Witnesses table lists them.
 5. **Continue from best** or **Continue** selects a witness for another search. Review the map and
-   budget, then choose **Start search**. Each run has its own directory. **Download** saves a witness
+   budget, then choose **Start search**. Studio also gives the optimizer the earlier search's `run.jsonl`
+   and its `pending/` drafts beside the input witness, as a command-line continue does, so tried
+   candidates are skipped and unfinished ones resume. Each run has its own directory. **Download** saves a witness
    for fresh replay. Witnesses provide no attestation.
 6. **Export raceline** replays a verified witness once more and adds its controller raceline CSV to
    **Maps & lines** as a candidate named `optimizer-<first 8 hex of the witness SHA-256>`. Choose
