@@ -83,9 +83,8 @@ ament_target_dependencies(sensor_odometry_node
 add_executable(odometry_replay util/odometry_replay.cpp)
 target_link_libraries(odometry_replay odometry_core)
 
-add_executable(ekf_localization_node
-  gpu_amcl_cpp/src/main_ekf.cpp
-  gpu_amcl_cpp/src/core/ekf_node.cpp)
+# Keep the deployed executable name; this is odometry conditioning, not sensor fusion.
+add_executable(ekf_localization_node src/odometry_trust_filter_node.cpp)
 target_include_directories(ekf_localization_node PRIVATE gpu_amcl_cpp/include)
 target_link_libraries(ekf_localization_node Eigen3::Eigen)
 ament_target_dependencies(ekf_localization_node

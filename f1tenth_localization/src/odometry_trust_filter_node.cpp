@@ -1,14 +1,74 @@
-#include "gpu_amcl_cpp/core/ekf_node.hpp"
+#include "gpu_amcl_cpp/helpers/math_utils.hpp"
+#include "gpu_amcl_cpp/helpers/localization_math.hpp"
 
+#include <rclcpp/rclcpp.hpp>
 #include <geometry_msgs/msg/pose_with_covariance.hpp>
+#include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
+#include <geometry_msgs/msg/transform_stamped.hpp>
+#include <nav_msgs/msg/odometry.hpp>
+#include <tf2_ros/transform_broadcaster.h>
+#include <Eigen/Core>
 
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
 
 namespace gpu_amcl_cpp {
-
 namespace {
+
+/** Local odometry trust filter for rear encoders and IMU.
+ * `sensor_odometry_node` owns the motion estimate; this node rejects impossible
+ * source jumps and supplies covariance to AMCL. Neither AMCL output nor
+ * simulator truth enters this filter. Frozen encoders during braking do not
+ * trigger a reset. */
+class OdometryTrustFilter final : public rclcpp::Node
+{
+public:
+  explicit OdometryTrustFilter(const rclcpp::NodeOptions & options = rclcpp::NodeOptions());
+
+private:
+  void odom_callback(nav_msgs::msg::Odometry::ConstSharedPtr msg);
+
+  void declare_all_parameters();
+  void load_parameters();
+  Eigen::Matrix3d odom_process_covariance(
+    const nav_msgs::msg::Odometry & msg) const;
+
+  void predict(const Eigen::Vector3d & delta, const Eigen::Matrix3d & q, double dt);
+  void publish_pose(const rclcpp::Time & stamp);
+  void publish_odom(const rclcpp::Time & stamp, const nav_msgs::msg::Odometry & source);
+
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
+  rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr pose_pub_;
+  rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odom_pub_;
+  std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
+
+  Eigen::Vector3d state_{Eigen::Vector3d::Zero()};
+  Eigen::Matrix3d covariance_{Eigen::Matrix3d::Identity()};
+  Eigen::Vector3d previous_odom_{Eigen::Vector3d::Zero()};
+  rclcpp::Time previous_odom_stamp_{0, 0, RCL_ROS_TIME};
+
+  bool initialized_{false};
+  bool odom_received_{false};
+
+  double process_noise_scale_{1.0};
+  double process_noise_xy_m2_per_m_{0.0004};
+  double process_noise_xy_m2_per_s_{0.0001};
+  double process_noise_yaw2_per_rad_{0.0004};
+  double process_noise_yaw2_per_m_{0.0001};
+  double max_odom_delta_m_{20.0};
+  bool publish_tf_{false};
+
+  std::string odom_topic_{"/odom"};
+  std::string output_topic_{"/ekf_pose"};
+  std::string output_odom_topic_{"/ekf_odom"};
+  std::string odom_frame_{"odom"};
+
+  mutable std::mutex mutex_;
+};
 
 constexpr double kMinVariance = 1.0e-6;
 
@@ -33,9 +93,7 @@ geometry_msgs::msg::PoseWithCovariance planar_pose(
   return result;
 }
 
-}  // namespace
-
-EkfNode::EkfNode(const rclcpp::NodeOptions & options)
+OdometryTrustFilter::OdometryTrustFilter(const rclcpp::NodeOptions & options)
 : Node("ekf_localization", options)
 {
   declare_all_parameters();
@@ -51,7 +109,7 @@ EkfNode::EkfNode(const rclcpp::NodeOptions & options)
   const auto sensor_qos = rclcpp::QoS(rclcpp::KeepLast(10)).reliable();
   odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
     odom_topic_, sensor_qos,
-    std::bind(&EkfNode::odom_callback, this, std::placeholders::_1));
+    std::bind(&OdometryTrustFilter::odom_callback, this, std::placeholders::_1));
 
   RCLCPP_INFO(
     get_logger(),
@@ -59,7 +117,7 @@ EkfNode::EkfNode(const rclcpp::NodeOptions & options)
     odom_topic_.c_str(), output_odom_topic_.c_str(), output_topic_.c_str(), odom_frame_.c_str());
 }
 
-void EkfNode::declare_all_parameters()
+void OdometryTrustFilter::declare_all_parameters()
 {
   declare_parameter("odom_topic", odom_topic_);
   declare_parameter("output_topic", output_topic_);
@@ -74,7 +132,7 @@ void EkfNode::declare_all_parameters()
   declare_parameter("publish_tf", publish_tf_);
 }
 
-void EkfNode::load_parameters()
+void OdometryTrustFilter::load_parameters()
 {
   odom_topic_ = get_parameter("odom_topic").as_string();
   output_topic_ = get_parameter("output_topic").as_string();
@@ -95,7 +153,7 @@ void EkfNode::load_parameters()
   publish_tf_ = get_parameter("publish_tf").as_bool();
 }
 
-Eigen::Matrix3d EkfNode::odom_process_covariance(
+Eigen::Matrix3d OdometryTrustFilter::odom_process_covariance(
   const nav_msgs::msg::Odometry & msg) const
 {
   Eigen::Matrix3d q = Eigen::Matrix3d::Zero();
@@ -108,7 +166,7 @@ Eigen::Matrix3d EkfNode::odom_process_covariance(
   return 0.5 * (q + q.transpose());
 }
 
-void EkfNode::predict(
+void OdometryTrustFilter::predict(
   const Eigen::Vector3d & delta, const Eigen::Matrix3d & q, double dt)
 {
   const Eigen::Vector3d previous_state = state_;
@@ -116,7 +174,7 @@ void EkfNode::predict(
   const double bounded_dt = std::clamp(dt, 0.0, 0.5);
   // The covariance on the raw /odom message describes the current absolute
   // observer uncertainty. It is not a per-sample process covariance; adding
-  // it at every 20 Hz callback would inflate the EKF variance by roughly
+  // it at every 20 Hz callback would inflate the reported variance by roughly
   // 20x per second. Use the configured motion-noise densities for propagation
   // and retain the raw covariance only as a conservative lower bound below.
   Eigen::Matrix3d motion_q = Eigen::Matrix3d::Zero();
@@ -138,7 +196,7 @@ void EkfNode::predict(
   covariance_(2, 2) = std::max(kMinVariance, covariance_(2, 2));
 }
 
-void EkfNode::odom_callback(nav_msgs::msg::Odometry::ConstSharedPtr msg)
+void OdometryTrustFilter::odom_callback(nav_msgs::msg::Odometry::ConstSharedPtr msg)
 {
   const rclcpp::Time stamp(msg->header.stamp, get_clock()->get_clock_type());
   const Eigen::Vector3d odom_pose = math_utils::pose_to_vec(msg->pose.pose);
@@ -154,7 +212,7 @@ void EkfNode::odom_callback(nav_msgs::msg::Odometry::ConstSharedPtr msg)
     }
 
     if (!odom_received_) {
-      // The local EKF frame starts at the first valid sensor-odometry sample.
+      // The conditioned odometry frame starts at the first valid sensor-odometry sample.
       // This is an origin choice, not a reset based on wheel motion.
       previous_odom_ = odom_pose;
       previous_odom_stamp_ = stamp;
@@ -196,7 +254,7 @@ void EkfNode::odom_callback(nav_msgs::msg::Odometry::ConstSharedPtr msg)
   }
 }
 
-void EkfNode::publish_pose(const rclcpp::Time & stamp)
+void OdometryTrustFilter::publish_pose(const rclcpp::Time & stamp)
 {
   Eigen::Vector3d state;
   Eigen::Matrix3d covariance;
@@ -216,7 +274,7 @@ void EkfNode::publish_pose(const rclcpp::Time & stamp)
   pose_pub_->publish(output);
 }
 
-void EkfNode::publish_odom(
+void OdometryTrustFilter::publish_odom(
   const rclcpp::Time & stamp, const nav_msgs::msg::Odometry & source)
 {
   Eigen::Vector3d state;
@@ -253,4 +311,13 @@ void EkfNode::publish_odom(
 
 }
 
+}  // namespace
 }  // namespace gpu_amcl_cpp
+
+int main(int argc, char ** argv)
+{
+  rclcpp::init(argc, argv);
+  rclcpp::spin(std::make_shared<gpu_amcl_cpp::OdometryTrustFilter>());
+  rclcpp::shutdown();
+  return 0;
+}

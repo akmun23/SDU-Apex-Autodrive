@@ -27,7 +27,7 @@ COMPONENTS = (
     ("mpc", "Model predictive control", "f1tenth_mpc", "ros",
      "Tracks a reference raceline with sequential quadratic programming.", ("C++", "ROS 2"), ("config/mpc_competition.yaml", "CMakeLists.txt"), ("docs/architecture.md",), ("planning", "localization", "bridge")),
     ("localization", "Localization", "f1tenth_localization", "ros",
-     "Estimates vehicle pose with odometry, an EKF, and CUDA AMCL.", ("C++", "CUDA", "ROS 2"), ("CMakeLists.txt",), ("docs/architecture.md",), ("planning", "bridge")),
+     "Estimates vehicle pose with sensor odometry, an odometry trust filter, and CUDA AMCL.", ("C++", "CUDA", "ROS 2"), ("CMakeLists.txt",), ("docs/architecture.md",), ("planning", "bridge")),
     ("planning", "Planning", "f1tenth_planning", "ros",
      "Owns track maps, reference racelines, and map conversion utilities.", ("ROS 2", "YAML", "CSV"),
      ("maps/practice.yaml", "map_tools/clean_ros_occupancy_map.py", "trajectories/competition/raceline.csv"),

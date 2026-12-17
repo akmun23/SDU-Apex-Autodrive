@@ -6,7 +6,7 @@ import { mapView } from '../../map/mapview.js';
 import { button, card } from '../../ui/primitives.js';
 import { facts, lapChoices, loadInto, referenceData, referenceLayer, runApi, selectField, unavailable, withUnit } from './common.js';
 
-const sources = [['map_pose', 'Map pose'], ['ground_truth', 'Simulator ground truth'], ['odom', 'Odometry'], ['ekf', 'EKF']];
+const sources = [['map_pose', 'Map pose'], ['ground_truth', 'Simulator ground truth'], ['odom', 'Odometry'], ['ekf', 'Conditioned odometry']];
 const metrics = {
   speed: ['Speed', 'm/s', (data) => data.speed],
   e_y_m: ['Cross-track error magnitude', 'm', (data) => data.metrics?.e_y_m?.map(abs)],

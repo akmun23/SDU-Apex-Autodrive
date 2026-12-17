@@ -17,10 +17,10 @@ RUNTIME_FILES = (
     "sdu_apex_autodrive/sdu_apex_autodrive/competition_readiness.py",
     "f1tenth_localization/src/sensor_odometry_node.cpp",
     "f1tenth_localization/gpu_amcl_cpp/src/core/amcl_node.cpp",
-    "f1tenth_localization/gpu_amcl_cpp/src/core/ekf_node.cpp",
+    "f1tenth_localization/src/odometry_trust_filter_node.cpp",
     "f1tenth_mpc/src/mpc_controller_node.cpp",
     "f1tenth_localization/config/sensor_odometry.yaml",
-    "f1tenth_localization/config/ekf.yaml",
+    "f1tenth_localization/config/odometry_trust_filter.yaml",
 )
 
 COMPETITION_FILES = (

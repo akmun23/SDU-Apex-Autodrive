@@ -104,12 +104,12 @@
     },
     {
       "id": "ekf",
-      "label": "EKF",
+      "label": "Odometry trust filter",
       "lane": "estimation",
       "kind": "node",
       "component": "localization",
       "ros_node": "ekf_localization_node",
-      "summary": "Adds covariance to the raw odometry stream for AMCL.",
+      "summary": "Rebases odometry, rejects discontinuities and propagates uncertainty for AMCL.",
       "topics_in": [
         "/odom"
       ],

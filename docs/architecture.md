@@ -35,7 +35,7 @@ See [workflows](workflows.md) for running either.
 flowchart LR
     Unity -->|Sensor packets| Bridge
     Bridge -->|Encoders, IMU, command epochs and feedback| Odometry
-    Odometry --> EKF --> AMCL
+    Odometry --> Trust["Odometry trust filter"] --> AMCL
     Bridge -->|LiDAR| AMCL
     Map --> AMCL
     Odometry -->|Odometry and plant state| MPC
@@ -49,12 +49,13 @@ flowchart LR
 
 Sensor odometry propagates the source-derived plant state from IMU, encoders
 and request/feedback epochs. It publishes raw `/odom` and
-`/odom/unity_plant_state`. The EKF publishes `/ekf_odom`; CUDA AMCL combines
-that with LiDAR and the occupancy map to publish `/current_map_pose`.
-The controller synchronizes map pose with raw odometry/plant snapshots. It does
-not substitute EKF body motion for the source state. The map pose is carried
-to the raw odometry stamp before prediction. See
-[config](../f1tenth_localization/config/) for per-track settings.
+`/odom/unity_plant_state`. The [odometry trust filter](../f1tenth_localization/src/odometry_trust_filter_node.cpp)
+re-expresses that motion in a local origin, propagates uncertainty and rejects
+out-of-order stamps and impossible jumps. It does not fuse a second measurement
+into the pose. CUDA AMCL uses the conditioned stream, still named `/ekf_odom`
+for ROS/bag compatibility, with LiDAR and the map to publish `/current_map_pose`.
+MPC synchronizes map pose with the **raw** odometry and plant snapshots, not the
+conditioned body state. See [config](../f1tenth_localization/config/) for settings.
 
 ### Problem formulation
 

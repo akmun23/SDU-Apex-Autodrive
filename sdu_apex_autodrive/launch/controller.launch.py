@@ -140,7 +140,7 @@ def _setup(context):
         *([overlays["odom_parameter_overlay"]] if overlays["odom_parameter_overlay"] else []),
     ], remappings=tf_remaps)
     ekf, map_server, map_lifecycle, amcl = localization_nodes(
-        map_path, [os.path.join(localization, "config", "ekf.yaml")], [
+        map_path, [os.path.join(localization, "config", "odometry_trust_filter.yaml")], [
             os.path.join(localization, "config", "gpu_amcl_cpp_params.yaml"),
             *([overlays["amcl_parameter_overlay"]] if overlays["amcl_parameter_overlay"] else []),
             {

@@ -20,7 +20,7 @@ builds, tests and benchmark replay.
 | I want to change… | Start in |
 | --- | --- |
 | MPC limits, weights or solver | [f1tenth_mpc/config](f1tenth_mpc/config/), [f1tenth_mpc](f1tenth_mpc/) |
-| Odometry, EKF or AMCL | [f1tenth_localization](f1tenth_localization/) |
+| Odometry or LiDAR localization | [f1tenth_localization](f1tenth_localization/) |
 | Track maps, reference CSVs or map preparation | [f1tenth_planning](f1tenth_planning/) |
 | Mapping controller or simulator bridge | [f1tenth_control](f1tenth_control/), [sdu_apex_autodrive](sdu_apex_autodrive/) |
 | ROS message contracts | [sdu_apex_msgs/msg](sdu_apex_msgs/msg/) |

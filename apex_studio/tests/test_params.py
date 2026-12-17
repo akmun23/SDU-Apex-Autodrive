@@ -70,7 +70,7 @@ def test_http_contract(params, tmp_path):
     register_all(router)
     app = SimpleNamespace(params=params, router=router, server_port=8700, token="fixture", web=tmp_path, workspace=tmp_path)
     status, body = call(app, "GET", "/api/params")
-    assert status == 200 and {item["id"] for item in body["profiles"]} >= {"mpc_practice", "ekf"}
+    assert status == 200 and {item["id"] for item in body["profiles"]} >= {"mpc_practice", "odometry_trust_filter"}
     assert call(app, "GET", "/api/params/mpc_practice")[1]["groups"]
     assert call(app, "GET", "/api/params/missing")[0] == 404
     status, body = call(app, "GET", "/api/params/diff?a=mpc_practice&b=mpc_competition")

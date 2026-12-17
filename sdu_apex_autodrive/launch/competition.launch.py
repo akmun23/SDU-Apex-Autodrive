@@ -40,7 +40,7 @@ def generate_launch_description():
     mpc_params = os.path.join(mpc, "config", "mpc_competition.yaml")
     sensor_odom_params = os.path.join(
         localization, "config", "sensor_odometry.yaml")
-    ekf_params = os.path.join(localization, "config", "ekf.yaml")
+    ekf_params = os.path.join(localization, "config", "odometry_trust_filter.yaml")
     amcl_params = os.path.join(
         localization, "config", "gpu_amcl_cpp_params.yaml")
     amcl_iros_params = os.path.join(localization, "config", "amcl_iros.yaml")
