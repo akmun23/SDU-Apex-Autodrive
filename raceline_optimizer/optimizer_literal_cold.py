@@ -134,6 +134,21 @@ def should_branch_after_stall(info, cut, accepted_proof):
             and info['solver']=='bounded local stall' and info['last_defect']>8.*TOL)
 
 
+def verified_direct_cut(cut, lap_ms, margin, elapsed, clean, streak):
+    """Grow only across consecutive clean proofs; never time-limit an attempt."""
+    ceiling=80 if margin<3. else 150 if margin<8. else 250
+    if margin<8.:next_cut=min(cut,ceiling)
+    elif elapsed<6.:next_cut=min(ceiling,max(cut,int(.035*lap_ms)))
+    elif elapsed>20.:next_cut=max(1,int(.75*cut))
+    else:next_cut=cut
+    if not clean or next_cut!=cut or cut>=ceiling:
+        return next_cut,0,False
+    streak+=1
+    if streak<3:
+        return next_cut,streak,False
+    return min(ceiling,2*cut),0,True
+
+
 def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_witness=None,workers=1):
     start=time.monotonic()
     if not math.isfinite(budget_s) or budget_s<1:
@@ -161,6 +176,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
     floor_paid=1.e-6
     floor_censored=False
     deferred_cut=0
+    direct_streak=0
     tested_portfolio=False
     last_margin_stop=None
     failure=None
@@ -421,12 +437,14 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
             while True:
                 if floor_lane is not None:floor_lane.collect()
                 if adopt_sidecar():
+                    direct_streak=0
                     cut=40;target=sum(ns)-cut
                 begin=paid()
                 if begin>=budget_s-2.:
                     stop='search budget reserve'
                     break
                 if cut<1:
+                    direct_streak=0
                     if floor_lane is not None and floor_lane.direct_busy:
                         # The alternate clock is live. Do not start a dynamic
                         # margin solve or truncate it at this phase boundary.
@@ -467,7 +485,9 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                     continue
                 init_start=paid()
                 resumed=resumed_direct is not None
+                had_parent=parent is not None
                 if resumed:
+                    direct_streak=0
                     draft_q,draft_n,draft_filename=resumed_direct
                     warm=(draft_q,draft_n)
                     resumed_direct=None
@@ -476,6 +496,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 else:
                     warm=advance(parent,ns,target,lim) if parent is not None else None
                 if warm is None and parent is not None:
+                    direct_streak=0
                     cut//=2
                     target=sum(ns)-cut
                     continue
@@ -629,6 +650,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 record('candidate',row)
                 if floor_lane is not None and floor_lane.direct_busy:floor_lane.collect()
                 if adopt_sidecar():
+                    direct_streak=0
                     cut=40;target=sum(ns)-cut
                     continue
                 if parent is None:
@@ -637,13 +659,19 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                         stop='no admissible initial lap'
                         break
                 elif 'verified' in row:
-                    margin=checked['extra_mm']
-                    if margin<3.:cut=min(cut,80)
-                    elif margin<8.:cut=min(cut,150)
-                    elif paid()-begin<6.:cut=min(250,max(cut,int(.035*sum(ns))))
-                    elif paid()-begin>20.:cut=max(1,int(.75*cut))
+                    clean=(had_parent and not resumed and info['solver']=='target local residual'
+                           and info['last_defect']<=TOL and 'initial_proof_refusal' not in row
+                           and not row.get('repaired_joint_seam_and_wall') and not row.get('early_joint_seam'))
+                    previous=cut
+                    next_cut,streak,grew=verified_direct_cut(cut,sum(ns),checked['extra_mm'],
+                                                            paid()-begin,clean,direct_streak)
+                    if grew:
+                        record('direct_cut_growth',dict(from_ms=previous,to_ms=next_cut,
+                               parent_ms=sum(ns),parent=saved['trace_sha']))
+                    cut,direct_streak=next_cut,streak
                     target=sum(ns)-cut
                 elif (not tested_portfolio and should_branch_after_stall(info,cut,accepted_proof)):
+                    direct_streak=0
                     deferred_cut=cut//2
                     floor_clock=None
                     floor_paid=max(1.e-6,proof_paid-begin)
@@ -653,6 +681,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                     cut=0
                     target=sum(ns)-1
                 else:
+                    direct_streak=0
                     cut//=2
                     target=sum(ns)-cut
     except KeyboardInterrupt:

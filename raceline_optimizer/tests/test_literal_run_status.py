@@ -222,3 +222,54 @@ def test_direct_draft_resumes_via_cli_only_after_exact_parent_and_schedule(tmp_p
     assert state['proofs']==[parent.ticks,expected]
     assert all(t==4783 for _,t in state['advances'][:-1])
     assert state['advances'][-1]==(expected,4782)
+
+
+def test_verified_direct_steps_reopen_larger_cuts():
+    cut, streak = 1, 0
+    proposed = []
+    for _ in range(10):
+        proposed.append(cut)
+        cut, streak, _ = runner.verified_direct_cut(cut, 9470, .7, 3.4, True, streak)
+    assert proposed == [1, 1, 1, 2, 2, 2, 4, 4, 4, 8]
+    assert runner.verified_direct_cut(1, 9468, .7, 3.4, False, 2) == (1, 0, False)
+    assert runner.verified_direct_cut(64, 9467, .7, 3.4, True, 2) == (80, 0, True)
+    assert runner.verified_direct_cut(80, 9467, .7, 3.4, True, 2) == (80, 0, False)
+    assert runner.verified_direct_cut(80, 9467, 20., 3.4, True, 2) == (250, 0, False)
+
+
+def test_cli_shifts_to_larger_cut_after_proofs_and_keeps_parent_on_refusal(tmp_path, monkeypatch):
+    x=np.zeros((41,21)); x[:,3]=.8; x[-1,2]=2*np.pi
+    w=runner.make_fixture([237]*39+[227],[[0.,.03]]*40,x,winding=1,
+                          map_sha256='a'*64,route_sha256='b'*64,model_sha256='c'*64)
+    track=SimpleNamespace(grid=SimpleNamespace(resolution=.05,origin=(0.,0.),yaw=0.,
+                          free=np.zeros((3,3),bool)),map_digest='a'*64,
+                          route=SimpleNamespace(winding=1,sha256='b'*64,gates=()))
+    used=[]
+    def prove(witness,*args,**kwargs):
+        clock=sum(witness.ticks)
+        if clock==9465:
+            raise ValueError('literal 50 mm proof required')
+        return dict(lap_s=clock*.001,extra_mm=.7,trace=np.full((2,21),clock),clearance_profile={})
+    def advance(q,ticks,target,lim):
+        used.append((sum(ticks),target))
+        return q,(*ticks[:-1],target-sum(ticks[:-1]))
+    def project(q,*args,**kwargs):
+        if len(used)>5:raise TimeoutError()
+        return q,dict(solver='target local residual',last_defect=0.,iterations=3)
+    monkeypatch.setattr(runner,'prepare_authority',lambda *a,**k:track)
+    monkeypatch.setattr(runner,'NativeOrbit',lambda *a,**k:SimpleNamespace(digest='c'*64,library=None,prove=prove))
+    monkeypatch.setattr(runner.tire_seed,'limits',lambda *a:None)
+    monkeypatch.setattr(runner,'geos_footprint_session',lambda *a,**k:nullcontext(None))
+    monkeypatch.setattr(runner,'load_fixture',lambda *a,**k:w)
+    monkeypatch.setattr(runner,'save_durable_witness',lambda dest,w:dest.write_bytes(b'fixture'))
+    monkeypatch.setattr(runner,'LiteralPrefixKernel',lambda *a,**k:SimpleNamespace(raw=None))
+    monkeypatch.setattr(runner,'condition',lambda q,*a:q)
+    monkeypatch.setattr(runner,'advance',advance)
+    monkeypatch.setattr(runner,'projection',project)
+    out=tmp_path/'run'
+    rc=runner.run(tmp_path,tmp_path/'map',tmp_path/'yaml',out,'counterclockwise',None,100.,tmp_path/'start')
+    assert rc==0
+    assert used==[(9470,9469),(9469,9468),(9468,9467),(9467,9465),(9467,9466),(9466,9465)]
+    rows=[json.loads(i) for i in (out/'run.jsonl').read_text().splitlines()]
+    assert [(r['from_ms'],r['to_ms'],r['parent_ms']) for r in rows if r['event']=='direct_cut_growth']==[(1,2,9467)]
+    assert rows[-1]['best']['lap_s']==pytest.approx(9.466)
