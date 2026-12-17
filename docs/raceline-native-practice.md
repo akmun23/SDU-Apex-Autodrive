@@ -93,12 +93,16 @@ that the controller tracks the line: run a Simulator trial.
 
 ## Parallel native evaluation
 
-Add `--workers 4` to parallelize prefix and Jacobian evaluation inside each
-candidate. The default remains one worker; the optimizer still evaluates one
-candidate at a time and the independent physical replay is unchanged. For
-repeatable throughput comparisons, use the same map, starting witness, budget,
-build and BLAS thread settings. Do not expect identical total search outcomes
-under a wall-clock budget, even with identical candidate arithmetic.
+Add `--workers 4` to give the optimizer four native evaluation workers in
+total. The default remains one worker. With more than one, the optimizer can
+lend one worker to an independent margin candidate, or to a 40 ms direct cut
+when an eligible 80 ms cut is still far from proof. Both direct cuts start
+from the same verified parent. The 80 ms solve keeps running if the 40 ms cut
+qualifies. The alternate result can become the next parent only at a safe
+boundary, after unchanged independent replay. Both attempts use the original
+run budget; a deadline can save their separate unverified drafts. For
+repeatable comparisons, use the same map, starting witness, budget, build and
+BLAS thread settings.
 
 ## Adaptive speed and margin phases
 

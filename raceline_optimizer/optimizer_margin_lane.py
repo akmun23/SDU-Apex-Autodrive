@@ -30,6 +30,7 @@ class FloorLaneRequest:
     proof_reserve_s: float = 0.
     wall_guide_by_hold: np.ndarray | None = None
     condition_seed: bool = False
+    direct: bool = False
 
 
 def floor_worker(request, sink):
@@ -69,9 +70,14 @@ def floor_worker(request, sink):
         if (not math.isfinite(request.deadline) or
                 not math.isfinite(request.proof_reserve_s) or request.proof_reserve_s < 0.):
             raise ValueError('invalid campaign deadline or proof reserve')
-        if (request.clearance_goal is None) == (request.wall_guide_by_hold is None):
-            raise ValueError('exactly one margin guide is required')
-        options = dict(clearance_goal=request.clearance_goal)
+        if request.direct:
+            if request.clearance_goal is not None or request.wall_guide_by_hold is not None:
+                raise ValueError('direct sidecar keeps the normal direct wall objective')
+            options = {}
+        else:
+            if (request.clearance_goal is None) == (request.wall_guide_by_hold is None):
+                raise ValueError('exactly one margin guide is required')
+            options = dict(clearance_goal=request.clearance_goal)
         if request.wall_guide_by_hold is not None:
             options = dict(wall_guide_by_hold=np.array(request.wall_guide_by_hold, dtype=float, copy=True))
         poll()
@@ -97,6 +103,7 @@ def floor_worker(request, sink):
             )
         poll()
         result = dict(event='result', q=q, info=info)
+        if request.direct:result['ticks']=request.ticks
     except TimeoutError as error:
         result = dict(event='timeout', draft=draft, error=str(error), stats=stats)
     except Exception as error:

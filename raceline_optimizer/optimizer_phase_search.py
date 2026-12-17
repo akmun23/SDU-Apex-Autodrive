@@ -66,6 +66,10 @@ class ParallelFloor:
         return self.current is not None
 
     @property
+    def direct_busy(self):
+        return self.current is not None and self.current[0]['family']=='direct-sidecar'
+
+    @property
     def foreground_workers(self):
         return self.workers-int(self.lane.active)
 
@@ -74,8 +78,12 @@ class ParallelFloor:
             raise RuntimeError('floor lane already has unfinished work')
         self.lane.start(request,dict(identity))
         self.current=(dict(identity),finish)
-        self.next_family_slot=(_DYNAMIC_MARGIN.index(identity['family'])+1)%3+1
-        self.emit('margin_attempt_start',dict(identity,stage='dispatched',parallel=True))
+        if self.direct_busy:
+            event='direct_sidecar_start'
+        else:
+            self.next_family_slot=(_DYNAMIC_MARGIN.index(identity['family'])+1)%3+1
+            event='margin_attempt_start'
+        self.emit(event,dict(identity,stage='dispatched',parallel=True))
 
     def observe(self):
         if self.current is not None:
@@ -85,13 +93,14 @@ class ParallelFloor:
         if self.current is None:
             return
         identity,_=self.current
+        prefix='direct_sidecar' if self.direct_busy else 'margin_attempt'
         for e in events:
             if e['event']=='checkpoint':
                 self.last_draft=e.get('draft')
             elif e['event']=='stage':
-                self.emit('margin_attempt_stage',dict(identity,stage=e['stage'],parallel=True))
+                self.emit(prefix+'_stage',dict(identity,stage=e['stage'],parallel=True))
             elif e['event']=='progress':
-                self.emit('margin_attempt_progress',dict(identity,stage=e['stage'],parallel=True,
+                self.emit(prefix+'_progress',dict(identity,stage=e['stage'],parallel=True,
                           seconds=e['seconds'],projection_iteration=e.get('iterations'),
                           projection_defect=e.get('defect'),projection_extra_mm=e.get('sampled_extra_mm')))
         if terminal is not None:

@@ -28,7 +28,7 @@ from optimizer_pending_candidate import (direct_draft_spec,matching_direct_draft
 from optimizer_variable_witness import load_fixture,make_fixture,save_fixture
 from optimizer_exact_seam import rescue_recursive_seam
 from optimizer_joint_seam import rescue_joint_seam
-from optimizer_phase_search import ParallelFloor,fingerprint,search_floor,trace_identity
+from optimizer_phase_search import ParallelFloor,_fixture,_prove,fingerprint,search_floor,trace_identity
 
 def seed(profile,target,dynamics,lim):
     X=profile[:,:2]
@@ -156,6 +156,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
     accepted_witness=None
     accepted_proof=None
     resumed_direct=None
+    side_verified=None
     floor_clock=None
     floor_paid=1.e-6
     floor_censored=False
@@ -225,6 +226,103 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
         distributed_files.clear()
         record('verified_speed',best)
 
+    def adopt_speed(witness,checked,saved):
+        nonlocal best,best_margin,accepted_witness,accepted_proof,parent,ns
+        nonlocal tested_portfolio,deferred_cut,floor_clock
+        best=saved;best_margin=None
+        distributed_margin.clear()
+        distributed_files.clear()
+        accepted_witness,accepted_proof=witness,checked
+        ns=witness.ticks
+        parent=np.column_stack((witness.knots[:-1],witness.commands))
+        tested_portfolio=False
+        deferred_cut=0
+        floor_clock=None
+
+    def adopt_sidecar():
+        nonlocal side_verified
+        if side_verified is None:return False
+        witness,checked,saved=side_verified
+        side_verified=None
+        if sum(witness.ticks)>=sum(accepted_witness.ticks):return False
+        adopt_speed(witness,checked,saved)
+        record('direct_sidecar_promoted',saved)
+        return True
+
+    def start_sidecar(old,proof,road,wide_target):
+        from optimizer_margin_lane import FloorLaneRequest
+        nonlocal side_verified
+        goal=sum(old.ticks)-40
+        warm=advance(np.column_stack((old.knots[:-1],old.commands)),old.ticks,goal,lim)
+        if warm is None:return
+        seed_q,ticks=warm
+        ticks=tuple(ticks)
+        if sum(ticks)!=goal:raise ValueError('direct sidecar changed requested clock')
+        origin=trace_identity(proof)
+        identity,name=direct_draft_spec(plant.digest,authority.map_digest,authority.route.sha256,origin,ticks)
+        context=dict(family='direct-sidecar',parent=origin,cut_ms=40,target_ms=goal,
+                     foreground_target_ms=wide_target,fingerprint=identity.fingerprint)
+
+        def persist(q):
+            if q is None:return
+            try:
+                folder=output/'pending'
+                folder.mkdir(mode=0o700,parents=False,exist_ok=True)
+                save_draft(folder/name,identity,q,ticks)
+                record('direct_pending_saved',dict(context,file=name))
+            except (ValueError,OSError) as exc:
+                record('direct_pending_refusal',dict(context,reason=str(exc)))
+
+        def finish(result,qualify):
+            nonlocal side_verified
+            kind=result['event']
+            q=result.get('q',result.get('draft'))
+            info=result.get('info',{})
+            status=kind if kind!='result' else info['solver']
+            try:
+                actual=result.get('ticks')
+                if kind=='result' and (not isinstance(actual,tuple) or actual!=ticks):
+                    raise ValueError('missing or different direct sidecar clock')
+                if qualify and kind=='result':
+                    started=paid()
+                    candidate=None
+                    if info['last_defect']<=TOL and budget_s-paid()>0.:
+                        candidate=_prove(_fixture(q,ticks,old,road),plant,authority,road,poll,
+                                         lambda:budget_s-paid(),record)
+                    elif joint_repair_eligible(info,budget_s-paid()):
+                        candidate=rescue_joint_seam(plant,authority,road,_fixture(q,ticks,old,road),
+                                                    poll,lambda:budget_s-paid(),record)
+                    if candidate is not None:
+                        witness,checked=candidate
+                        if (sum(witness.ticks)!=goal or round(1000*checked['lap_s'])!=goal
+                                or witness.model_sha256!=identity.model or witness.map_sha256!=identity.map
+                                or witness.route_sha256!=identity.route or witness.winding!=old.winding):
+                            raise ValueError('independent sidecar witness identity differs')
+                        poll()
+                        saved=save_proof(witness,checked,f'sidecar-{trace_identity(checked)[:16]}')
+                        if side_verified is None or sum(side_verified[0].ticks)>goal:
+                            side_verified=(witness,checked,saved)
+                        status='verified'
+                        record('verified_direct_sidecar',dict(context,proof_seconds=paid()-started,**saved))
+                    elif info['solver']=='proof reserve' or paid()>=budget_s:
+                        persist(q)
+                else:
+                    persist(q)
+            except TimeoutError:
+                persist(q)
+                status='censored'
+            except (ValueError,RuntimeError) as exc:
+                status='refused'
+                record('direct_sidecar_refused',dict(context,reason=str(exc)))
+            record('direct_sidecar_terminal',dict(context,outcome=status,seconds=result.get('seconds'),
+                                                   reason=result.get('error')))
+
+        request=FloorLaneRequest(str(plant.library),ticks,seed_q,grid.free,grid.resolution,
+                                 grid.origin,grid.yaw,BODY_LIMITS,authority.route.gates,road.winding,
+                                 1,floor_lane.deadline,proof_reserve_s=2.,condition_seed=True,direct=True)
+        floor_lane.start(request,context,finish)
+        return True
+
     try:
         poll()
         authority=prepare_authority(image,metadata,direction=direction,selected_route_id=selected_route_id)
@@ -286,11 +384,19 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 record('resume',dict(baseline=best,target_ms=target))
             while True:
                 if floor_lane is not None:floor_lane.collect()
+                if adopt_sidecar():
+                    cut=40;target=sum(ns)-cut
                 begin=paid()
                 if begin>=budget_s-2.:
                     stop='search budget reserve'
                     break
                 if cut<1:
+                    if floor_lane is not None and floor_lane.direct_busy:
+                        # The alternate clock is live. Do not start a dynamic
+                        # margin solve or truncate it at this phase boundary.
+                        poll()
+                        time.sleep(min(.05,max(0.,budget_s-paid()-2.)))
+                        continue
                     if tested_portfolio:
                         stop='tested portfolio and smaller cuts exhausted'
                         break
@@ -338,8 +444,13 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                     target=sum(ns)-cut
                     continue
                 z,N=warm if warm is not None else seed(profile,target,plant,lim)
-                k=LiteralPrefixKernel(plant.library,N,workers=
-                      workers if floor_lane is None else floor_lane.foreground_workers)
+                can_sidecar=(floor_lane is not None and not floor_lane.disabled and not floor_lane.busy
+                             and not resumed and cut==80 and accepted_proof is not None
+                             and accepted_proof['extra_mm']<3.)
+                # A potential sidecar needs one reserved evaluator for its
+                # lifetime; the foreground kernel's cache is never rebuilt.
+                native_workers=workers if floor_lane is None else floor_lane.foreground_workers
+                k=LiteralPrefixKernel(plant.library,N,workers=min(native_workers,workers-1) if can_sidecar else native_workers)
                 if not resumed:z=condition(z,N,k.raw,poll)
                 draft_spec=None
                 last_accepted=None
@@ -395,6 +506,17 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                     return checkpoint is not None
                 opts=dict(try_qualify=check_direct) if parent is not None and cut==1 else {}
                 if draft_spec is not None:opts['remember']=remember_direct
+                sidecar_dispatched=False
+                def observe_sidecar(iteration,defect,clearance):
+                    nonlocal can_sidecar,sidecar_dispatched
+                    if floor_lane.direct_busy:floor_lane.collect()
+                    if can_sidecar and iteration>=128 and defect>16.*TOL and budget_s-paid()>2.:
+                        can_sidecar=False
+                        try:sidecar_dispatched=bool(start_sidecar(accepted_witness,accepted_proof,road,target))
+                        except (ValueError,RuntimeError,OSError) as exc:
+                            record('direct_sidecar_refused',dict(target_ms=target+40,reason=str(exc)))
+                if can_sidecar or (floor_lane is not None and floor_lane.direct_busy):
+                    opts['observe']=observe_sidecar
                 try:
                     q,info=projection(z,k,road,poll,reserve=lambda:budget_s-paid()<=2.,**opts)
                     proof_start=paid()
@@ -447,19 +569,17 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 except TimeoutError:
                     keep_direct(last_accepted)
                     raise
-                if ((checked is None and info['solver']=='proof reserve')
+                # A dispatched sibling may prove after a natural foreground
+                # refusal and select a new parent (even at the next loop top).
+                # Keep the original 80 ms accepted draft under its original
+                # parent/schedule before consuming any such pending promotion.
+                if ((checked is None and (info['solver']=='proof reserve' or sidecar_dispatched))
                         or proof_paid>budget_s):
                     keep_direct(last_accepted)
                 if checked is not None and proof_paid<=budget_s:
-                    best=save_proof(witness,checked);best_margin=None
-                    distributed_margin.clear()
-                    distributed_files.clear()
-                    accepted_witness,accepted_proof=witness,checked
-                    tested_portfolio=False
-                    deferred_cut=0
-                    row['verified']={k:v for k,v in best.items() if k not in ('proof_paid_s','paid_s')}
-                    parent,ns=q,N
-                    floor_clock=None
+                    saved=save_proof(witness,checked)
+                    adopt_speed(witness,checked,saved)
+                    row['verified']={k:v for k,v in saved.items() if k not in ('proof_paid_s','paid_s')}
                 elif parent is not None and cut==1:
                     floor_clock=fingerprint(N)
                     floor_paid=max(1.e-6,proof_paid-begin)
@@ -469,6 +589,10 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                                      proof=proof_paid-proof_start+early_seconds)
                 row['paid_s']=paid()
                 record('candidate',row)
+                if floor_lane is not None and floor_lane.direct_busy:floor_lane.collect()
+                if adopt_sidecar():
+                    cut=40;target=sum(ns)-cut
+                    continue
                 if parent is None:
                     target+=max(20,cut)
                     if target>1.8*proxy_ms:
@@ -504,6 +628,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
         stop='search error'
     finally:
         if floor_lane is not None:floor_lane.close()
+        adopt_sidecar()
     result=dict(best=preferred_result(best,best_margin),paid_s=paid(),stop=stop,failure=failure,
                 budget_s=budget_s,workers=workers,best_same_time_margin=best_margin,
                 best_distributed_margin=distributed_margin,last_target_ms=target if 'target' in locals() else None)
