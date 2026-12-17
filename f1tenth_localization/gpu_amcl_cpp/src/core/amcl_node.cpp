@@ -744,10 +744,14 @@ double AmclNode::raceline_distance_to_pose(double x, double y) const {
 
     double best_distance = std::numeric_limits<double>::infinity();
     for (const auto& point : global_heading_points_) {
-        best_distance = std::min(
-            best_distance,
-            std::hypot(x - static_cast<double>(point.x),
-                       y - static_cast<double>(point.y)));
+        const double dx = x - static_cast<double>(point.x);
+        const double dy = y - static_cast<double>(point.y);
+        // Neither component can exceed the Euclidean distance. Distant
+        // samples cannot improve the result, so avoid their hypot calls.
+        if (std::abs(dx) >= best_distance || std::abs(dy) >= best_distance) {
+            continue;
+        }
+        best_distance = std::min(best_distance, std::hypot(dx, dy));
     }
     return best_distance;
 }
@@ -1957,31 +1961,32 @@ void AmclNode::scan_callback(const sensor_msgs::msg::LaserScan::SharedPtr msg) {
             s_anchor * dx_robot + c_anchor * dy_robot;
         global_anchor_pose.theta = global_odom_heading;
     }
-    const double raceline_distance = raceline_distance_to_pose(est.x, est.y);
-    const double raceline_heading_error = raceline_heading_error_to_pose(
-        est.x, est.y, est.theta);
-    // In anchor-position startup mode, the scan cluster is used to confirm
-    // the map/start hypothesis, but the pose that is published is the saved
-    // start anchor propagated by causal odometry. Apply the raceline gate to
-    // that published pose, not to the raw cluster's known translation bias.
-    const double global_gate_x = global_anchor_position_available ?
-        global_anchor_pose.x : est.x;
-    const double global_gate_y = global_anchor_position_available ?
-        global_anchor_pose.y : est.y;
-    const double global_gate_yaw = global_anchor_position_available ?
-        global_anchor_pose.theta : est.theta;
-    const double global_gate_raceline_distance =
-        raceline_distance_to_pose(global_gate_x, global_gate_y);
-    const double global_gate_raceline_heading_error =
-        raceline_heading_error_to_pose(
-            global_gate_x, global_gate_y, global_gate_yaw);
-    const bool global_pose_on_track =
-        !global_sensor_bootstrap ||
-        ((global_pose_max_track_distance_m_ <= 0.0 ||
-          global_gate_raceline_distance <= global_pose_max_track_distance_m_) &&
-         (global_pose_max_track_heading_error_rad_ <= 0.0 ||
-          global_gate_raceline_heading_error <=
-              global_pose_max_track_heading_error_rad_));
+    double raceline_distance = 0.0;
+    double raceline_heading_error = 0.0;
+    double global_gate_raceline_distance = 0.0;
+    double global_gate_raceline_heading_error = 0.0;
+    bool global_pose_on_track = true;
+    if (global_sensor_bootstrap) {
+        raceline_distance = raceline_distance_to_pose(est.x, est.y);
+        raceline_heading_error = raceline_heading_error_to_pose(
+            est.x, est.y, est.theta);
+        // Gate the pose that will be published, not the raw cluster's
+        // translation bias when startup uses the saved start anchor.
+        global_gate_raceline_distance = raceline_distance;
+        global_gate_raceline_heading_error = raceline_heading_error;
+        if (global_anchor_position_available) {
+            global_gate_raceline_distance = raceline_distance_to_pose(
+                global_anchor_pose.x, global_anchor_pose.y);
+            global_gate_raceline_heading_error = raceline_heading_error_to_pose(
+                global_anchor_pose.x, global_anchor_pose.y, global_anchor_pose.theta);
+        }
+        global_pose_on_track =
+            (global_pose_max_track_distance_m_ <= 0.0 ||
+             global_gate_raceline_distance <= global_pose_max_track_distance_m_) &&
+            (global_pose_max_track_heading_error_rad_ <= 0.0 ||
+             global_gate_raceline_heading_error <=
+                 global_pose_max_track_heading_error_rad_);
+    }
     double start_distance = std::numeric_limits<double>::infinity();
     double start_heading_error = std::numeric_limits<double>::infinity();
     if (explicit_start_anchor) {
