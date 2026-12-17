@@ -13,6 +13,7 @@ from optimizer_margin_search import rigid_margin_candidate
 from optimizer_periodic_replay import TOL
 from optimizer_variable_shooting import condition, cycle, projection
 from optimizer_variable_witness import make_fixture
+from optimizer_wall_refinement import refine_literal_wall
 
 
 def fingerprint(ticks):
@@ -45,13 +46,20 @@ def _fixture(q,ticks,old,road):
                         model_sha256=old.model_sha256)
 
 
-def _prove(witness,plant,authority,road,poll,remaining,emit):
+def _prove(witness,plant,authority,road,poll,remaining,emit,*,workers=None,wall_guide_by_hold=None):
     try:
         return witness,plant.prove(witness,authority,poll=poll)
     except (ValueError,RuntimeError) as err:
         emit('candidate_refusal',dict(target_ms=sum(witness.ticks),reason=str(err)))
         if isinstance(err,ValueError) and str(err)=='recursive seam' and remaining()>=5.:
             return rescue_recursive_seam(plant,authority,road,witness,poll,emit,seconds=remaining())
+        if (isinstance(err,ValueError) and str(err)=='literal 50 mm proof required'
+                and workers is not None and remaining()>4.):
+            try:
+                return refine_literal_wall(plant,authority,road,witness,poll,remaining,emit,
+                                           workers=workers,wall_guide_by_hold=wall_guide_by_hold)
+            except (ValueError,RuntimeError) as failure:
+                emit('candidate_refusal',dict(target_ms=sum(witness.ticks),reason=str(failure)))
         return None
 
 
@@ -117,7 +125,7 @@ def restored_attempts(log_path, identity, clock):
                 if (record.get('event')=='margin_retry' and record.get('lap_ms')==clock
                         and family in ('rigid','floor','regional','regional-tail') and
                         (sector is None or type(sector) is int and 0<=sector<4) and
-                        type(gain) in (float,int) and gain in (0.,.2,.5,1.5,2.8)):
+                        type(gain) in (float,int) and gain in (0.,.2,.5,1.5,2.8,2.1)):
                     margins.add((identity,family,sector,float(gain)))
     except OSError:
         pass
@@ -179,6 +187,8 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
             q=np.column_stack((old.knots[:-1],old.commands))
             kernel=LiteralPrefixKernel(plant.library,old.ticks,workers=workers)
             if family=='regional-tail':
+                if gain==2.1:
+                    q=condition(q,old.ticks,kernel.raw,poll)
                 options=dict(wall_guide_by_hold=tail_margin_guide(old.ticks,p,gain))
             elif sector is not None:
                 options=dict(wall_guide_by_hold=regional_guide(old.ticks,p,sector,gain))
@@ -186,7 +196,9 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
                 options=dict(clearance_goal=.05+.001*(p['extra_mm']+gain))
             q,info=projection(q,kernel,road,poll,lambda:remaining()<=2.,**options)
             if info['last_defect']<=TOL and remaining()>0.:
-                candidate=_prove(_fixture(q,old.ticks,old,road),plant,authority,road,poll,remaining,emit)
+                candidate=_prove(_fixture(q,old.ticks,old,road),plant,authority,road,poll,remaining,emit,
+                                 workers=workers if family=='regional-tail' else None,
+                                 wall_guide_by_hold=options.get('wall_guide_by_hold'))
             if info['solver']=='proof reserve':
                 outcome='censored'
         if candidate is not None:
@@ -247,7 +259,7 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
                 [('rigid',root,None,(0.,))],
                 [('floor',safest,None,(.5,1.5,.2))],
                 [('regional',regional[i],i,(.5,1.5,.2)) for i in order],
-                [('regional-tail',pair,None,(2.8,)) for pair in [root,safest,*regional]
+                [('regional-tail',pair,None,(2.8,2.1)) for pair in [root,safest,*regional]
                  if 'clearance_extra_mm' in pair[1]],
             ]
             root_identity=trace_identity(verified)
