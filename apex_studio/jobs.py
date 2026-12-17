@@ -25,7 +25,9 @@ from .paths import ApiError, TEXT_LIMIT, open_file
 _ID = re.compile(r"[0-9]{8}T[0-9]{6}-[A-Za-z0-9_-]{1,64}-[0-9a-f]{4}")
 _KIND = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _ACTIVE = {"queued", "running"}
-_RESOURCES = {"trial": "simulator", "analysis-docker": "simulator"}
+_RESOURCES = {"trial": "simulator", "analysis-docker": "simulator", "mapping": "simulator"}
+# Jobs that cannot run beside each other: they share the simulator and the host's CPU cores.
+_CONFLICTS = {"trial": {"optimizer", "mapping"}, "optimizer": {"trial", "mapping"}, "mapping": {"trial", "optimizer"}}
 TERM_AFTER = 8
 KILL_AFTER = 20
 
@@ -127,9 +129,8 @@ class JobManager:
             raise ApiError(400, "invalid_job", "Provide a valid job kind and command.")
         with self._lock:
             # Recheck under admission control in case both preflights passed together.
-            conflict = {"trial": "optimizer", "optimizer": "trial"}.get(kind)
-            if conflict and any(j["kind"] == conflict and j["state"] in _ACTIVE for j in self.list()):
-                raise ApiError(409, "resource_busy", "Unity trials and optimizer jobs cannot run together.")
+            if any(j["kind"] in _CONFLICTS.get(kind, ()) and j["state"] in _ACTIVE for j in self.list()):
+                raise ApiError(409, "resource_busy", "Unity trials, mapping runs and optimizer jobs cannot run together.")
             lease = _lock_resource(kind)
             try:
                 stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")

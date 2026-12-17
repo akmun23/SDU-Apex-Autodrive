@@ -107,6 +107,7 @@ class StudioServer(ThreadingHTTPServer):
         from .api.repo import Repository
         from .api.system import System
         from .component_view import ComponentView
+        from .mapping import Mapping
         from .maps import MapCatalog
         from .params import Params
         from .runs import Runs
@@ -128,6 +129,7 @@ class StudioServer(ThreadingHTTPServer):
             self.system = System(self.repository.root, self.workspace)
             self.params = Params(self.repository.root, self.workspace)
             self.sim = Sim(self)
+            self.mapping = Mapping(self)
             self.suites = Suites(self)
             self.router = Router()
             register_all(self.router)

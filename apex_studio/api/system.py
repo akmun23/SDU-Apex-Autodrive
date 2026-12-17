@@ -24,8 +24,9 @@ IMAGES = {
     "competition": "sdu-apex-autodrive:competition",
     "simulator_practice": "autodriveecosystem/autodrive_roboracer_sim@sha256:b4bbda41fdb1da7a2eadba4350ed3a0cb5020e7eb783454e78399ef5852dbd76",
     "simulator_iros": "autodriveecosystem/autodrive_roboracer_sim@sha256:749fbef07942109d18497cbcf6ffe9452e06ae487f2bfc915e92440bc4b4663d",
+    "simulator_icra": "autodriveecosystem/autodrive_roboracer_sim:2026-icra-compete",
 }
-REQUIRED_CHECKS = {"python", "packages", "casadi", "docker", "dev", "simulator_practice", "simulator_iros", "power"}
+REQUIRED_CHECKS = {"python", "packages", "casadi", "docker", "dev", "simulator_practice", "simulator_iros", "simulator_icra", "power"}
 
 
 def _command(argv: list[str], timeout: float = 2) -> str:
@@ -162,6 +163,7 @@ class System:
             ("competition", "Competition image", "Build the competition Docker image."),
             ("simulator_practice", "Practice simulator image", "Load the practice simulator Docker image."),
             ("simulator_iros", "IROS simulator image", "Load the IROS simulator Docker image."),
+            ("simulator_icra", "ICRA simulator image", "Load the ICRA simulator Docker image."),
         ):
             present = docker["images"][id_]
             if not docker["available"]:

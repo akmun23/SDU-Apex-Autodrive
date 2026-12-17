@@ -43,6 +43,7 @@ also carries the Studio packages). `--port` chooses the first port to try, `--wo
 |---|---|
 | Overview | See host readiness (Python, packages, CasADi, Docker images, power profile, GPU), the Practice best lap against its reference, the latest runs, and start the common tasks. |
 | Simulator | Plan and start a Unity batchmode trial: track, laps, raceline, controller overlay, wall timeout and the advanced runtime options. A pre-flight list shows what blocks a launch. Progress, stages, the live lap table and the log follow the job. |
+| Mapping | Map the IROS or ICRA simulator track: Studio runs one Follow the Gap lap with SLAM, shows distance, laps, collisions and grid size live, then tidies the grid and adds it to Maps & lines. |
 | Optimizer | Set a time budget and search from a map or replay a witness. Inspect solver progress, verified lap times and wall clearance. |
 | Runs | Open a recorded run: laps, tracking error, solver and localization quality, the driven path over the map, the ROS bag topics and a time-synchronised replay. Compare runs and open the generated report. |
 | Maps & lines | Add a map (PNG or PGM with its ROS YAML) or a raceline CSV from your files, and remove what you added. Inspect every map and raceline: corners, straights, sectors, speed, curvature and acceleration profiles, and the difference between two lines. |
@@ -66,6 +67,7 @@ before storing it; recordings stay where the trial wrote them.
 | `maps/` | ROS map pairs: one `.pgm` and the `.yaml` whose `image:` names it. *Add map* stores a PNG or PGM as the eight-bit PGM the optimizer reads and rewrites `image:` to match. |
 | `racelines/accepted/`, `racelines/candidates/` | Raceline CSVs imported with *Add raceline*. Choosing *Accepted* is not evidence that a line qualifies. |
 | `overlays/` | MPC parameter overlays written by the Controller page, in the format `tools/sim/run_trial.sh` validates. |
+| `mapping/` | One folder per mapping run: the grid (`map.pgm`, `map.yaml`), report, status, logs, bag and the tidied copy. |
 | `optimizer-searches/` | Private search folders with a frozen map, optional input witness, `studio.json` settings and an `output/` directory for logs and witnesses. |
 | `jobs/` | One record and one log per job. |
 | `replays/`, `reports/` | Recordings and reports you want to keep beside the other data. |
@@ -85,9 +87,17 @@ repository maps and racelines are read-only.
 
 A trial runs `tools/sim/run_trial.sh` in batchmode. Studio starts it as a job, follows the logs and
 the recorder to show the current stage, and opens the run when it finishes. Only one trial or Docker
-analysis owns the simulator at a time. Studio prevents optimizer jobs and Unity trials from running together.
+analysis or mapping run owns the simulator at a time. Studio prevents optimizer jobs, mapping runs and Unity trials from running together. The Simulator offers Practice, Competition (IROS) and ICRA 2026.
 Trials require the `performance` power profile and a passing pre-flight check. Studio copies any
 chosen overlay into the run's inputs to record exactly which parameters it used.
+
+## Mapping
+
+The Mapping page runs `tools/mapping/run_mapping.sh` for the IROS or ICRA track as a job. The run folder
+under `mapping/` receives the grid, so a repository map is never overwritten. When the lap completes
+without a collision, *Add to Maps & lines* runs `tools/mapping/tidy_map.py` and stores the tidied pair
+as a workspace map. Choose it in the Optimizer to search racelines on the new track. A run that collides,
+stalls or times out keeps its logs and partial grid and offers no map.
 
 ## Optimizer
 

@@ -2,6 +2,8 @@ export const nav = [
   { id: 'home', group: 'Overview', label: 'Overview', icon: 'overview', path: '/' },
   { id: 'sim', group: 'Run', label: 'Simulator', icon: 'play', path: '/sim',
     quick: { title: 'Run a Unity batch trial', text: 'Drive laps in batchmode and record a bag.' } },
+  { id: 'mapping', group: 'Run', label: 'Mapping', icon: 'map', path: '/mapping',
+    quick: { title: 'Map a simulator track', text: 'Drive a mapping lap and add the grid to Maps & lines.' } },
   { id: 'optimizer', group: 'Run', label: 'Optimizer', icon: 'route', path: '/optimizer',
     quick: { title: 'Start the raceline optimizer', text: 'Search for faster laps from a map or replay a witness.' } },
   { id: 'runs', group: 'Inspect', label: 'Runs', icon: 'activity', path: '/runs',

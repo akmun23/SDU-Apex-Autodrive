@@ -74,6 +74,6 @@ def test_docker_probe_uses_local_image_inventory(monkeypatch):
     assert system.probe_docker() == {
         "available": True, "version": "28.1",
         "containers": [{"name": "controller", "image": "sdu-apex-autodrive:dev", "status": "Up 1 minute"}],
-        "images": {"dev": True, "competition": False, "simulator_practice": False, "simulator_iros": True},
+        "images": {"dev": True, "competition": False, "simulator_practice": False, "simulator_iros": True, "simulator_icra": False},
     }
     assert [argv[1] for argv in calls] == ["version", "ps", "image"]

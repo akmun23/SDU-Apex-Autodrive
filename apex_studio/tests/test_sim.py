@@ -53,7 +53,7 @@ def wait_for(condition):
 
 
 def checks(**overrides):
-    names = ("docker", "dev", "simulator_practice", "simulator_iros", "power")
+    names = ("docker", "dev", "simulator_practice", "simulator_iros", "simulator_icra", "power")
     return [{"id": name, "label": name.title(), "status": "ok", "detail": "fine", "hint": "inherited hint", **overrides.get(name, {})}
             for name in names]
 
@@ -205,7 +205,7 @@ def test_raceline_of_the_other_track_is_refused(app, tmp_path):
 
 def test_options_list_tracks_racelines_and_only_valid_overlays(app):
     options = app.sim.options("practice")
-    assert [track["id"] for track in options["tracks"]] == ["practice", "competition"]
+    assert [track["id"] for track in options["tracks"]] == ["practice", "competition", "icra"]
     assert options["tracks"][0]["reference_lap_s"] == pytest.approx(4.800224) and options["tracks"][1]["reference_lap_s"] is None
     assert options["laps"] == {"min": 2, "default": 6, "scored_run": 11, "max": 50}
     assert {"practice", "workspace-racelines-candidates-candidate_a"} <= {item["id"] for item in options["racelines"]}
@@ -228,6 +228,7 @@ def test_preflight_names_each_blocker_with_its_fix(app, monkeypatch, tmp_path):
     assert "powerprofilesctl set performance" in problems["power"]["hint"] and problems["power"]["detail"] == "balanced"
     assert problems["containers"]["detail"] == "old_controller"
     assert app.sim.preflight("competition")["checks"][2]["id"] == "simulator_iros"
+    assert app.sim.preflight("icra")["checks"][2]["id"] == "simulator_icra"
     with pytest.raises(ApiError) as error:
         app.sim.preflight("monza")
     assert error.value.code == "invalid_track"

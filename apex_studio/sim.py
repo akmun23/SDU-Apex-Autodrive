@@ -27,6 +27,7 @@ from .runs import REPORT, watcher_summary
 TRACKS = {
     "practice": {"label": "Practice", "image": "simulator_practice"},
     "competition": {"label": "Competition", "image": "simulator_iros"},
+    "icra": {"label": "ICRA 2026", "image": "simulator_icra"},
 }
 LAPS = {"min": 2, "default": 6, "scored_run": 11, "max": 50}
 WALL_TIMEOUT_S = {"min": 60, "default": 240, "max": 3600}
@@ -190,7 +191,7 @@ class Sim:
 
     def preflight(self, track: str) -> dict[str, Any]:
         if track not in TRACKS:
-            raise ApiError(400, "invalid_track", "Choose the Practice or Competition track.")
+            raise ApiError(400, "invalid_track", "Choose a listed track.")
         snapshot = self.app.system.snapshot()
         known = {check["id"]: check for check in snapshot["checks"]}
 
@@ -201,7 +202,7 @@ class Sim:
         running = [c["name"] for c in snapshot["docker"]["containers"] if c["status"].startswith("Up")
                    and re.search(r"_controller$|_sim$|^rec_|^sdu_apex_", c["name"])]
         active = {job["kind"] for job in self.app.jobs.list() if job["state"] in ACTIVE}
-        busy = active & {"trial", "analysis-docker"}
+        busy = active & {"trial", "analysis-docker", "mapping"}
         runs = (self.root / "live_runs").resolve()
         writable = os.access(runs if runs.is_dir() else runs.parent, os.W_OK)
         free = shutil.disk_usage(runs if runs.is_dir() else runs.parent).free
@@ -238,7 +239,7 @@ class Sim:
             raise ApiError(400, "unknown_field", f"Unknown field: {sorted(unknown)[0]}.")
         track = body.get("track")
         if not isinstance(track, str) or track not in TRACKS:
-            raise ApiError(400, "invalid_track", "Choose the Practice or Competition track.")
+            raise ApiError(400, "invalid_track", "Choose a listed track.")
         laps = int(_number(body, "total_laps", "Laps", LAPS["min"], LAPS["max"], LAPS["default"], whole=True))
         timeout = int(_number(body, "wall_timeout_s", "Wall timeout", WALL_TIMEOUT_S["min"], WALL_TIMEOUT_S["max"],
                               WALL_TIMEOUT_S["default"], whole=True))

@@ -21,6 +21,13 @@ case "$track" in
   icra) default_map_prefix=/mapping/map ;;
   *) echo "Unknown track: $track (use iros or icra)" >&2; exit 2 ;;
 esac
+# The simulator, bridge and ROS topics are one shared domain: a mapping run and a
+# trial must never overlap.
+exec {trial_lock_fd}>"${TMPDIR:-/tmp}/sdu_apex_trial.lock"
+if ! flock -n "$trial_lock_fd"; then
+  echo "Another trial or mapping run already owns the simulator/ROS domain" >&2
+  exit 73
+fi
 image="${SDU_APEX_MAPPING_IMAGE:-sdu-apex-autodrive:mapping}"
 container="${SDU_APEX_MAPPING_CONTAINER:-sdu_apex_autodrive_mapping}"
 simulator="${SDU_APEX_SIM_CONTAINER:-sdu_apex_sim_${track}}"

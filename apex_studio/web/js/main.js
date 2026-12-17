@@ -3,6 +3,7 @@ import { shell } from './shell.js';
 
 route('/', () => import('./pages/home.js'));
 route('/sim', () => import('./pages/sim.js'));
+route('/mapping', () => import('./pages/mapping.js'));
 route('/optimizer', () => import('./pages/optimizer.js'));
 route('/runs', () => import('./pages/runs/list.js'));
 route('/runs/compare', () => import('./pages/runs/compare.js'));

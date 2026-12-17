@@ -24,7 +24,7 @@ from .paths import ApiError, IMAGE_LIMIT, display_path, open_file, read_bounded,
 from .raceline_analysis import analyze, compare
 from .telemetry import columns, number
 
-TRACKS = ("practice", "competition")
+TRACKS = ("practice", "competition", "icra")
 MAP_NAMES = {"icra": "ICRA 2026"}  # repository maps whose capitals capitalize() would lose
 MAX_CSV = 16 << 20
 MAX_POINTS = 100_000

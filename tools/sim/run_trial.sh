@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Supervised closed-loop MPC trial against the Unity simulator.
 #
-#   tools/sim/run_trial.sh {practice|competition} RUN_ID
+#   tools/sim/run_trial.sh {practice|competition|icra} RUN_ID
 #
 # The controller is built from the bind-mounted working tree inside the
 # development image, so every run exercises the current source. Results are
@@ -20,7 +20,7 @@ repo_root="$(cd -- "$(dirname -- "$0")/../.." && pwd)"
 cd "$repo_root"
 source tools/docker_env.sh
 if [[ $# -ne 2 ]]; then
-  echo "Usage: run_trial.sh {practice|competition} RUN_ID" >&2
+  echo "Usage: run_trial.sh {practice|competition|icra} RUN_ID" >&2
   exit 2
 fi
 track="$1"
@@ -45,6 +45,15 @@ case "$track" in
     initial_pose='{"x":-0.4476,"y":-3.7823,"yaw":-1.5471}'
     min_lap_distance_m=25
     ;;
+  icra)
+    map=f1tenth_planning/maps/icra.yaml
+    trajectory=${SDU_APEX_TRIAL_TRAJECTORY_FILE:-f1tenth_planning/trajectories/icra/raceline.csv}
+    mpc_config=f1tenth_mpc/config/mpc_competition.yaml
+    amcl_config=f1tenth_localization/config/amcl_icra.yaml
+    amcl_overlay=f1tenth_localization/config/amcl_icra.yaml
+    initial_pose='{"x":0.0,"y":0.0,"yaw":-1.5708779766}'
+    min_lap_distance_m=25
+    ;;
   *) echo "Unknown track: $track" >&2; exit 2 ;;
 esac
 # The hardware is compute constrained: trials never run on a throttled profile.
@@ -54,11 +63,11 @@ if command -v powerprofilesctl >/dev/null &&
   exit 2
 fi
 # An experiment overlay replaces the track's AMCL overlay. It must be a complete overlay
-# (for the competition track it includes the amcl_iros.yaml spawn prior).
+# (for the competition and icra tracks it includes the track's spawn prior).
 if [[ -n "${SDU_APEX_TRIAL_AMCL_OVERLAY:-}" ]]; then
   [[ -f "$SDU_APEX_TRIAL_AMCL_OVERLAY" ]] || { echo 'Missing AMCL experiment overlay' >&2; exit 2; }
   amcl_overlay="$SDU_APEX_TRIAL_AMCL_OVERLAY"
-  [[ "$track" == competition ]] && amcl_config="$amcl_overlay"
+  [[ "$track" != practice ]] && amcl_config="$amcl_overlay"
 fi
 # This profile belongs to the trial supervisor, which owns all three containers.
 # Reserve complete physical cores; never assume this numbering on another host.
@@ -181,9 +190,9 @@ PY
   printf 'power_profile=%s\n' "$(powerprofilesctl get 2>/dev/null || echo unavailable)"
   env | sort | rg '^(OMP_|GOMP_)' || true
 } > "$run_dir/cpu_isolation.txt"
-# The manifest records the simulator image the run actually uses: the IROS
-# digest for the competition track, the practice digest otherwise.
+# The manifest records the simulator image the run actually uses.
 case "$track" in
+  icra) manifest_sim_image='autodriveecosystem/autodrive_roboracer_sim:2026-icra-compete' ;;
   competition) manifest_sim_image='autodriveecosystem/autodrive_roboracer_sim@sha256:749fbef07942109d18497cbcf6ffe9452e06ae487f2bfc915e92440bc4b4663d' ;;
   practice) manifest_sim_image='autodriveecosystem/autodrive_roboracer_sim@sha256:b4bbda41fdb1da7a2eadba4350ed3a0cb5020e7eb783454e78399ef5852dbd76' ;;
 esac
@@ -264,8 +273,10 @@ fi
 python3 tools/sim/monitor_trial_host.py "${monitor_args[@]}" "$run_dir/host_scheduler.jsonl" \
   >"$run_dir/host_scheduler.log" 2>&1 &
 host_monitor_job=$!
-sim_track=practice
-[[ "$track" == competition ]] && sim_track=iros
+case "$track" in
+  competition) sim_track=iros ;;
+  *) sim_track="$track" ;;
+esac
 env SDU_APEX_SIM_TRACK="$sim_track" SDU_APEX_SIM_MODE=batchmode \
   SDU_APEX_SIM_CONTAINER="$simulator" SDU_APEX_SIM_CPUSET_CPUS="${SDU_APEX_SIM_CPUSET_CPUS:-12-15}" \
   tools/sim/start_simulator.sh >"$run_dir/simulator.log" 2>&1 &

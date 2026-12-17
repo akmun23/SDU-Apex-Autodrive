@@ -1,0 +1,12 @@
+gpu_amcl_cpp:
+  ros__parameters:
+    # Mapping uses the sensor-odometry rear-axle origin, which is where the car
+    # spawns. The initial yaw is the first permitted IMU orientation of the
+    # ICRA mapping run, not a simulator world-pose input.
+    global_start_anchor_x_m: 0.0
+    global_start_anchor_y_m: 0.0
+    global_start_anchor_yaw_rad: -1.5708779766
+    initial_pose_x: 0.0
+    initial_pose_y: 0.0
+    initial_pose_a: -1.5708779766
+    global_heading_trajectory_rel_path: trajectories/icra/raceline.csv

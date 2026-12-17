@@ -18,7 +18,8 @@ export const referenceDelta = (run) => Number.isFinite(run.best_lap_s) && Number
   ? run.best_lap_s - run.reference.lap_time_s : null;
 export const deltaTone = (value) => value > 0 ? 'warn' : value < 0 ? 'ok' : 'neutral';
 export const short = (sha) => sha ? sha.replace(/^sha256:/, '').slice(0, 8) : '—';
-export const trackName = (name) => name ? name[0].toUpperCase() + name.slice(1) : '—';
+const TRACK_NAMES = { icra: 'ICRA 2026' };
+export const trackName = (name) => name ? TRACK_NAMES[name] ?? name[0].toUpperCase() + name.slice(1) : '—';
 
 export function byteSize(bytes) {
   if (!Number.isFinite(bytes)) return '—';

@@ -11,7 +11,7 @@ from typing import BinaryIO, Iterator
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_WORKSPACE = REPO / "studio-data"
 OPTIMIZER_DIR = "optimizer-searches"
-WORKSPACE_DIRS = ("maps", "racelines/accepted", "racelines/candidates", "jobs", "replays", "reports", "overlays", OPTIMIZER_DIR)
+WORKSPACE_DIRS = ("maps", "racelines/accepted", "racelines/candidates", "jobs", "replays", "reports", "overlays", "mapping", OPTIMIZER_DIR)
 TEXT_LIMIT = 1024 * 1024
 IMAGE_LIMIT = 16 * 1024 * 1024
 
