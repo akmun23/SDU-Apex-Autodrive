@@ -20,7 +20,7 @@ The development controller selects its profile from the map filename: Practice u
 | Competition | [mpc_competition.yaml](../f1tenth_mpc/config/mpc_competition.yaml) | [raceline.csv](../f1tenth_planning/trajectories/competition/raceline.csv) |
 | ICRA 2026 | [mpc_competition.yaml](../f1tenth_mpc/config/mpc_competition.yaml) | [raceline.csv](../f1tenth_planning/trajectories/icra/raceline.csv) |
 
-ICRA localizes with [amcl_icra.yaml](../f1tenth_localization/config/amcl_icra.yaml), which anchors AMCL at the spawn in the mapped frame. Its reference is an optimizer witness exported with `optimizer_export.py`: a 9.399 s line that drove six laps at 9.30–9.34 s without a collision.
+ICRA localizes with [amcl_icra.yaml](../f1tenth_localization/config/amcl_icra.yaml), which anchors AMCL at the spawn in the mapped frame. Its reference is an optimizer witness exported with `optimizer_export.py`: an 8.583 s line (verified, +0.89 mm clearance) that drove ten scored laps at 8.596–8.650 s, 86.24 s in total, without a collision.
 
 The runner builds inside the development image and starts the controller,
 recorder, Unity and watcher. It writes an ignored directory named after `RUN_ID`
