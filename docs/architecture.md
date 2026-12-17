@@ -84,8 +84,8 @@ for offline analysis or stopping, not control. The typed plant state is generate
 from team odometry, not ground truth.
 
 ```bash
-python3 tools/verify_runtime_topic_policy.py
-python3 tools/verify_runtime_topic_policy.py --live
+python3 sdu_apex_autodrive/verify_runtime_topic_policy.py
+python3 sdu_apex_autodrive/verify_runtime_topic_policy.py --live
 ```
 
 ## Bridge timing

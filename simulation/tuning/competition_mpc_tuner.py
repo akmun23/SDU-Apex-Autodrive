@@ -32,7 +32,6 @@ UNITY = "sdu_apex_sim_iros_gui"
 DEFAULT_IMAGE = "sdu-apex-autodrive:competition"
 UNITY_IMAGE = "autodriveecosystem/autodrive_roboracer_sim@sha256:749fbef07942109d18497cbcf6ffe9452e06ae487f2bfc915e92440bc4b4663d"
 LABEL = "sdu.apex.tuner.session"
-DEST_CONFIG = "/workspace/install/share/f1tenth_mpc/config/mpc_competition.yaml"
 
 # Display only objective and optional speed-envelope parameters. All other
 # launch/solver parameters stay exactly as in the selected profile file.

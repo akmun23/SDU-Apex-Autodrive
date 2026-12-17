@@ -7,8 +7,8 @@ import time
 
 import pytest
 
-from apex_studio import jobs
-from apex_studio.paths import ApiError, init_workspace
+from apex_studio.core import jobs
+from apex_studio.core.paths import ApiError, init_workspace
 
 
 @pytest.fixture
@@ -128,7 +128,7 @@ def test_job_survives_studio_process_exit(manager):
     workspace = manager.directory.parent
     script = """import json, sys
 from pathlib import Path
-from apex_studio.jobs import JobManager
+from apex_studio.core.jobs import JobManager
 workspace = Path(sys.argv[1])
 job = JobManager(workspace).start(
     "test", "Detached", [sys.executable, "-u", "-c", "import time; print('ready'); time.sleep(60)"], workspace,

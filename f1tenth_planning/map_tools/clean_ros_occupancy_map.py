@@ -30,8 +30,8 @@ import numpy as np
 import yaml
 from scipy import ndimage
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "raceline_optimizer"))
-from ros_map_io import MAX_YAML, decode_pgm, read_ros_yaml  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from raceline_optimizer.track.ros_map_io import MAX_YAML, decode_pgm, read_ros_yaml  # noqa: E402
 
 CLASSES = {"wall": 0, "unknown": 205, "free": 254}
 # Highest three-decimal threshold under the probability of an unknown pixel, (255 - 205) / 255.

@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import os
 import pytest
-from apex_studio.maps import MapCatalog
-from apex_studio.paths import ApiError, init_workspace, open_file, safe_join
+from apex_studio.maps.catalog import MapCatalog
+from apex_studio.core.paths import ApiError, init_workspace, open_file, safe_join
 
 
 def test_relative_paths_and_link_boundaries(tmp_path):

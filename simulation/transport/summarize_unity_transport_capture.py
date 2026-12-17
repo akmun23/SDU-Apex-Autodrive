@@ -52,7 +52,7 @@ def report_gpu(out: Path):
     if not rows:
         print("gpu: no samples")
         return
-    util, mem, sm, memclk, power, temp = (list(c) for c in zip(*rows))
+    util, _, sm, _, power, temp = (list(c) for c in zip(*rows))
     print(f"GPU  util mean {statistics.mean(util):.0f}% max {max(util):.0f}%  sm clock mean {statistics.mean(sm):.0f} MHz "
           f"min {min(sm):.0f}  power mean {statistics.mean(power):.0f} W  temp max {max(temp):.0f} C")
 

@@ -7,11 +7,10 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from apex_studio import mapping
-from apex_studio.api import register_all
-from apex_studio.maps import MapCatalog
-from apex_studio.paths import REPO, ApiError, init_workspace
-from apex_studio.server import Router
+from apex_studio.sim import mapping
+from apex_studio.maps.catalog import MapCatalog
+from apex_studio.core.paths import REPO, ApiError, init_workspace
+from apex_studio.core.server import register_all, Router
 from apex_studio.tests.test_server import local_request
 from apex_studio.tests.test_sim import FakeJobs, checks
 
@@ -34,7 +33,7 @@ def app(tmp_path, monkeypatch):
         workspace=tmp_path, maps=MapCatalog(REPO, tmp_path), jobs=FakeJobs(tmp_path / "jobs"),
         repository=SimpleNamespace(root=REPO), system=system, router=router, server_port=8700, token="fixture", state=state)
     namespace.mapping = mapping.Mapping(namespace)
-    monkeypatch.setattr(mapping, "_trial_lock_free", lambda: True)
+    monkeypatch.setattr(mapping, "trial_lock_free", lambda: True)
     monkeypatch.setattr(mapping, "shutil", Mock(wraps=mapping.shutil, disk_usage=lambda _: SimpleNamespace(free=12 << 30)))
     return namespace
 

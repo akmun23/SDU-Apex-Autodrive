@@ -13,10 +13,10 @@ import threading
 import webbrowser
 from pathlib import Path
 
-from .api.system import REQUIRED_CHECKS, System
-from .paths import DEFAULT_WORKSPACE, REPO
-from .server import WEB, StudioServer
-from .sim import select_docker_host
+from apex_studio.core.system import REQUIRED_CHECKS, System
+from apex_studio.core.paths import DEFAULT_WORKSPACE, REPO
+from apex_studio.core.server import WEB, StudioServer
+from apex_studio.sim.trials import select_docker_host
 
 
 WINDOW_PROBE = "import gi; gi.require_version('Gtk', '3.0'); gi.require_version('WebKit2', '4.1')"

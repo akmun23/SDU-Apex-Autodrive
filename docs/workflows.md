@@ -63,8 +63,8 @@ Use **Runs → Analyze** in Studio, or source the matching ROS workspace and run
 
 ```bash
 run_dir=live_runs/RUN_ID
-python3 analysis/trials/summarize_trial.py "$run_dir" --keep-export "$run_dir/analysis"
-python3 analysis/trials/analyze_trial_rosbag.py "$run_dir/run"
+python3 apex_studio/analysis/summarize_trial.py "$run_dir" --keep-export "$run_dir/analysis"
+python3 apex_studio/analysis/analyze_trial_rosbag.py "$run_dir/run"
 ```
 
 Studio uses the exact local controller image in the run manifest. Analysis can
@@ -102,7 +102,7 @@ count. For headless search:
 
 ```bash
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
-python raceline_optimizer/optimizer_literal_cold.py \
+python -m raceline_optimizer.search.literal_cold \
   --map f1tenth_planning/maps/practice.yaml --direction clockwise \
   --output-dir practice-native-run-01 --budget-s 600 --workers 4
 ```
@@ -119,7 +119,7 @@ exportable witnesses.
 Use **Export raceline** in Studio, or reprove the [optimizer](#optimizer) NPZ from the command line:
 
 ```bash
-python raceline_optimizer/optimizer_export.py \
+python -m raceline_optimizer.export \
   --map f1tenth_planning/maps/practice.yaml --direction clockwise \
   --witness practice-native-run-01/actual-witness.npz \
   --native-cache practice-native-run-01/native-cache --output practice.csv

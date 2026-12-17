@@ -1,9 +1,8 @@
 from types import SimpleNamespace
 import numpy as np
+import pytest
 
-import optimizer_phase_search as phases
-
-
+from raceline_optimizer.search import phase_search as phases
 def proof(clock=24, marker=0):
     return {'trace':np.full((clock+1,21),marker,dtype=float),
             'lap_s':.001*clock,'extra_mm':.2,
@@ -82,7 +81,7 @@ def test_dynamic_margin_lane_stays_active_when_speed_wins_then_archives_old_cloc
     monkeypatch.setattr(phases,'projection',lambda q,*a,**k:(q,dict(
         solver='target local residual' if lane.active else 'bounded local stall',
         last_defect=0. if lane.active else .1)))
-    monkeypatch.setattr(phases,'_fixture',lambda q,N,*a:original if sum(N)==24 else faster)
+    monkeypatch.setattr(phases,'fixture_like',lambda q,N,*a:original if sum(N)==24 else faster)
     def prove(w,*a,**k):
         if w is faster:return faster,proof(23,1)
         if family=='regional-tail':
@@ -90,7 +89,7 @@ def test_dynamic_margin_lane_stays_active_when_speed_wins_then_archives_old_cloc
             np.testing.assert_array_equal(k['wall_guide_by_hold'],phases.tail_margin_guide(original.ticks,base,2.8))
         p=proof(24,2);p['extra_mm']=1.
         return original,p
-    monkeypatch.setattr(phases,'_prove',prove)
+    monkeypatch.setattr(phases,'prove_witness',prove)
     def speed(w,p):
         clock[0]=23
         promoted.append(w)

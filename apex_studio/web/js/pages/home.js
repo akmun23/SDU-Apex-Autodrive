@@ -7,7 +7,7 @@ import { toast } from '../core/toast.js';
 import { nav } from '../nav.js';
 import { badge, button, card, checklist, empty, kpi, skeleton, statusdot } from '../ui/primitives.js';
 import { table } from '../ui/table.js';
-import { componentCard, componentGroups } from './repo-parts.js';
+import { componentCard, componentGroups } from './repo/parts.js';
 import { latestRuns } from './runs/list.js';
 
 function hostTiles(system) {

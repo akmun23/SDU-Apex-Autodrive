@@ -1,14 +1,11 @@
 """Small deterministic tests without building or running the native solver."""
 from contextlib import nullcontext
 import json
-from pathlib import Path
-import sys
 from types import SimpleNamespace
 import numpy as np
 import pytest
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-import optimizer_literal_cold as runner
+from raceline_optimizer.search import literal_cold as runner
 
 
 def test_setup_error_still_has_final_status(tmp_path,monkeypatch):
@@ -25,7 +22,7 @@ def test_setup_error_still_has_final_status(tmp_path,monkeypatch):
 
 
 def test_direct_draft_resumes_via_cli_only_after_exact_parent_and_schedule(tmp_path,monkeypatch):
-    from optimizer_pending_candidate import direct_draft_spec,load_draft,save_draft
+    from raceline_optimizer.search.drafts import direct_draft_spec,load_draft,save_draft
 
     x=np.zeros((21,21));x[:,3]=.8;x[-1,2]=-2*np.pi
     parent=runner.make_fixture([239]*19+[243],[[0.,.03]]*20,x,winding=-1,map_sha256='a'*64,
@@ -163,9 +160,8 @@ def test_same_clock_prefers_wider_verified_line():
 
 
 def test_direct_sidecar_rearms_from_current_verified_parent(tmp_path, monkeypatch):
-    from optimizer_portfolio_lane import LaneTerminal
-    import optimizer_portfolio_lane
-
+    from raceline_optimizer.proposals.portfolio_lane import LaneTerminal
+    from raceline_optimizer.proposals import portfolio_lane
     x = np.zeros((21, 21))
     x[:, 3], x[-1, 2] = .8, -2*np.pi
     w = runner.make_fixture((245,)*19 + (235,), [[0., .03]]*20, x, winding=-1,
@@ -218,7 +214,7 @@ def test_direct_sidecar_rearms_from_current_verified_parent(tmp_path, monkeypatc
         observe(129, 99.*runner.TOL, .051)
         raise TimeoutError()
 
-    monkeypatch.setattr(optimizer_portfolio_lane, 'PortfolioLane', Lane)
+    monkeypatch.setattr(portfolio_lane, 'PortfolioLane', Lane)
     monkeypatch.setattr(runner, 'prepare_authority', lambda *_a, **_kw: authority)
     monkeypatch.setattr(runner, 'NativeOrbit', lambda *_: SimpleNamespace(digest='c'*64, library='none', prove=prove))
     monkeypatch.setattr(runner.tire_seed, 'limits', lambda *_: None)

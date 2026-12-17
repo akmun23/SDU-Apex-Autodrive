@@ -27,9 +27,7 @@ builds, tests and benchmark replay.
 | Search, resume or export a raceline | [raceline_optimizer](raceline_optimizer/) |
 | Run a Unity trial or record a map | [simulation](simulation/) |
 | Build, deploy or record the competition runtime | [docker](docker/) |
-| Analyze a recorded run | [analysis/trials](analysis/trials/) |
-| Studio pages or API | [apex_studio](apex_studio/) |
-| End-to-end CLI checks | [tests/workflows](tests/workflows/) |
+| Studio pages or API, and recorded-run analysis | [apex_studio](apex_studio/) |
 | Vendor model reference and provenance | [reference](reference/) |
 
 Verified optimizer NPZs and controller raceline CSVs serve different purposes.

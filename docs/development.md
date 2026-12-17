@@ -24,9 +24,9 @@ From the repository root, activate the [optimizer environment](workflows.md#star
 and run the Python and Node.js checks.
 
 ```bash
-python -m pytest raceline_optimizer/tests apex_studio/tests tests/workflows
+python -m pytest raceline_optimizer/tests apex_studio/tests f1tenth_planning/test sdu_apex_autodrive/test docs
 node --test apex_studio/web/tests/*.test.mjs
-python3 tools/verify_runtime_topic_policy.py
+python3 sdu_apex_autodrive/verify_runtime_topic_policy.py
 ```
 
 The [CI workflow](../.github/workflows/ci.yml) runs the CPU build, optimizer
@@ -41,7 +41,7 @@ cmake --build build/f1tenth_mpc --target mpc_export_case mpc_sqp_bench mpc_qp_ch
 ```
 
 Set `capture_source_benchmark: true` in a trial's MPC YAML overlay, then decode
-the recorded run using `analysis/trials/summarize_trial.py RUN --keep-export RUN/analysis`.
+the recorded run using `apex_studio/analysis/summarize_trial.py RUN --keep-export RUN/analysis`.
 Use the emitted diagnostic rows to export frozen problems:
 
 ```bash
@@ -80,12 +80,12 @@ weights on [Unity trials](workflows.md#run-a-closed-loop-trial).
 ## State-error replay
 
 For frozen odometry comparisons, build `unity_source_plant_eval`
-and use [compare_mpc_state_to_recorded_truth.py](../analysis/trials/compare_mpc_state_to_recorded_truth.py) with the
+and use [compare_mpc_state_to_recorded_truth.py](../apex_studio/analysis/compare_mpc_state_to_recorded_truth.py) with the
 reference, map, fitted world-to-map transform and plant library. For the IROS estimator gate, run two separate 11-lap batch trials, then score
 ten flying laps each. Export `RUN/analysis` before scoring:
 
 ```bash
-python3 analysis/trials/compare_mpc_state_to_recorded_truth.py RUN1 RUN2 \
+python3 apex_studio/analysis/compare_mpc_state_to_recorded_truth.py RUN1 RUN2 \
   --trajectory f1tenth_planning/trajectories/competition/raceline.csv \
   --hairpin-gate --output /tmp/iros-hairpin-gate.json
 ```
@@ -94,6 +94,6 @@ The scorer applies the configured 14–20.5 m window and clearance criteria; use
 the report to distinguish a failed check from missing lap or state evidence.
 
 For a SQLite trial, export `RUN/analysis` with `summarize_trial.py`, then run
-[inspect_sqlite_state_gaps.py](../analysis/trials/inspect_sqlite_state_gaps.py)
+[inspect_sqlite_state_gaps.py](../apex_studio/analysis/inspect_sqlite_state_gaps.py)
 with `RUN` to compare recorded state receipts with what MPC consumed. This
 inspector does not accept MCAP; use the standard trial report for MCAP.

@@ -2,7 +2,7 @@ import os
 import time
 
 import pytest
-from optimizer_portfolio_lane import PortfolioLane
+from raceline_optimizer.proposals.portfolio_lane import PortfolioLane
 
 
 def _result(request, sink):
