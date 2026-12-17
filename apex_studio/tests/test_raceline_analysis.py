@@ -6,9 +6,9 @@ import math
 import numpy as np
 import pytest
 
-from apex_studio.maps import MapCatalog
-from apex_studio.paths import init_workspace
-from apex_studio.raceline_analysis import THRESHOLDS
+from apex_studio.maps.catalog import MapCatalog
+from apex_studio.core.paths import init_workspace
+from apex_studio.maps.raceline_analysis import THRESHOLDS
 
 HEADER = "# s_m,x_m,y_m,psi_rad,kappa_radpm,body_forward_speed_mps"
 

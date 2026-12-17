@@ -25,6 +25,7 @@ setup(
         ),
     ],
     install_requires=["setuptools"],
+    tests_require=["pytest"],
     zip_safe=True,
     maintainer="Aksel Munksgaard-Ottosen",
     maintainer_email="akmun23@student.sdu.dk",

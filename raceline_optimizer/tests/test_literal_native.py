@@ -4,8 +4,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from optimizer_literal_kernel import LiteralPrefixKernel
-from optimizer_native_orbit import NativeOrbit
+from raceline_optimizer.search.shooting import LiteralPrefixKernel
+from raceline_optimizer.verify.native import NativeOrbit
 
 
 @pytest.fixture(scope="module")

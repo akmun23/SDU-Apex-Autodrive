@@ -5,14 +5,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from apex_studio import suites
-from apex_studio.api import register_all
-from apex_studio.paths import REPO, ApiError
-from apex_studio.server import Router
-from apex_studio.suites import Suites
+from apex_studio.repo import suites
+from apex_studio.core.paths import REPO, ApiError
+from apex_studio.core.server import register_all, Router
+from apex_studio.repo.suites import Suites
 
-PYTEST_LOG = "........\n=== 159 passed, 1 deselected in 5.10s ===\n"
-FAILED_LOG = "FAILED a.py::t\n1 failed, 30 passed, 2 skipped in 0.41s\n"
 NODE_LOG = "ℹ tests 32\nℹ suites 0\nℹ pass 31\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\n"
 
 
@@ -57,9 +54,9 @@ def app(tmp_path):
 def test_every_suite_points_at_existing_files(app):
     for suite in app.suites._all():
         for part in suite.argv:
-            if part.startswith(("apex_studio/", "tools/", "raceline_optimizer/")):
+            if part.startswith(("apex_studio/", "sdu_apex_autodrive/", "f1tenth_planning/", "docs", "raceline_optimizer/")):
                 assert (REPO / part).exists(), (suite.id, part)
-    assert {suite.id for suite in app.suites._all()} == {"studio-py", "studio-js", "optimizer", "tools", "topic-policy"}
+    assert {suite.id for suite in app.suites._all()} == {"studio-py", "studio-js", "optimizer", "workflows", "topic-policy"}
     js = next(suite for suite in app.suites._all() if suite.id == "studio-js")
     assert js.argv == ("node", "--test", "apex_studio/web/tests/studio.test.mjs")
     assert js.command == " ".join(js.argv)

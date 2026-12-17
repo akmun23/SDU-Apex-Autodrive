@@ -9,13 +9,12 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from apex_studio.api import register_all
-from apex_studio.maps import IMPORT_BODY_LIMIT, MapCatalog
-from apex_studio.paths import ApiError, init_workspace
-from apex_studio.server import Router
+from apex_studio.maps.catalog import IMPORT_BODY_LIMIT, MapCatalog
+from apex_studio.core.paths import ApiError, init_workspace
+from apex_studio.core.server import register_all, Router
 from apex_studio.tests.test_raceline_analysis import HEADER, stadium
 from apex_studio.tests.test_server import local_request
-from raceline_optimizer.ros_map_io import decode_pgm, read_ros_yaml
+from raceline_optimizer.track.ros_map_io import decode_pgm, read_ros_yaml
 
 YAML = "image: anything.png\nresolution: 0.1\norigin: [-3.0, -3.0, 0.0]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.25\n"
 
@@ -94,7 +93,7 @@ def test_unknown_fields_and_existing_names_are_refused_without_overwriting(catal
 
 
 def test_a_failed_write_removes_everything_it_staged(catalog, workspace, monkeypatch):
-    monkeypatch.setattr("apex_studio.maps.os.replace", lambda *_: (_ for _ in ()).throw(OSError("disk full")))
+    monkeypatch.setattr("apex_studio.maps.catalog.os.replace", lambda *_: (_ for _ in ()).throw(OSError("disk full")))
     with pytest.raises(OSError):
         catalog.import_map(map_body())
     assert not list((workspace / "maps").iterdir())

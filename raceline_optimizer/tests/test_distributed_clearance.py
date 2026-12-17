@@ -5,9 +5,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from optimizer_clearance_profile import clearance_profile
-import optimizer_native_orbit as native
-from optimizer_variable_shooting import UNIT, residual_vector, wall_rows
+from raceline_optimizer.verify.native import clearance_profile
+from raceline_optimizer.verify import native
+from raceline_optimizer.search.shooting import UNIT, residual_vector, wall_rows
 
 
 XY = np.array([[0, 0], [1, 0], [2, 0], [2, 1], [2, 2],

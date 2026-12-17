@@ -9,13 +9,12 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from apex_studio.api import register_all
-from apex_studio import analysis, runs
-from apex_studio.api.repo import Repository
-from apex_studio.maps import MapCatalog
-from apex_studio.paths import REPO, init_workspace
-from apex_studio.runs import CYCLES, MAX_LINE, REPORT, Runs
-from apex_studio.server import Router, WEB
+from apex_studio.runs import catalog as runs, report as analysis
+from apex_studio.repo.browser import Repository
+from apex_studio.maps.catalog import MapCatalog
+from apex_studio.core.paths import REPO, init_workspace
+from apex_studio.runs.catalog import CYCLES, MAX_LINE, REPORT, Runs
+from apex_studio.core.server import register_all, Router, WEB
 from apex_studio.tests.test_server import local_request
 
 
@@ -127,7 +126,7 @@ def test_analysis_preview_command_busy_image_and_artifact_visibility(app, monkey
     kind, title, command, cwd = app.jobs.start.call_args.args
     assert kind == "analysis-docker" and cwd == REPO and title == "Analyze aborted"
     assert app.jobs.start.call_args.kwargs["links"] == {"run_id": "aborted"}
-    assert "analysis/trials/export_trial_performance_report.py" in command[command.index("-lc") + 1]
+    assert "apex_studio/analysis/export_trial_performance_report.py" in command[command.index("-lc") + 1]
     assert command[command.index("--trajectory") + 1].startswith("/workspace/src/")
     assert command[command.index("--output-csv") + 1] == "/apex-run/" + CYCLES
     for name in (CYCLES, REPORT):
@@ -142,7 +141,7 @@ def test_loopback_serves_run_payloads(app, tmp_path):
     import http.client
     import threading
 
-    from apex_studio.server import StudioServer
+    from apex_studio.core.server import StudioServer
 
     try:
         server = StudioServer(0, tmp_path / "transport", runs_dir=app.runs.directory)

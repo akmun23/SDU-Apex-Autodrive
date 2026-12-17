@@ -11,11 +11,8 @@ log-*
 .pytest_cache
 artifacts
 live_runs
-tools
 # Host workflows are used from the checkout or a /workspace/src bind mount.
-analysis
 simulation
-tests
 docker/competition
 docker/host
 f1tenth_planning/map_tools

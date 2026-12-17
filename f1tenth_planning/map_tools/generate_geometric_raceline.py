@@ -12,18 +12,15 @@ import json
 import math
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
 
+import networkx as nx
 import numpy as np
 import yaml
 
-
-MAP_TRACK_DIR = Path(__file__).resolve().parents[2] / "raceline_optimizer"
-if str(MAP_TRACK_DIR) not in sys.path:
-    sys.path.insert(0, str(MAP_TRACK_DIR))
-
-if TYPE_CHECKING:
-    from map_track import MapGrid, Track
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from centerline import (DEFAULT_WALL_MARGIN_M, Track, footprint_clearance, load_grid,  # noqa: E402
+                        map_to_track, skeleton_cycle, validated_track)
+from raceline_optimizer.track.authority import MapGrid  # noqa: E402
 
 
 STEERING_LIMIT_RAD = 0.523598
@@ -164,11 +161,9 @@ def _signed_direction(xy: np.ndarray) -> str:
 
 
 def _dense_footprint_check(grid: MapGrid, track: Track) -> dict:
-    from map_track import DEFAULT_WALL_MARGIN_M
-
     # Check poses no farther apart than one third of a map cell. Subtract a
     # motion bound between poses (translation plus corner rotation), in addition
-    # to map_track's conservative correction between its footprint probes.
+    # to the conservative correction between the footprint probes of centerline.footprint_clearance.
     ds = min(.02, grid.resolution / 3.)
     count = max(1, int(math.ceil(track.length / ds)))
     query_s = np.arange(count, dtype=float) * (track.length / count)
@@ -180,7 +175,7 @@ def _dense_footprint_check(grid: MapGrid, track: Track) -> dict:
     yaw_step = np.abs((next_heading - heading + math.pi) % (2. * math.pi) - math.pi)
     motion_bound = .5 * (pose_step + .5 * np.max(yaw_step))
     clearance = np.asarray([
-        grid.footprint_clearance(float(x), float(y), float(yaw))
+        footprint_clearance(grid, float(x), float(y), float(yaw))
         for (x, y), yaw in zip(xy, heading)
     ]) - motion_bound
     min_clearance = float(np.min(clearance))
@@ -194,38 +189,36 @@ def _dense_footprint_check(grid: MapGrid, track: Track) -> dict:
         "minimum_signed_footprint_clearance_m": min_clearance,
         "footprint_check_pose_spacing_m": pose_step,
         "footprint_check_poses": count,
-        "footprint_source": "map_track production rear-axle footprint probes; 0.510 x 0.273 m body",
+        "footprint_source": "centerline production rear-axle footprint probes; 0.510 x 0.273 m body",
         "between_pose_motion_bound_m": motion_bound,
     }
 
 
-def _extract_map_track(grid: MapGrid, spacing: float):
-    """Use map_track's normal extraction, then a wall-eroded skeleton fallback."""
-    import map_track
-
+def _extract_centerline(grid: MapGrid, spacing: float):
+    """Use the normal skeleton extraction, then a wall-eroded skeleton fallback."""
     try:
-        return map_track.map_to_track(grid, spacing=spacing), {
-            "method": "map_track.map_to_track",
+        return map_to_track(grid, spacing=spacing), {
+            "method": "centerline.map_to_track",
             "eroded_clearance_threshold_m": None,
         }
     except ValueError as primary_error:
         try:
             # Removing wall-adjacent pixels before skeletonization prevents
             # one-cell gaps and wall tips from joining the medial skeleton.
-            pixels = map_track._skeleton_cycle(
+            pixels = skeleton_cycle(
                 grid.clearance >= ERODED_CENTERLINE_CLEARANCE_M)
             centerline_xy = grid.pixel_to_world(pixels[:, 0], pixels[:, 1])
-            track = map_track._validate_initial_track(
+            track = validated_track(
                 grid, centerline_xy, spacing,
                 f"eroded-free-space skeleton ({ERODED_CENTERLINE_CLEARANCE_M:.2f} m)")
             return track, {
                 "method": "clearance-eroded free-space skeleton",
                 "eroded_clearance_threshold_m": ERODED_CENTERLINE_CLEARANCE_M,
-                "map_track_rejection": str(primary_error),
+                "centerline_rejection": str(primary_error),
             }
-        except (ValueError, map_track.nx.NetworkXException) as fallback_error:
+        except (ValueError, nx.NetworkXException) as fallback_error:
             raise ValueError(
-                "map_track extraction rejected its raw-free-space cycle and the "
+                "centerline extraction rejected its raw-free-space cycle and the "
                 f"{ERODED_CENTERLINE_CLEARANCE_M:.2f} m eroded skeleton failed: "
                 f"{fallback_error}; original: {primary_error}") from fallback_error
 
@@ -262,16 +255,14 @@ def _save_map_plot(grid: MapGrid, track: Track, path: Path, direction: str) -> N
 
 
 def build(args: argparse.Namespace) -> dict:
-    from map_track import MapGrid, Track
-
     yaml_path = args.map.expanduser().resolve()
     config = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
     image_path = Path(config["image"])
     if not image_path.is_absolute():
         image_path = yaml_path.parent / image_path
-    grid = MapGrid.load(image_path, config)
+    grid = load_grid(image_path, config)
     spacing = min(.12, grid.resolution * 2.4)
-    track, extraction = _extract_map_track(grid, spacing)
+    track, extraction = _extract_centerline(grid, spacing)
 
     direction_evidence: dict = {}
     if args.direction == "auto":

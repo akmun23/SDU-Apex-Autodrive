@@ -10,14 +10,13 @@ from unittest.mock import Mock
 
 import pytest
 
-from apex_studio import sim
-from apex_studio.api import register_all
-from apex_studio.api.repo import Repository
-from apex_studio.maps import MapCatalog
-from apex_studio.params import Params
-from apex_studio.paths import REPO, ApiError, init_workspace
-from apex_studio.runs import Runs
-from apex_studio.server import WEB, Router
+from apex_studio.sim import trials as sim
+from apex_studio.repo.browser import Repository
+from apex_studio.maps.catalog import MapCatalog
+from apex_studio.sim.params import Params
+from apex_studio.core.paths import REPO, ApiError, init_workspace
+from apex_studio.runs.catalog import Runs
+from apex_studio.core.server import register_all, Router, WEB
 from apex_studio.tests.test_server import local_request
 
 FIXTURES = Path(__file__).parent / "fixtures/runs"
@@ -79,7 +78,7 @@ def app(tmp_path, monkeypatch):
         workspace=tmp_path, maps=maps, runs=Runs(tmp_path / "live_runs", tmp_path, maps), jobs=FakeJobs(tmp_path / "jobs"),
         repository=Repository(tmp_path), params=Params(tmp_path, tmp_path), system=system, router=router, server_port=8700, token="fixture", web=WEB, state=state)
     namespace.sim = sim.Sim(namespace)
-    monkeypatch.setattr(sim, "_trial_lock_free", lambda: True)
+    monkeypatch.setattr(sim, "trial_lock_free", lambda: True)
     monkeypatch.setattr(sim, "shutil", Mock(wraps=shutil, disk_usage=lambda _: SimpleNamespace(free=12 << 30)))
     monkeypatch.setattr(sim, "_topic_policy", lambda root: (True, "runtime topic policy: PASS"))
     monkeypatch.setattr(sim.Sim, "_containers_alive", lambda self, run_id: False)
@@ -142,7 +141,7 @@ def test_preflight_names_each_blocker_with_its_fix(app, monkeypatch, tmp_path):
     app.state.containers = [{"name": "old_controller", "image": "x", "status": "Up 3 minutes"},
                             {"name": "rec_old", "image": "x", "status": "Exited (0) 1 hour ago"},
                             {"name": "unrelated", "image": "x", "status": "Up 3 minutes"}]
-    monkeypatch.setattr(sim, "_trial_lock_free", lambda: False)
+    monkeypatch.setattr(sim, "trial_lock_free", lambda: False)
     monkeypatch.setattr(sim, "_topic_policy", lambda root: (False, "runtime topic policy: FAIL"))
     blocked = app.sim.preflight("practice")
     problems = failing(blocked)

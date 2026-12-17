@@ -1,12 +1,10 @@
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import optimizer_export as export
+from raceline_optimizer import export
 
 
 def lap(radius=2., ticks=2000, speed=4.):
@@ -61,7 +59,7 @@ def test_export_cli_existing_destination_does_not_poison_retry(tmp_path, monkeyp
     monkeypatch.setattr(export, 'prepare_authority', prepare)
     monkeypatch.setattr(export, 'load_fixture', load)
     monkeypatch.setattr(export, 'NativeOrbit', lambda *_: SimpleNamespace(digest='model', prove=prove))
-    monkeypatch.setattr(sys, 'argv', ['optimizer_export.py', '--map', str(metadata), '--direction', 'clockwise',
+    monkeypatch.setattr(sys, 'argv', ['export.py', '--map', str(metadata), '--direction', 'clockwise',
                                     '--route-id', 'route', '--witness', str(witness), '--native-cache',
                                     str(tmp_path / 'cache'), '--output', str(output)])
     with pytest.raises(FileExistsError):
@@ -76,7 +74,7 @@ def test_export_cli_existing_destination_does_not_poison_retry(tmp_path, monkeyp
 
 
 def test_failed_csv_write_does_not_publish_or_leave_partial(tmp_path):
-    from optimizer_variable_witness import publish_new
+    from raceline_optimizer.verify.replay import publish_new
 
     def partial(path):
         path.write_text('incomplete')

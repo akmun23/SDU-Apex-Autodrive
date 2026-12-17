@@ -1,6 +1,6 @@
 import { h } from '../core/dom.js';
 import { icon } from '../core/icons.js';
-import { connections, layoutArchitecture } from '../pages/repo-model.js';
+import { connections, layoutArchitecture } from '../pages/repo/model.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 export const COMPONENT_COLORS = { bridge: 3, localization: 1, planning: 4, mpc: 2, control: 5, msgs: 7 };

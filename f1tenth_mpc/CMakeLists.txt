@@ -96,7 +96,7 @@ target_link_libraries(mpc_export_case PRIVATE mpc_core nlohmann_json::nlohmann_j
 add_executable(mpc_qp_check EXCLUDE_FROM_ALL util/mpc_qp_check.cpp)
 target_link_libraries(mpc_qp_check PRIVATE mpc_core Eigen3::Eigen nlohmann_json::nlohmann_json)
 
-# Optional C ABI shared object used by analysis/trials/analyze_trial_rosbag.py to replay
+# Optional C ABI shared object used by apex_studio/analysis/analyze_trial_rosbag.py to replay
 # logged plant states and command queues against the production rollout. It is
 # not linked into or installed with the controller runtime.
 add_library(unity_source_plant_eval SHARED EXCLUDE_FROM_ALL

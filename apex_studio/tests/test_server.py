@@ -5,14 +5,14 @@ import json
 import pytest
 import sys
 import threading
-from apex_studio.api import register_all, system
-from apex_studio.api.repo import Repository
-from apex_studio.api.system import System
-from apex_studio.jobs import JobManager
-from apex_studio.maps import MapCatalog
-from apex_studio.paths import WORKSPACE_DIRS, init_workspace
-from apex_studio.runs import Runs
-from apex_studio.server import CSP, Router, StudioRequestHandler, StudioServer, WEB
+from apex_studio.core import system
+from apex_studio.repo.browser import Repository
+from apex_studio.core.system import System
+from apex_studio.core.jobs import JobManager
+from apex_studio.maps.catalog import MapCatalog
+from apex_studio.core.paths import WORKSPACE_DIRS, init_workspace
+from apex_studio.runs.catalog import Runs
+from apex_studio.core.server import CSP, register_all, Router, StudioRequestHandler, StudioServer, WEB
 from io import BytesIO
 from types import SimpleNamespace
 

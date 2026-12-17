@@ -9,13 +9,13 @@ from unittest.mock import Mock
 
 import pytest
 
-from apex_studio.api import optimizer, register_all
-from apex_studio.jobs import JobManager
-from apex_studio.maps import MapCatalog
-from apex_studio.paths import ApiError, REPO, init_workspace
-from apex_studio.server import Router
+from apex_studio.optimizer import searches as optimizer
+from apex_studio.core.jobs import JobManager
+from apex_studio.maps.catalog import MapCatalog
+from apex_studio.core.paths import ApiError, REPO, init_workspace
+from apex_studio.core.server import register_all, Router
 from apex_studio.tests.test_server import local_request
-from raceline_optimizer.ros_map_io import read_ros_yaml
+from raceline_optimizer.track.ros_map_io import read_ros_yaml
 
 INPUT = dict(map_id="practice", direction="clockwise")
 FILE = "practice-orbit-1234.npz"
@@ -64,7 +64,7 @@ def test_private_map_launch_and_recovered_job(app, tmp_path):
     assert metadata["map_sha256"] == hashlib.sha256((folder / "map.pgm").read_bytes() + b"\0" + yaml).hexdigest()
     args, kwargs = app.jobs.start.call_args
     assert args[0] == "optimizer" and args[3] == REPO
-    assert args[2] == [sys.executable, str(optimizer.SCRIPT), "--map", str(folder / "map.yaml"), "--direction",
+    assert args[2] == [sys.executable, *optimizer.SEARCH, "--map", str(folder / "map.yaml"), "--direction",
                        "clockwise", "--output-dir", str(folder / "output"), "--budget-s", "600", "--workers", "1"]
     assert kwargs["links"] == {"optimizer": ident}
     assert kwargs["env"] == dict(OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
@@ -188,7 +188,7 @@ def exporter(monkeypatch):
 
     def run(argv, **_):
         calls.append(argv)
-        flags = dict(zip(argv[2::2], argv[3::2]))
+        flags = dict(zip(argv[3::2], argv[4::2]))
         assert Path(flags["--map"]).read_bytes() and Path(flags["--witness"]).read_bytes() == DATA
         Path(flags["--output"]).write_text(CSV)
         return SimpleNamespace(returncode=0, stderr="")
@@ -208,7 +208,7 @@ def test_export_creates_a_simulator_raceline_from_a_verified_witness(app, tmp_pa
     assert status == 200 and result["raceline"]["group"] == "candidates"
     assert result["raceline"]["name"] == f"Optimizer-{sha[:8]}"
     assert (tmp_path / "racelines/candidates" / f"optimizer-{sha[:8]}.csv").read_text() == CSV
-    assert exporter[0][1] == str(optimizer.EXPORT) and "--direction" in exporter[0]
+    assert exporter[0][1:3] == list(optimizer.EXPORT) and "--direction" in exporter[0]
     assert export_post(app, ident, dict(witness=FILE, witness_sha=sha))[0] == 409
     assert len(exporter) == 2
 

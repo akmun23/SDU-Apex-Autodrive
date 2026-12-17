@@ -6,10 +6,9 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from apex_studio.api import register_all
-from apex_studio.paths import REPO, ApiError, init_workspace
-from apex_studio.params import Params, list_overlays
-from apex_studio.server import Router
+from apex_studio.core.paths import REPO, ApiError, init_workspace
+from apex_studio.sim.params import Params, list_overlays
+from apex_studio.core.server import register_all, Router
 from apex_studio.tests.test_server import local_request
 
 

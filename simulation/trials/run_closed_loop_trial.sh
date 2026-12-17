@@ -172,7 +172,7 @@ fi
 jacobian_workers="$(python3 - "$mpc_config" "$mpc_overlay" <<'PY'
 import os, sys, yaml
 from pathlib import Path
-from analysis.trials.write_run_manifest import validate_mpc_overlay
+from apex_studio.analysis.write_run_manifest import validate_mpc_overlay
 parameters = yaml.safe_load(Path(sys.argv[1]).read_text())["/**"]["ros__parameters"]
 if os.environ.get("SDU_APEX_MPC_JACOBIAN_THREADS"):
     parameters["jacobian_threads"] = int(os.environ["SDU_APEX_MPC_JACOBIAN_THREADS"])
@@ -199,7 +199,7 @@ esac
 if [[ -n "${SDU_APEX_SIM_IMAGE_OVERRIDE:-}" ]]; then
   manifest_sim_image="$SDU_APEX_SIM_IMAGE_OVERRIDE"
 fi
-python3 analysis/trials/write_run_manifest.py --run-id "$run_id" \
+python3 apex_studio/analysis/write_run_manifest.py --run-id "$run_id" \
   --output "$run_dir/run_manifest.json" --acknowledge-not-started \
   --track "$track" --unity-mode batchmode \
   --simulator-image "$manifest_sim_image" \

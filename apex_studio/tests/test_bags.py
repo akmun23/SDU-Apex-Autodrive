@@ -5,7 +5,7 @@ import zlib
 
 import pytest
 
-from apex_studio import bags
+from apex_studio.runs import bags
 
 
 def u32(s):

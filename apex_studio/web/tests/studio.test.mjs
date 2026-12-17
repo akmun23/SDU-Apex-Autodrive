@@ -9,13 +9,13 @@ import { imageSource, resolveLink } from '../js/core/markdown.js';
 import { matchRoute } from '../js/core/router.js';
 import { mapView } from '../js/map/mapview.js';
 import { fitBounds, pixelToWorld, project, unproject, zoomAt } from '../js/map/transform.js';
-import { startBlock as mappingStartBlock } from '../js/pages/mapping-model.js';
-import { brakeRegions, comparisonSeries, detailHref, mapForLine, prepareLine, profileSeries, selectLine, selectedIds } from '../js/pages/maps-model.js';
-import { lapProgress, seedChoices, seedKey, seedLabel, startBody } from '../js/pages/optimizer-model.js';
-import { changedValues, nameError } from '../js/pages/params-model.js';
+import { startBlock as mappingStartBlock } from '../js/pages/mapping/model.js';
+import { brakeRegions, comparisonSeries, detailHref, mapForLine, prepareLine, profileSeries, selectLine, selectedIds } from '../js/pages/maps/model.js';
+import { lapProgress, seedChoices, seedKey, seedLabel, startBody } from '../js/pages/optimizer/model.js';
+import { changedValues, nameError } from '../js/pages/params/model.js';
 import { lapOverlay } from '../js/pages/runs/series.js';
-import { racelineOptions, requestBody, startBlock as simStartBlock, trackRacelines } from '../js/pages/sim-model.js';
-import { advance, resultChip, runnable, sequenceSummary, startSequence, totals } from '../js/pages/tests-model.js';
+import { racelineOptions, requestBody, startBlock as simStartBlock, trackRacelines } from '../js/pages/sim/model.js';
+import { advance, resultChip, runnable, sequenceSummary, startSequence, totals } from '../js/pages/tests/model.js';
 
 test('POST includes JSON and the page token and exposes API errors', async (t) => {
   t.mock.getter(api, 'token', () => 'fixture-token');

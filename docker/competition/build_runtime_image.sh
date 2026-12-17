@@ -17,7 +17,7 @@ for track_asset in "${map_rel}" "${trajectory_rel}"; do
 done
 
 cd "${repo_root}"
-python3 tools/verify_runtime_topic_policy.py
+python3 sdu_apex_autodrive/verify_runtime_topic_policy.py
 exec docker build \
   --network=host \
   --build-arg "AUTODRIVE_API_IMAGE=${api_image}" \

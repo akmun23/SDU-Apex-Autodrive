@@ -67,7 +67,7 @@ if [[ "$#" -gt 0 ]]; then
   exec "$@"
 fi
 
-python3 /workspace/src/tools/verify_runtime_topic_policy.py
+python3 /workspace/src/sdu_apex_autodrive/verify_runtime_topic_policy.py
 
 # Enable the bridge and MPC publisher so the simulator can connect directly.
 # Diagnostics default to off to keep JSON serialization out of the 40 Hz path.

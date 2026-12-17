@@ -4,12 +4,12 @@ import json
 import os
 import pytest
 import re
-from apex_studio.api import register_all, repo
-from apex_studio.api.repo import Repository
-from apex_studio.component_view import ComponentView, console_scripts, launch_file
-from apex_studio.docs import headings
-from apex_studio.paths import ApiError, IMAGE_LIMIT, REPO, TEXT_LIMIT
-from apex_studio.server import Response, Router
+from apex_studio.repo import browser as repo
+from apex_studio.repo.browser import Repository
+from apex_studio.repo.components import ComponentView, console_scripts, launch_file
+from apex_studio.repo.browser import headings
+from apex_studio.core.paths import ApiError, IMAGE_LIMIT, REPO, TEXT_LIMIT
+from apex_studio.core.server import register_all, Response, Router
 from apex_studio.tests.test_server import local_request
 from types import SimpleNamespace
 
@@ -124,14 +124,13 @@ def mini(tmp_path):
     write(root, "f1tenth_mpc/CMakeLists.txt", CMAKE)
     write(root, "f1tenth_mpc/util/plot.py", '"""Plot a run."""\n', 0o755)
     write(root, "f1tenth_mpc/src/solver.cpp", "// Solves the horizon problem.\nint main() {}\n")
-    write(root, "raceline_optimizer/search.py", '"""Search for the fastest line."""\n')
+    write(root, "raceline_optimizer/search/literal_cold.py", '"""Search for the fastest line."""\n')
     write(root, "raceline_optimizer/policy.json", "{}")
     write(root, "simulation/trials/run_closed_loop_trial.sh", "#!/bin/sh\n# Run one trial.\n", 0o755)
     write(root, "simulation/mapping/run_unity_mapping.sh", "#!/bin/sh\n", 0o755)
-    write(root, "analysis/trials/export_trial_performance_report.py", '"""Create report."""\n')
     write(root, "f1tenth_planning/map_tools/clean_ros_occupancy_map.py", '"""Clean map."""\n')
-    write(root, "tests/workflows/test_cli_workflows.py", "def test_workflow(): pass\n")
-    write(root, "tools/verify_runtime_topic_policy.py", '"""Check topic policy."""\n')
+    write(root, "f1tenth_planning/test/test_map_tools.py", "def test_tools(): pass\n")
+    write(root, "scratch/notes.py", '"""Not a component."""\n')
     write(root, "docker/Dockerfile.dev", "FROM ubuntu:22.04 AS base\nFROM base AS tools\n")
     write(root, "docker/start.sh", "echo hi\n")
     write(root, "docs/architecture.md", "# Controller\nSee f1tenth_mpc/config for details.\n")
@@ -150,8 +149,7 @@ def test_launch_file_and_setup_are_read_without_running_them():
 
 
 def test_http_contract(mini, tmp_path):
-    from apex_studio.params import Params
-    from apex_studio.paths import init_workspace
+    from apex_studio.core.paths import init_workspace
 
     init_workspace(tmp_path / "workspace")
     router = Router()
@@ -169,10 +167,10 @@ def test_http_contract(mini, tmp_path):
     assert local_request(app, "GET", "/api/repo/component/missing", None, b"")[0] == 404
     listing = json.loads(local_request(app, "GET", "/api/repo/components", None, b"")[2])
     components = {item["id"]: item for item in listing["components"]}
-    assert listing["root"] == str(mini.root) and components.keys() >= {"mpc", "msgs", "simulation", "analysis", "tests"}
-    assert "tools" not in components and local_request(app, "GET", "/api/repo/tree?path=tools")[0] == 200
+    assert listing["root"] == str(mini.root) and components.keys() >= {"mpc", "msgs", "simulation", "planning"}
+    assert "scratch" not in components and local_request(app, "GET", "/api/repo/tree?path=scratch")[0] == 200
     assert components["simulation"]["stats"]["files"] == 2
-    assert components["tests"]["tests"] == {"files": 1, "runner": "pytest", "command": "python3 -m pytest tests/workflows"}
+    assert components["planning"]["tests"] == {"files": 1, "runner": "pytest", "command": "python3 -m pytest f1tenth_planning/test"}
 
     def component(ident):
         status, _, body = local_request(app, "GET", f"/api/repo/component/{ident}")
@@ -184,28 +182,8 @@ def test_http_contract(mini, tmp_path):
     assert {row["path"] for row in sim["entrypoints"]} == {
         "simulation/trials/run_closed_loop_trial.sh", "simulation/mapping/run_unity_mapping.sh",
     }
-    assert component("analysis")["interfaces"]["groups"][0]["folder"] == "analysis/trials"
     assert component("planning")["interfaces"]["util"][0]["path"] == "f1tenth_planning/map_tools/clean_ros_occupancy_map.py"
-    assert component("tests")["test_files"][0]["path"] == "tests/workflows/test_cli_workflows.py"
-
-
-SAMPLE = """# Runtime `architecture`
-
-## Packages and launch
-```bash
-# not a heading
-## nor this
-```
-## Topic policy ##
-### See [localization](localization.md)
-## Topic policy
-~~~
-## hidden
-~~~
-## Topic policy
-#hashtag is no heading
-## 100% Ünicode & more
-"""
+    assert component("planning")["test_files"][0]["path"] == "f1tenth_planning/test/test_map_tools.py"
 
 
 def test_anchor_links_between_repository_documents_resolve_against_the_outline():
