@@ -266,10 +266,10 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
         record('direct_sidecar_promoted',saved)
         return True
 
-    def start_sidecar(old,proof,road,wide_target,foreground,*,depth=0,fallback=False):
+    def start_sidecar(old,proof,road,wide_target,foreground,*,depth=0,fallback=False,initial_cut=40):
         from optimizer_margin_lane import FloorLaneRequest
         nonlocal side_verified
-        step=(1 if fallback else 2) if depth else 40
+        step=(1 if fallback else 2) if depth else initial_cut
         goal=sum(old.ticks)-step
         warm=advance(np.column_stack((old.knots[:-1],old.commands)),old.ticks,goal,lim)
         if warm is None:return
@@ -501,13 +501,17 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                     target=sum(ns)-cut
                     continue
                 z,N=warm if warm is not None else seed(profile,target,plant,lim,road.winding)
-                can_sidecar=(floor_lane is not None and not floor_lane.disabled and not floor_lane.busy
-                             and not resumed and cut==80 and accepted_proof is not None
-                             and accepted_proof['extra_mm']<3.)
-                # A potential sidecar needs one reserved evaluator for its
-                # lifetime; the foreground kernel's cache is never rebuilt.
+                sidecar_eligible=(floor_lane is not None and not floor_lane.disabled
+                                  and not resumed and cut==80 and accepted_proof is not None
+                                  and accepted_proof['extra_mm']<3.)
+                inherited_direct=bool(sidecar_eligible and floor_lane.direct_busy)
+                # Reuse a worker already reserved for a previous direct sidecar;
+                # a full-width foreground kernel cannot be shrunk mid-solve.
                 native_workers=workers if floor_lane is None else floor_lane.foreground_workers
-                k=LiteralPrefixKernel(plant.library,N,workers=min(native_workers,workers-1) if can_sidecar else native_workers)
+                if sidecar_eligible and not floor_lane.busy:
+                    native_workers=min(native_workers,workers-1)
+                can_sidecar=sidecar_eligible and native_workers<workers and (not floor_lane.busy or inherited_direct)
+                k=LiteralPrefixKernel(plant.library,N,workers=native_workers)
                 if not resumed:z=condition(z,N,k.raw,poll)
                 draft_spec=None
                 last_accepted=None
@@ -568,11 +572,18 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 def observe_sidecar(iteration,defect,clearance):
                     nonlocal can_sidecar,sidecar_dispatched
                     if floor_lane.direct_busy:floor_lane.collect()
-                    if can_sidecar and iteration>=128 and defect>16.*TOL and budget_s-paid()>2.:
+                    if (can_sidecar and not floor_lane.disabled and not floor_lane.busy
+                            and iteration>=128 and defect>16.*TOL and budget_s-paid()>2.):
                         can_sidecar=False
-                        try:sidecar_dispatched=bool(start_sidecar(accepted_witness,accepted_proof,road,target,foreground))
+                        # The preceding larger cut proved faster than its side
+                        # attempt. Explore a distinct, smaller clock now rather
+                        # than leaving the freed evaluator idle.
+                        width=1 if inherited_direct else 40
+                        try:sidecar_dispatched=bool(start_sidecar(accepted_witness,accepted_proof,road,target,foreground,
+                                                               initial_cut=width))
                         except (ValueError,RuntimeError,OSError) as exc:
-                            record('direct_sidecar_refused',dict(target_ms=target+40,reason=str(exc)))
+                            record('direct_sidecar_refused',dict(target_ms=sum(accepted_witness.ticks)-width,
+                                                                reason=str(exc)))
                 if can_sidecar or (floor_lane is not None and floor_lane.direct_busy):
                     opts['observe']=observe_sidecar
                 try:
