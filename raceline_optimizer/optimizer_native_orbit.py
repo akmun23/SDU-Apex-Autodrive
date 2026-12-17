@@ -4,6 +4,7 @@ import numpy as np
 
 from map_track import BODY_LIMITS
 from optimizer_route_contract import check_crossings
+from optimizer_clearance_profile import clearance_profile
 from optimizer_periodic_replay import STEER_MAX, Sample, audit
 from optimizer_closed_cells import IndexedRoad
 from optimizer_geos_footprint import geos_footprint_session
@@ -70,7 +71,7 @@ class NativeOrbit:
                            model_sha256=self.digest)
         trace=audit(clean.knots,clean.commands,clean.ticks,route.winding,self._spawn,poll=poll)
         x=np.asarray(trace)
-        check_crossings(x[:,:2],route.gates)
+        events=check_crossings(x[:,:2],route.gates)
         grid=authority.grid
         sat=IndexedRoad(grid,BODY_LIMITS)
         batch=[];scalar=[]
@@ -83,7 +84,12 @@ class NativeOrbit:
         if (not np.isfinite([batch,scalar]).all() or
                 np.max(np.abs(np.asarray(batch)-scalar))>=1.e-10):
             raise ValueError('independent footprint implementations disagree')
-        minimum=float(np.min(np.minimum(batch,scalar)))
+        clearance=np.minimum(batch,scalar)
+        minimum=float(np.min(clearance))
         if minimum<=.050+1.e-9:
             raise ValueError('literal 50 mm proof required')
-        return dict(trace=x,extra_mm=(minimum-.050)*1000,lap_s=sum(clean.ticks)*.001)
+        extra=(clearance-.050)*1000
+        extra.setflags(write=False)
+        profile=clearance_profile(x[:,:2],extra,events)
+        return dict(trace=x,extra_mm=(minimum-.050)*1000,lap_s=sum(clean.ticks)*.001,
+                    clearance_extra_mm=extra,gate_events=events,clearance_profile=profile)

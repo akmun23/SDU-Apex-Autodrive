@@ -77,7 +77,8 @@ def wall_rows(d,y,c,road,guide=GUIDE):
     return sparse.csr_matrix((val.ravel(),(rows,cols)),shape=(len(ids),23*len(d)))
 
 def residual_vector(e,c,guide=GUIDE):
-    return np.r_[(e/UNIT[:21]).ravel(),(c[c<guide]-guide)/.01]
+    delta=c-guide
+    return np.r_[(e/UNIT[:21]).ravel(),delta[delta<0]/.01]
 
 lo=np.full(23,-np.inf);hi=np.full(23,np.inf)
 levels={3:(.35,16.),10:(-.1,.1),12:(-math.pi/3,math.pi/3),14:(-math.pi/3,math.pi/3),
@@ -114,10 +115,17 @@ def correction(A,f,lam,z,poll):
     # below; if the active loop reaches its cap this is not a QP optimality claim.
     return np.clip(d,lower,upper).reshape(-1,23)*UNIT
 
-def projection(z,model,road,poll,reserve,*,clearance_goal=None):
-    guide=GUIDE if clearance_goal is None else clearance_goal
-    threshold=.05 if clearance_goal is None else clearance_goal
-    need(math.isfinite(guide) and guide>=.05,'clearance guide')
+def projection(z,model,road,poll,reserve,*,clearance_goal=None,wall_guide_by_hold=None):
+    if wall_guide_by_hold is None:
+        guide=GUIDE if clearance_goal is None else clearance_goal
+        threshold=.05 if clearance_goal is None else clearance_goal
+        need(math.isfinite(guide) and guide>=.05,'clearance guide')
+    else:
+        need(clearance_goal is None,'conflicting clearance guides')
+        per_hold=finite(wall_guide_by_hold)
+        need(per_hold.shape==(len(z),) and (per_hold>=.05).all(),'invalid per-hold clearance guide')
+        guide=np.repeat(per_hold,5)
+        threshold=.05
     assert admissible(z)
     z=z.copy();y=model.run(z);iterations=0;damping=1.e-7;why='bounded local stall'
     c=None
@@ -128,7 +136,11 @@ def projection(z,model,road,poll,reserve,*,clearance_goal=None):
         e=residual(z,y,road.winding);f=residual_vector(e,c,guide)
         cost=float(f@f);err=float(np.max(abs(e)/SCALES))
         iterations+=1
-        if err<=1.e-10 and min(c)>=threshold:
+        # A dynamically exact input still needs to try the distributed goal.
+        # This is not a qualification threshold; the caller checks the exact
+        # trace even when the soft objective stalls below its requested goal.
+        soft_satisfied=wall_guide_by_hold is None or np.all(c>=guide-1.e-10)
+        if err<=1.e-10 and min(c)>=threshold and soft_satisfied:
             why='target local residual'
             break
         if reserve():

@@ -1,14 +1,16 @@
-"""Autonomous fixed-clock margin exploration and one-tick speed retries."""
+"""Rotating fixed-clock geometry, regional clearance and literal speed search."""
 import hashlib
-import math
+import json
 import time
 
 import casadi as ca
 import numpy as np
 
-from optimizer_alternative_timing import alternative_one_tick
+from optimizer_alternative_timing import alternative_one_tick, alternative_transfer
+from optimizer_exact_seam import rescue_recursive_seam
 from optimizer_literal_kernel import LiteralPrefixKernel
 from optimizer_margin_search import rigid_margin_candidate
+from optimizer_periodic_replay import TOL
 from optimizer_variable_shooting import condition, cycle, projection
 from optimizer_variable_witness import make_fixture
 
@@ -17,169 +19,259 @@ def fingerprint(ticks):
     return hashlib.sha256(np.asarray(ticks,dtype='<i8').tobytes()).hexdigest()
 
 
-def polish_margin(reference,verified,plant,authority,road,poll,budget,emit,store,workers):
-    """Use a distinct fixed-clock budget, growing the verified margin frontier.
+def trace_identity(verified):
+    return hashlib.sha256(np.asarray(verified['trace'],dtype='<f8').tobytes()).hexdigest()
 
-    Keeps the original command clock unchanged, promotes only fresh physical
-    proof, and saves each real improvement before starting the next attempt.
+
+def hold_sectors(ticks, events):
+    clock=int(sum(ticks))
+    when=np.empty(4)
+    if sorted(index for _,index in events)!=list(range(4)):
+        raise ValueError('missing verified route sectors')
+    for tick,index in events:
+        when[index]=tick
+    middle=np.cumsum(ticks)-.5*np.asarray(ticks)
+    width=(np.roll(when,-1)-when)%clock
+    out=np.full(len(ticks),-1)
+    for i in range(4):
+        out[(middle-when[i])%clock<width[i]]=i
+    if np.any(out<0):raise ValueError('undefined hold sector')
+    return out
+
+
+def _fixture(q,ticks,old,road):
+    return make_fixture(ticks,q[:,21:],cycle(q,road.winding),winding=old.winding,
+                        map_sha256=old.map_sha256,route_sha256=old.route_sha256,
+                        model_sha256=old.model_sha256)
+
+
+def _prove(witness,plant,authority,road,poll,remaining,emit):
+    try:
+        return witness,plant.prove(witness,authority,poll=poll)
+    except (ValueError,RuntimeError) as err:
+        emit('candidate_refusal',dict(target_ms=sum(witness.ticks),reason=str(err)))
+        if isinstance(err,ValueError) and str(err)=='recursive seam' and remaining()>=5.:
+            return rescue_recursive_seam(plant,authority,road,witness,poll,emit,seconds=remaining())
+        return None
+
+
+def regional_guide(ticks, proof, sector, gain_mm):
+    """Ask the solver to improve lower-tail clearance in one signed sector."""
+    indices=hold_sectors(ticks,proof['gate_events'])
+    soft=np.full(len(ticks),.05)
+    if not 0<=sector<4 or not np.isfinite(gain_mm) or gain_mm<=0:
+        raise ValueError('invalid regional margin request')
+    floor=proof['clearance_profile']['sectors'][sector]['p10_mm']
+    soft[indices==sector]=.05+.001*(floor+gain_mm)
+    return soft
+
+
+def restored_attempts(log_path, identity, clock):
+    """Reuse completed probes for this independently re-proved resume seed.
+
+    The log is only a scheduling hint: no proof, margin or route claim is read
+    from it. Censored work remains eligible when the user gives it more time.
     """
-    if not math.isfinite(budget):
-        raise ValueError('finite fixed-clock margin budget required')
-    end=time.monotonic()+max(0.,budget)
-    anchor,check=reference,verified
-    best=None
-    gain=.50
-    family='rigid'
-    while True:
-        started=time.monotonic()
-        left=end-started
-        if left<=2.:
-            return best,'budget exhausted'
-        def margin_poll():
-            poll()
-            if time.monotonic()>=end:
-                raise TimeoutError('fixed-clock margin reserve')
-        goal=check['extra_mm']+gain
-        outcome='resolved'
-        solver_stop=None
-        try:
-            if family=='rigid':
-                witness=rigid_margin_candidate(anchor,check,road.footprint,road.gates,margin_poll,
-                                               time_left=lambda:end-time.monotonic()-1.6)
-            else:
-                q=np.column_stack((anchor.knots[:-1],anchor.commands))
-                kernel=LiteralPrefixKernel(plant.library,anchor.ticks,workers=workers)
-                q,info=projection(q,kernel,road,margin_poll,
-                                  lambda:time.monotonic()>=end-2.,
-                                  clearance_goal=.05+goal*.001)
-                witness=None
-                solver_stop=info['solver']
-                if solver_stop=='proof reserve':
-                    outcome='censored'
-                if info['last_defect']<=1.e-5:
-                    witness=make_fixture(anchor.ticks,q[:,21:],cycle(q,road.winding),
-                                        winding=anchor.winding,map_sha256=anchor.map_sha256,
-                                        route_sha256=anchor.route_sha256,
-                                        model_sha256=anchor.model_sha256)
-            if witness is not None:
-                if tuple(witness.ticks)!=tuple(reference.ticks):
-                    raise ValueError('margin candidate changed the literal clock')
-                candidate=plant.prove(witness,authority,poll=margin_poll)
-                margin_poll()
-                if candidate['extra_mm']>=check['extra_mm']+.10:
-                    store(witness,candidate)
-                    anchor,check=witness,candidate
-                    best=(anchor,check)
-                    outcome='proved'
-        except TimeoutError:
-            outcome='censored'
-            solver_stop='outer margin deadline'
-        except (ValueError,RuntimeError) as err:
-            if outcome!='censored':
-                outcome='invalid'
-            emit('candidate_refusal',dict(target_ms=sum(reference.ticks),reason=str(err)))
-        emit('margin_retry',dict(outcome=outcome,seconds=time.monotonic()-started,
-                                 family=family,guide_extra_mm=goal,extra_mm=check['extra_mm'],
-                                 solver_stop=solver_stop))
-        if family=='dynamic-clearance':
-            if outcome=='proved':
-                gain=min(2.,gain*1.35)
-            elif outcome=='censored':
-                return best,'outer budget censored margin attempt'
-            elif gain>.125:
-                gain=max(.125,gain*.5)
-            elif outcome=='resolved':
-                return best,'smallest tested margin goal returned no verified gain'
-            elif outcome=='invalid':
-                return best,'margin attempt invalid'
-            else:
-                return best,'margin attempt censored'
-        family='dynamic-clearance'
+    clocks=set()
+    margins=set()
+    if log_path is None:return clocks,margins
+    try:
+        with log_path.open(encoding='utf-8',errors='replace') as stream:
+            for line in stream:
+                try:record=json.loads(line)
+                except (ValueError,TypeError):continue
+                if not isinstance(record,dict) or record.get('parent')!=identity:continue
+                # A proved child is not loaded by this helper. Do not mask
+                # rediscovery if the operator deliberately resumes its parent.
+                if record.get('outcome')!='resolved':continue
+                fp=record.get('fingerprint')
+                if (record.get('event')=='speed_retry' and record.get('target_ms')==clock-1
+                        and isinstance(fp,str) and len(fp)==64 and all(c in '0123456789abcdef' for c in fp)):
+                    clocks.add(fp)
+                gain=record.get('goal_gain_mm');family=record.get('family');sector=record.get('sector')
+                if (record.get('event')=='margin_retry' and record.get('lap_ms')==clock
+                        and family in ('rigid','floor','regional') and
+                        (sector is None or type(sector) is int and 0<=sector<4) and
+                        type(gain) in (float,int) and gain in (0.,.2,.5,1.5)):
+                    margins.add((identity,family,sector,float(gain)))
+    except OSError:
+        pass
+    return clocks,margins
 
 
 def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, censored,
-                 plant, authority, road, poll, remaining, emit, store_margin, store_speed, workers):
-    """Work on margin first; probe speed once only after the tested plateau."""
+                 plant, authority, road, poll, remaining, emit, store_margin, store_speed,
+                 workers, *, store_distributed=None, previous_log=None):
+    """Explore a portfolio after a one-tick stall, not one pass per policy.
+
+    Only independent proof can update the portfolio. A duplicate clock is
+    ignored for the same parent but not for physically different geometries.
+    A budget censor is distinguished from exhausting the available candidates.
+    """
     fastest_ms=sum(reference.ticks)
     target=fastest_ms-1
-    used={ordinary_clock} if ordinary_clock is not None else set()
-    parents={seed_row:(reference,verified)}
+    root=(reference,verified)
+    safest=root
+    regional=[root]*4
+    parents={seed_row:root}
+    prior_clocks,seen_margin=restored_attempts(previous_log,seed_row,fastest_ms)
+    if ordinary_clock is not None:prior_clocks.add(ordinary_clock)
+    seen_speed={seed_row:prior_clocks}
+    drained=set()
+    raw=None
+    def archive(candidate,sector):
+        nonlocal safest
+        w,p=candidate
+        ident=trace_identity(p)
+        if p['extra_mm']>safest[1]['extra_mm']+.10:
+            store_margin(w,p)
+            safest=(w,p)
+            parents[ident]=(w,p)
+        promoted=[]
+        for i,incumbent in enumerate(regional):
+            v=p['clearance_profile']['sectors'][i]['p10_mm']
+            top=incumbent[1]['clearance_profile']['sectors'][i]['p10_mm']
+            if v>top+.10:
+                regional[i]=(w,p)
+                promoted.append(i)
+        if promoted:
+            parents[ident]=(w,p)
+            if store_distributed is not None:store_distributed(w,p,promoted)
+        return bool(promoted or safest[0] is w)
 
-    def attempt(parent, excluded):
+    def geometry(key):
+        ident,family,sector,gain=key
+        seen_margin.add(key)
         started=time.monotonic()
+        old,p=parents[ident]
+        outcome='resolved'
+        candidate=None
+        if family=='rigid':
+            proposal=rigid_margin_candidate(old,p,road.footprint,road.gates,poll,
+                                             time_left=lambda:remaining()-1.6)
+            if proposal is not None:candidate=_prove(proposal,plant,authority,road,poll,remaining,emit)
+        else:
+            q=np.column_stack((old.knots[:-1],old.commands))
+            kernel=LiteralPrefixKernel(plant.library,old.ticks,workers=workers)
+            options=(dict(clearance_goal=.05+.001*(p['extra_mm']+gain)) if sector is None
+                     else dict(wall_guide_by_hold=regional_guide(old.ticks,p,sector,gain)))
+            q,info=projection(q,kernel,road,poll,lambda:remaining()<=2.,**options)
+            if info['last_defect']<=TOL and remaining()>0.:
+                candidate=_prove(_fixture(q,old.ticks,old,road),plant,authority,road,poll,remaining,emit)
+            if info['solver']=='proof reserve':
+                outcome='censored'
+        if candidate is not None:
+            if tuple(candidate[0].ticks)!=tuple(reference.ticks):
+                raise ValueError('margin candidate changed the literal clock')
+            if archive(candidate,sector):outcome='proved'
+        emit('margin_retry',dict(outcome=outcome,seconds=time.monotonic()-started,
+                                 family=family,parent=ident,lap_ms=fastest_ms,
+                                 sector=sector,goal_gain_mm=gain,
+                                 extra_mm=safest[1]['extra_mm']))
+        return outcome
 
-        def arm_poll():
-            poll()
-            if remaining()<=0.:
-                raise TimeoutError('speed attempt reserve')
-        old,_=parents[parent]
+    def speed(parent,family):
+        nonlocal raw
+        started=time.monotonic()
+        old,p=parents[parent]
         q=np.column_stack((old.knots[:-1],old.commands))
-        raw=ca.external('sdu_command_prefix',str(plant.library))
-        proposal=alternative_one_tick(q,old.ticks,raw,excluded,arm_poll)
+        if raw is None:raw=ca.external('sdu_command_prefix',str(plant.library))
+        excluded=seen_speed.setdefault(parent,set())
+        if family=='sector-transfer':
+            proposal=alternative_transfer(q,old.ticks,hold_sectors(old.ticks,p['gate_events']),raw,excluded,poll)
+        else:
+            proposal=alternative_one_tick(q,old.ticks,raw,excluded,poll)
         if proposal is None:
-            emit('speed_retry',dict(target_ms=target,parent=parent,outcome='no new schedule'))
+            drained.add((parent,family))
             return None
         z,N,meta=proposal
-        key=meta['fingerprint']
-        excluded.add(key)
+        if sum(N)!=target:raise ValueError('speed proposal changed the target clock')
+        excluded.add(meta['fingerprint'])
         kernel=LiteralPrefixKernel(plant.library,N,workers=workers)
-        z=condition(z,N,kernel.raw,arm_poll)
-        z,info=projection(z,kernel,road,arm_poll,lambda:remaining()<=2.)
-        defect=info['last_defect']
-        checked=None
+        z=condition(z,N,kernel.raw,poll)
+        z,info=projection(z,kernel,road,poll,lambda:remaining()<=2.)
         outcome='censored' if info['solver']=='proof reserve' else 'resolved'
-        if defect<=1.e-5 and remaining()>0.:
-            trial=make_fixture(N,z[:,21:],cycle(z,road.winding),winding=old.winding,
-                              map_sha256=old.map_sha256,route_sha256=old.route_sha256,
-                              model_sha256=old.model_sha256)
-            try:
-                checked=plant.prove(trial,authority,poll=arm_poll)
-                arm_poll()
-            except (ValueError,RuntimeError) as err:
-                emit('candidate_refusal',dict(parent=parent,target_ms=target,reason=str(err)))
-            else:
-                outcome='proved'
-        cost=max(1.e-6,time.monotonic()-started)
-        emit('speed_retry',dict(target_ms=target,parent=parent,outcome=outcome,
-                               seconds=cost,defect=defect,**meta))
-        if checked is None:
-            return None
-        store_speed(trial,checked)
-        return trial,checked
+        trial=None
+        if info['last_defect']<=TOL and remaining()>0.:
+            trial=_prove(_fixture(z,N,old,road),plant,authority,road,poll,remaining,emit)
+            if trial is not None:
+                store_speed(*trial);outcome='proved'
+        emit('speed_retry',dict(target_ms=target,parent=parent,family=family,
+             outcome=outcome,seconds=time.monotonic()-started,defect=info['last_defect'],**meta))
+        return trial
 
-    def safe_attempt(parent, excluded):
-        try:
-            return attempt(parent,excluded)
-        except TimeoutError:
-            emit('speed_retry',dict(target_ms=target,parent=parent,outcome='censored'))
-            return None
-
-    left=remaining()
-    if left<=2.:
-        return None,None
-    emit('phase',dict(phase='margin',reason='one-tick speed attempt stalled',lap_ms=fastest_ms,
+    emit('phase',dict(phase='portfolio',reason='one-tick speed attempt stalled',lap_ms=fastest_ms,
                       speed_attempt_seconds=ordinary_paid,speed_attempt_censored=censored))
-    margin,stop=polish_margin(reference,verified,plant,authority,road,poll,
-                              left,emit,store_margin,workers)
-    emit('margin_stop',dict(reason=stop,lap_ms=fastest_ms))
-    if stop!='smallest tested margin goal returned no verified gain':
-        return None,margin
-
-    choices=[seed_row]
-    if margin is not None:
-        digest=hashlib.sha256(np.asarray(margin[1]['trace'],dtype='<f8').tobytes()).hexdigest()
-        parents[digest]=margin
-        if digest!=seed_row:
-            choices.insert(0,digest)
-    if remaining()<=2.:
-        return None,margin
-    emit('phase',dict(phase='speed',reason=stop,lap_ms=fastest_ms,arms=len(choices)))
-    # Try the wider parent first, then the original only if time remains.
-    # Neither live solve is cut short to reserve time for the other.
-    for parent in choices:
-        if remaining()<=2.:
-            break
-        trial=safe_attempt(parent,set(used))
-        if trial is not None:
-            return trial,margin
-    return None,margin
+    speed_cursor=margin_cursor=family_cursor=0
+    stop='tested portfolio exhausted'
+    try:
+        def all_margin():
+            nonlocal margin_cursor,family_cursor
+            # Recompute after each proof so the best regional parents get a
+            # turn. Rotate the first inspected region rather than privileging
+            # the global minimum. No duplicate (parent, family, sector, goal).
+            priority=sorted(range(4),key=lambda i:
+                regional[i][1]['clearance_profile']['sectors'][i]['p10_mm'])
+            k=margin_cursor%4
+            order=priority[k:]+priority[:k]
+            groups=[
+                [('rigid',root,None,(0.,))],
+                [('floor',safest,None,(.5,1.5,.2))],
+                [('regional',regional[i],i,(.5,1.5,.2)) for i in order],
+            ]
+            root_identity=trace_identity(verified)
+            for offset in range(len(groups)):
+                slot=(family_cursor+offset)%len(groups)
+                for family,pair,sector,gains in groups[slot]:
+                    ident=trace_identity(pair[1])
+                    if ident==root_identity:ident=seed_row
+                    parents[ident]=pair
+                    for gain in gains:
+                        key=(ident,family,sector,gain)
+                        if key not in seen_margin:
+                            family_cursor=(slot+1)%len(groups)
+                            if sector is not None:margin_cursor=priority.index(sector)+1
+                            return key
+            return None
+        for_turn=0
+        while remaining()>2.:
+            moved=False
+            key=all_margin()
+            if key is not None:
+                moved=True
+                try:
+                    if geometry(key)=='censored' and remaining()<=2.:
+                        stop='outer budget censored margin attempt';break
+                except (ValueError,RuntimeError) as err:
+                    emit('candidate_refusal',dict(target_ms=fastest_ms,family=key[1],reason=str(err)))
+            choices=[]
+            for pair in [safest,*regional,root]:
+                ident=trace_identity(pair[1])
+                if ident==trace_identity(verified):ident=seed_row
+                parents[ident]=pair
+                if ident not in choices:choices.append(ident)
+            families=('sector-transfer','single-hold')
+            ordered=[(p,f) for f in families for p in choices]
+            for offset in range(len(ordered)):
+                slot=(speed_cursor+offset)%len(ordered)
+                parent,family=ordered[slot]
+                if (parent,family) in drained:continue
+                speed_cursor=(slot+1)%len(ordered)
+                moved=True
+                before=len(seen_speed.get(parent,()))
+                try:trial=speed(parent,family)
+                except (ValueError,RuntimeError) as err:
+                    # A refused candidate consumes only its fingerprint. If
+                    # the provider failed before generating one, retire it.
+                    if len(seen_speed.get(parent,()))==before:drained.add((parent,family))
+                    trial=None
+                    emit('candidate_refusal',dict(target_ms=target,parent=parent,family=family,reason=str(err)))
+                if trial is not None:return trial,safest if safest is not root else None
+                break
+            if not moved:break
+            for_turn+=1
+        else:stop='search budget reserve'
+    except TimeoutError:
+        stop='search budget exhausted during portfolio'
+    emit('margin_stop',dict(reason=stop,lap_ms=fastest_ms,portfolio_turns=for_turn))
+    return None,safest if safest is not root else None

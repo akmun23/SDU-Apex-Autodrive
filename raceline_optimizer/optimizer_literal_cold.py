@@ -120,7 +120,7 @@ def save_durable_witness(dst, witness):
 
 def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_witness=None,workers=1):
     start=time.monotonic()
-    if not math.isfinite(budget_s) or not 1<=budget_s<=3600:
+    if not math.isfinite(budget_s) or budget_s<1:
         raise ValueError('invalid wall clock budget')
     if type(workers) is not int or not 1<=workers<=16:
         raise ValueError('workers must be an integer in [1,16]')
@@ -133,6 +133,8 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
 
     best=None
     best_margin=None
+    distributed_margin={}
+    distributed_files={}
     accepted_witness=None
     accepted_proof=None
     floor_clock=None
@@ -158,6 +160,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
         return dict(lap_s=checked['lap_s'], extra_mm=checked['extra_mm'],
                     trace_sha=hashlib.sha256(np.asarray(checked['trace'],dtype='<f8').tobytes()).hexdigest(),
                     witness=dst.name,witness_sha=hashlib.sha256(dst.read_bytes()).hexdigest(),
+                    clearance_profile=checked['clearance_profile'],
                     proof_paid_s=proof_paid,paid_s=paid())
 
     def save_margin(witness, checked):
@@ -168,6 +171,17 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
         best_margin=save_proof(witness,checked,f'margin-{identity}')
         record('verified_margin',best_margin)
 
+    def save_distributed(witness, checked, sectors):
+        sha=hashlib.sha256(np.asarray(checked['trace'],dtype='<f8').tobytes()).hexdigest()
+        if sha not in distributed_files:
+            distributed_files[sha]=(best_margin if best_margin is not None
+                                    and best_margin['trace_sha']==sha else
+                                    save_proof(witness,checked,f'profile-{sha[:16]}'))
+        saved=distributed_files[sha]
+        for sector in sectors:
+            distributed_margin[sector]=saved
+        record('verified_distributed_margin',dict(sectors=sectors,**saved))
+
     def save_speed(witness, checked):
         nonlocal best,best_margin
         ms=sum(witness.ticks)
@@ -177,6 +191,8 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
         suffix=f"adaptive-{hashlib.sha256(np.asarray(checked['trace'],dtype='<f8').tobytes()).hexdigest()[:16]}"
         best=save_proof(witness,checked,suffix)
         best_margin=None
+        distributed_margin.clear()
+        distributed_files.clear()
         record('verified_speed',best)
 
     try:
@@ -227,11 +243,12 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                     improved,_=search_floor(accepted_witness,accepted_proof,best['trace_sha'],
                                             floor_clock,floor_paid,floor_censored,
                                             plant,authority,road,poll,lambda:budget_s-paid(),
-                                            record,save_margin,save_speed,workers)
+                                            record,save_margin,save_speed,workers,
+                                            store_distributed=save_distributed,
+                                            previous_log=Path(resume_witness).parent/'run.jsonl'
+                                            if resume_witness is not None else None)
                     if improved is None:
-                        stop=(last_margin_stop if last_margin_stop in (
-                            'budget exhausted','outer budget censored margin attempt','margin attempt invalid')
-                            else 'no further proof in tested speed and margin candidates')
+                        stop=last_margin_stop or 'tested portfolio exhausted'
                         break
                     accepted_witness,accepted_proof=improved
                     ns=accepted_witness.ticks
@@ -272,6 +289,8 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 proof_paid=paid()
                 if checked is not None and proof_paid<=budget_s:
                     best=save_proof(witness,checked);best_margin=None
+                    distributed_margin.clear()
+                    distributed_files.clear()
                     accepted_witness,accepted_proof=witness,checked
                     row['verified']={k:v for k,v in best.items() if k not in ('proof_paid_s','paid_s')}
                     parent,ns=q,N
@@ -299,6 +318,8 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 else:
                     cut//=2
                     target=sum(ns)-cut
+    except KeyboardInterrupt:
+        stop='user interrupted'
     except TimeoutError:
         stop='search budget'
     except (ValueError,RuntimeError,AssertionError,OSError,BadZipFile,EOFError,subprocess.SubprocessError) as exc:
@@ -307,7 +328,8 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
         failure=str(exc)
         stop='search error'
     result=dict(best=preferred_result(best,best_margin),paid_s=paid(),stop=stop,failure=failure,
-                budget_s=budget_s,workers=workers,best_same_time_margin=best_margin,last_target_ms=target if 'target' in locals() else None)
+                budget_s=budget_s,workers=workers,best_same_time_margin=best_margin,
+                best_distributed_margin=distributed_margin,last_target_ms=target if 'target' in locals() else None)
     tmp=output/'run-summary.json.tmp'
     with tmp.open('x',encoding='utf-8') as stream:
         json.dump(result,stream,indent=2,allow_nan=False)

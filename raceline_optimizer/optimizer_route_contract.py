@@ -26,12 +26,13 @@ class MapRoute:
 
 
 def check_crossings(xy, gates):
-    """Require one forward crossing per finite gate, in any cyclic phase.
+    """Require and return one forward crossing per finite gate in cyclic order.
 
     Crossings count only when the exact piecewise-linear path between
     native samples traverses the interior of a finite cross-section.
     An on-gate grazing/plateau, endpoint hit, reverse crossing, or
-    unresolved phase at the first/last sample fails closed.
+    unresolved phase at the first/last sample fails closed. Returned
+    (fractional tick, gate index) events are in chronological order.
     """
     xy = np.asarray(xy, dtype=float)
     if xy.ndim != 2 or xy.shape[1] != 2 or not 3 <= len(xy) <= MAX_TRACE_TICKS or not np.isfinite(xy).all():
@@ -75,3 +76,4 @@ def check_crossings(xy, gates):
     expected = [(order[0]+j) % len(gates) for j in range(len(gates))]
     if order != expected or any(b[0]-a[0] <= _EPS for a, b in zip(events, events[1:])):
         raise ValueError('A physical trace does not follow the selected order of route gates.')
+    return tuple(events)
