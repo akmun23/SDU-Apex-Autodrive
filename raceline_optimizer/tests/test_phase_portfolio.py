@@ -334,3 +334,167 @@ def test_hard_timeout_saves_last_accepted_and_resume_reproves(monkeypatch,tmp_pa
     assert logs[-1][1]['reason']=='search budget exhausted during portfolio'
     assert logs[-1][1]['portfolio_turns']==0
     assert len(list(next_folder.glob('*.pending.npz')))==1
+
+
+def test_margin_hard_timeout_resumes_before_fresh_margin_or_speed(monkeypatch,tmp_path):
+    logs=[]; promoted=[]
+    init=witness()
+    ref=proof()
+    parent=phases.trace_identity(ref)
+    better=proof(24,2);better['extra_mm']=.75
+    accepted=np.c_[init.knots[:-1],init.commands]
+    accepted[:,3]=.8
+    accepted[:,0]=.123
+    plant=SimpleNamespace(library='test',digest='a'*64)
+    authority=SimpleNamespace(map_digest='b'*64,route=SimpleNamespace(sha256='c'*64))
+    road=SimpleNamespace(footprint=None,gates=None)
+    monkeypatch.setattr(phases,'rigid_margin_candidate',lambda *a,**k:None)
+    monkeypatch.setattr(phases,'LiteralPrefixKernel',lambda *a,**k:SimpleNamespace(raw=None))
+    monkeypatch.setattr(phases.ca,'external',lambda *a:None)
+    monkeypatch.setattr(phases,'wider_transfer',lambda *a,**k:None)
+    monkeypatch.setattr(phases,'alternative_transfer',lambda *a,**k:None)
+    monkeypatch.setattr(phases,'alternative_one_tick',lambda *a,**k:None)
+    def hard_stop(q,*a,remember,clearance_goal,observe):
+        assert np.isclose(clearance_goal,.0507)
+        remember(accepted)
+        q[0,0]=99.
+        raise TimeoutError()
+    monkeypatch.setattr(phases,'projection',hard_stop)
+    run=tmp_path/'old';run.mkdir()
+    def execute(folder,previous_log=None):
+        def emit(e,d):
+            nonlocal done
+            logs.append((e,d))
+            if e=='margin_retry' and d['outcome']=='proved':done=True
+        done=False
+        return phases.search_floor(init,ref,parent,None,1.,False,plant,authority,road,
+            lambda:None,lambda:0. if done else 30.,emit,
+            lambda w,p:promoted.append((w,p)),lambda *a:None,1,
+            pending_dir=folder,previous_log=previous_log)
+    best,safer=execute(run/'pending')
+    assert best is None and safer is None and not promoted
+    assert len(list((run/'pending').glob('margin-*.pending.npz')))==1
+
+    def already_warm(q,*a,clearance_goal,**k):
+        assert np.array_equal(q,accepted)
+        assert np.isclose(clearance_goal,.0507)
+        return q,{'solver':'target local residual','last_defect':0.}
+    def prove(w,*a,**k):
+        assert w is init and not promoted
+        return w,better
+    monkeypatch.setattr(phases,'projection',already_warm)
+    monkeypatch.setattr(phases,'_fixture',lambda q,N,*a:init)
+    monkeypatch.setattr(phases,'_prove',prove)
+    best,safer=execute(tmp_path/'pending',previous_log=run/'run.jsonl')
+    assert best is None and safer==(init,better) and promoted==[safer]
+    assert {'margin_pending_saved','margin_pending_resume'}<={e for e,d in logs}
+
+
+def test_margin_heartbeat_reports_progress_not_proof_and_never_stops_attempt():
+    now=[0.]
+    events=[]
+    polls=[]
+    identity=dict(family='floor',parent='trace',lap_ms=4772,sector=None,goal_gain_mm=1.5)
+    progress=phases.MarginProgress(lambda e,d:events.append((e,d)),lambda:polls.append(now[0]),
+                                   identity,clock=lambda:now[0])
+    progress.stage='projection'
+    progress.observe(22,0.001,.051)
+    for t in (29.,30.,31.,59.,60.,3200.):
+        now[0]=t
+        progress.poll()
+    assert polls==[29.,30.,31.,59.,60.,3200.]
+    assert [d['seconds'] for e,d in events if e=='margin_attempt_progress']==[30.,60.,3200.]
+    assert events[0]==('margin_attempt_start',dict(identity,stage='preparing'))
+    assert events[-1][1]['projection_iteration']==22
+    assert events[-1][1]['projection_extra_mm']==pytest.approx(1.)
+    assert all(not e.startswith('verified') for e,_ in events)
+
+def test_margin_heartbeat_checks_existing_deadline_before_reporting():
+    def timeout():
+        raise TimeoutError('outer search')
+    events=[]
+    progress=phases.MarginProgress(lambda e,d:events.append(e),timeout,{},clock=lambda:0.)
+    progress.clock=lambda:90.
+    with pytest.raises(TimeoutError,match='outer search'):
+        progress.poll()
+    assert events==['margin_attempt_start']
+
+
+@pytest.mark.parametrize('slot,family,workers', [(0,'floor',[4,3]), (2,'regional',[3]),
+                                                  (3,'regional-tail',[3])])
+def test_dynamic_margin_lane_stays_active_when_speed_wins_then_archives_old_clock(monkeypatch,slot,family,workers):
+    logs=[]; promoted=[]; previous=[]; received_workers=[]
+    original=witness()
+    base=proof()
+    base['clearance_extra_mm']=np.linspace(0.9,18.,25)
+    faster=witness((4,4,4,4,4,3))
+    clock=[24]
+    identity=phases.trace_identity(base)
+    class FakeLane:
+        active=False
+        result=None
+        def start(self,request,meta):
+            assert request.workers==1
+            assert meta['family']==family
+            assert not request.condition_seed
+            if family=='floor':
+                assert np.isclose(request.clearance_goal,.0507)
+                assert request.wall_guide_by_hold is None
+            else:
+                assert request.clearance_goal is None
+                assert request.wall_guide_by_hold.shape==(6,)
+                assert np.any(request.wall_guide_by_hold>.05)
+            self.active=True
+            self.metadata=meta
+        def drain(self):
+            if self.result is None:return [],None
+            self.active=False
+            result,self.result=self.result,None
+            return [],SimpleNamespace(metadata=self.metadata,message=result)
+    lane=FakeLane()
+    portfolio=phases.ParallelFloor(lane,lambda e,d:logs.append((e,d)),4,100.)
+    portfolio.next_family_slot=slot
+    plant=SimpleNamespace(library='test')
+    authority=SimpleNamespace(grid=SimpleNamespace(free=np.ones((3,3),bool),resolution=.05,
+            origin=(0.,0.),yaw=0.),route=SimpleNamespace(gates=()))
+    road=SimpleNamespace(footprint=None,gates=(),winding=-1)
+    monkeypatch.setattr(phases,'rigid_margin_candidate',lambda *a,**k:None)
+    def kernel(*args,workers):
+        received_workers.append(workers)
+        return SimpleNamespace(raw=None)
+    monkeypatch.setattr(phases,'LiteralPrefixKernel',kernel)
+    monkeypatch.setattr(phases.ca,'external',lambda *a:None)
+    monkeypatch.setattr(phases,'condition',lambda q,*a:q)
+    def transfer(q,*a,**k):
+        return q,faster.ticks,dict(fingerprint='active' if lane.active else 'before')
+    monkeypatch.setattr(phases,'wider_transfer',transfer)
+    monkeypatch.setattr(phases,'alternative_transfer',transfer)
+    monkeypatch.setattr(phases,'projection',lambda q,*a,**k:(q,dict(
+        solver='target local residual' if lane.active else 'bounded local stall',
+        last_defect=0. if lane.active else .1)))
+    monkeypatch.setattr(phases,'_fixture',lambda q,N,*a:original if sum(N)==24 else faster)
+    def prove(w,*a,**k):
+        if w is faster:return faster,proof(23,1)
+        if family=='regional-tail':
+            assert k['workers']==4
+            np.testing.assert_array_equal(k['wall_guide_by_hold'],phases.tail_margin_guide(original.ticks,base,2.8))
+        p=proof(24,2);p['extra_mm']=1.
+        return original,p
+    monkeypatch.setattr(phases,'_prove',prove)
+    def speed(w,p):
+        clock[0]=23
+        promoted.append(w)
+    result,_=phases.search_floor(original,base,identity,None,1.,False,plant,authority,road,
+        lambda:None,lambda:30.,lambda e,d:logs.append((e,d)),
+        lambda *_:pytest.fail('old clock must not update current margin'),
+        speed,4,floor_lane=portfolio,current_clock=lambda:clock[0],
+        store_previous_margin=lambda w,p:previous.append(w))
+    assert result[0] is faster and promoted==[faster]
+    assert portfolio.busy and lane.active and received_workers==workers
+    assert portfolio.next_family_slot==(phases._DYNAMIC_MARGIN.index(family)+1)%3+1
+    assert not previous
+    lane.result=dict(event='result',q=np.c_[original.knots[:-1],original.commands],
+                     info=dict(solver='target local residual',last_defect=0.),seconds=37.)
+    portfolio.collect()
+    assert previous==[original] and not portfolio.busy
+    assert any(e=='margin_retry' and d['outcome']=='proved previous clock' for e,d in logs)

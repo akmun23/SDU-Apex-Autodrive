@@ -115,7 +115,7 @@ def correction(A,f,lam,z,poll):
     # below; if the active loop reaches its cap this is not a QP optimality claim.
     return np.clip(d,lower,upper).reshape(-1,23)*UNIT
 
-def projection(z,model,road,poll,reserve,*,clearance_goal=None,wall_guide_by_hold=None,try_qualify=None,remember=None):
+def projection(z,model,road,poll,reserve,*,clearance_goal=None,wall_guide_by_hold=None,try_qualify=None,remember=None,observe=None):
     if wall_guide_by_hold is None:
         guide=GUIDE if clearance_goal is None else clearance_goal
         threshold=.05 if clearance_goal is None else clearance_goal
@@ -137,6 +137,8 @@ def projection(z,model,road,poll,reserve,*,clearance_goal=None,wall_guide_by_hol
         e=residual(z,y,road.winding);f=residual_vector(e,c,guide)
         cost=float(f@f);err=float(np.max(abs(e)/SCALES))
         iterations+=1
+        if observe is not None:
+            observe(iterations,err,float(np.min(c)))
         # A dynamically exact input still needs to try the distributed goal.
         # This is not a qualification threshold; the caller checks the exact
         # trace even when the soft objective stalls below its requested goal.
