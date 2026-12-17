@@ -78,3 +78,22 @@ def test_same_clock_margin_families_do_not_share_a_draft(tmp_path):
                                         route=ident.route,parent=ident.parent,ticks=ns))
     assert len(matches)==1 and matches[0][:3]==(family,sector,gain)
     assert np.array_equal(matches[0][3],q)
+
+
+def test_direct_drafts_prioritize_smallest_positive_cut_with_stable_tiebreak(tmp_path):
+    from optimizer_pending_candidate import direct_draft_spec,matching_direct_drafts
+
+    model,map_sha,route,parent=('a'*64,'b'*64,'c'*64,'d'*64)
+    q=np.zeros((5,23),dtype='<f8');q[:,3]=.8;q[:,22]=.03
+    recorded={}
+    for ticks in ((200,200,200,200,198),(199,200,200,200,200),
+                  (200,200,200,200,199),(200,200,200,200,200),
+                  (201,200,200,200,200)):
+        ident,name=direct_draft_spec(model,map_sha,route,parent,ticks)
+        save_draft(tmp_path/name,ident,q,ticks)
+        recorded[ticks]=ident.fingerprint
+    candidates=list(matching_direct_drafts(tmp_path,model=model,map_sha=map_sha,route=route,
+                                          parent=parent,parent_ms=1001,poll=lambda:None))
+    assert [target for target,_,_,_ in candidates]==[1000,999,999,998]
+    tied=[recorded[ticks] for target,_,ticks,_ in candidates if target==999]
+    assert tied==sorted(tied)

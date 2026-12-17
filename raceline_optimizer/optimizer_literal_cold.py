@@ -23,7 +23,8 @@ from optimizer_variable_shooting import condition,cycle,admissible,projection
 from optimizer_literal_kernel import LiteralPrefixKernel
 from optimizer_spatial_proposal import propose
 from optimizer_periodic_replay import STEER_MAX, TOL
-from optimizer_pending_candidate import matching_margin_drafts,matching_speed_drafts
+from optimizer_pending_candidate import (direct_draft_spec,matching_direct_drafts,
+                                         matching_margin_drafts,matching_speed_drafts,save_draft)
 from optimizer_variable_witness import load_fixture,make_fixture,save_fixture
 from optimizer_exact_seam import rescue_recursive_seam
 from optimizer_joint_seam import rescue_joint_seam
@@ -154,6 +155,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
     distributed_files={}
     accepted_witness=None
     accepted_proof=None
+    resumed_direct=None
     floor_clock=None
     floor_paid=1.e-6
     floor_censored=False
@@ -251,19 +253,36 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 poll()
                 ns=rec.ticks
                 parent=np.column_stack((np.asarray(rec.knots)[:-1],rec.commands))
+                accepted_witness,accepted_proof=rec,proof
+                best=save_proof(rec,proof)
+                best['proof_paid_s']=proof_paid
                 cut=resume_first_cut(sum(ns),budget_s-paid())
-                drafted=next(matching_speed_drafts(resume.parent/'pending',
+                old_identity=trace_identity(proof)
+                for draft_target,draft_q,draft_n,draft_path in matching_direct_drafts(
+                        resume.parent/'pending',model=plant.digest,map_sha=authority.map_digest,
+                        route=authority.route.sha256,parent=old_identity,parent_ms=sum(ns),poll=poll):
+                    # Reject even a structurally valid draft if current advance
+                    # cannot reproduce the exact hold sequence from this proof.
+                    try:fresh=advance(parent,ns,draft_target,lim)
+                    except (ValueError,RuntimeError,AssertionError) as exc:
+                        record('direct_pending_refusal',dict(parent=old_identity,target_ms=draft_target,reason=str(exc)))
+                        continue
+                    if fresh is None or tuple(fresh[1])!=draft_n:
+                        record('direct_pending_refusal',dict(parent=old_identity,target_ms=draft_target,
+                               reason='draft does not match the direct advance schedule'))
+                        continue
+                    resumed_direct=(draft_q,draft_n,draft_path.name)
+                    cut=sum(ns)-draft_target
+                    break
+                drafted=None if resumed_direct is not None else next(matching_speed_drafts(resume.parent/'pending',
                     model=plant.digest,map_sha=authority.map_digest,route=authority.route.sha256,
                     parent=trace_identity(proof),target_ms=sum(ns)-1),None)
-                if drafted is None:
+                if drafted is None and resumed_direct is None:
                     drafted=next(matching_margin_drafts(resume.parent/'pending',
                         model=plant.digest,map_sha=authority.map_digest,route=authority.route.sha256,
                         parent=trace_identity(proof),ticks=ns),None)
                 if drafted is not None:cut=0
                 target=sum(ns)-max(1,cut)
-                accepted_witness,accepted_proof=rec,proof
-                best=save_proof(rec,proof)
-                best['proof_paid_s']=proof_paid
                 record('resume',dict(baseline=best,target_ms=target))
             while True:
                 if floor_lane is not None:floor_lane.collect()
@@ -305,7 +324,15 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                     cut=1;target=sum(ns)-cut;floor_clock=None
                     continue
                 init_start=paid()
-                warm=advance(parent,ns,target,lim) if parent is not None else None
+                resumed=resumed_direct is not None
+                if resumed:
+                    draft_q,draft_n,draft_filename=resumed_direct
+                    warm=(draft_q,draft_n)
+                    resumed_direct=None
+                    record('direct_pending_resume',dict(parent=trace_identity(accepted_proof),
+                           target_ms=target,fingerprint=fingerprint(draft_n),file=draft_filename))
+                else:
+                    warm=advance(parent,ns,target,lim) if parent is not None else None
                 if warm is None and parent is not None:
                     cut//=2
                     target=sum(ns)-cut
@@ -313,7 +340,30 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 z,N=warm if warm is not None else seed(profile,target,plant,lim)
                 k=LiteralPrefixKernel(plant.library,N,workers=
                       workers if floor_lane is None else floor_lane.foreground_workers)
-                z=condition(z,N,k.raw,poll)
+                if not resumed:z=condition(z,N,k.raw,poll)
+                draft_spec=None
+                last_accepted=None
+                if accepted_witness is not None:
+                    draft_spec=direct_draft_spec(plant.digest,authority.map_digest,
+                                                 authority.route.sha256,trace_identity(accepted_proof),N)
+                def remember_direct(q):
+                    nonlocal last_accepted
+                    last_accepted=q.copy()
+                def keep_direct(q):
+                    if q is None or draft_spec is None:return
+                    identity,name=draft_spec
+                    try:
+                        folder=output/'pending'
+                        folder.mkdir(mode=0o700,parents=False,exist_ok=True)
+                        # This always saves the originally scheduled literal
+                        # clock, never a later cyclic repair's rotated vector.
+                        save_draft(folder/name,identity,q,draft_ticks)
+                        record('direct_pending_saved',dict(parent=identity.parent,target_ms=identity.target_ms,
+                                                           fingerprint=identity.fingerprint,file=name))
+                    except (ValueError,OSError) as exc:
+                        record('direct_pending_refusal',dict(parent=identity.parent,target_ms=identity.target_ms,
+                                                              reason=str(exc)))
+                draft_ticks=tuple(N)
                 solve_start=paid()
                 checkpoint=None
                 tried_early=False
@@ -322,7 +372,12 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                     nonlocal checkpoint,tried_early,early_seconds
                     # An extra qualification attempt, not a local stop or a new
                     # physical tolerance. Resume the same projection if refused.
-                    if tried_early or not (8.*TOL<defect<=12.*TOL and budget_s-paid()>7.):
+                    # A paid direct draft can be near closure even though a
+                    # restarted damping state would otherwise stall immediately.
+                    # Only widen the search for a repair proposal; it still
+                    # needs the original independent physical qualification.
+                    upper=(16. if resumed else 12.)*TOL
+                    if tried_early or not (8.*TOL<defect<=upper and budget_s-paid()>7.):
                         return False
                     tried_early=True
                     early_start=paid()
@@ -339,54 +394,62 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                         early_seconds=paid()-early_start
                     return checkpoint is not None
                 opts=dict(try_qualify=check_direct) if parent is not None and cut==1 else {}
-                q,info=projection(z,k,road,poll,reserve=lambda:budget_s-paid()<=2.,**opts)
-                proof_start=paid()
-                row=dict(target_ms=target,cut_ms=cut,**info)
-                if tried_early:row['early_joint_seconds']=early_seconds
-                checked=None
-                if checkpoint is not None:
-                    witness,checked=checkpoint
-                    N=witness.ticks
-                    if sum(N)!=target:
-                        raise ValueError('early joint proof changed lap clock')
-                    q=np.column_stack((witness.knots[:-1],witness.commands))
-                    row['early_joint_seam']=True
-                if checked is None and row['last_defect']<=TOL:
-                    witness=make_fixture(N,q[:,21:],cycle(q,road.winding),winding=road.winding,
-                        map_sha256=authority.map_digest,route_sha256=authority.route.sha256,
-                        model_sha256=plant.digest)
-                    try:
-                        checked=plant.prove(witness,authority,poll=poll)
-                    except (ValueError,RuntimeError) as err:
-                        row['refused']=str(err)
-                        if (isinstance(err,ValueError)
-                                and str(err)=='recursive seam' and budget_s-paid()>=5.):
-                            rescued=rescue_recursive_seam(plant,authority,road,witness,poll,
-                                                          record,seconds=budget_s-paid())
-                            if rescued is not None:
-                                witness,checked=rescued
-                                q=np.column_stack((witness.knots[:-1],witness.commands))
-                                row['initial_proof_refusal']=row.pop('refused')
-                                row['repaired_recursive_seam']=True
-                if checked is None and parent is not None and joint_repair_eligible(info,budget_s-paid()):
-                    rescue_start=paid()
-                    try:
-                        draft=make_fixture(N,q[:,21:],cycle(q,road.winding),winding=road.winding,
-                                           map_sha256=authority.map_digest,route_sha256=authority.route.sha256,
-                                           model_sha256=plant.digest)
-                        rescued=rescue_joint_seam(plant,authority,road,draft,poll,lambda:budget_s-paid(),record)
-                    except (ValueError,RuntimeError) as err:
-                        row['joint_repair_refused']=str(err)
-                        rescued=None
-                    row['joint_repair_seconds']=paid()-rescue_start
-                    if rescued is not None:
-                        witness,checked=rescued
+                if draft_spec is not None:opts['remember']=remember_direct
+                try:
+                    q,info=projection(z,k,road,poll,reserve=lambda:budget_s-paid()<=2.,**opts)
+                    proof_start=paid()
+                    row=dict(target_ms=target,cut_ms=cut,**info)
+                    if tried_early:row['early_joint_seconds']=early_seconds
+                    checked=None
+                    if checkpoint is not None:
+                        witness,checked=checkpoint
                         N=witness.ticks
                         if sum(N)!=target:
-                            raise ValueError('joint seam recovery changed lap clock')
+                            raise ValueError('early joint proof changed lap clock')
                         q=np.column_stack((witness.knots[:-1],witness.commands))
-                        row['repaired_joint_seam_and_wall']=True
-                proof_paid=paid()
+                        row['early_joint_seam']=True
+                    if checked is None and row['last_defect']<=TOL:
+                        witness=make_fixture(N,q[:,21:],cycle(q,road.winding),winding=road.winding,
+                            map_sha256=authority.map_digest,route_sha256=authority.route.sha256,
+                            model_sha256=plant.digest)
+                        try:
+                            checked=plant.prove(witness,authority,poll=poll)
+                        except (ValueError,RuntimeError) as err:
+                            row['refused']=str(err)
+                            if (isinstance(err,ValueError)
+                                    and str(err)=='recursive seam' and budget_s-paid()>=5.):
+                                rescued=rescue_recursive_seam(plant,authority,road,witness,poll,
+                                                              record,seconds=budget_s-paid())
+                                if rescued is not None:
+                                    witness,checked=rescued
+                                    q=np.column_stack((witness.knots[:-1],witness.commands))
+                                    row['initial_proof_refusal']=row.pop('refused')
+                                    row['repaired_recursive_seam']=True
+                    if checked is None and parent is not None and joint_repair_eligible(info,budget_s-paid()):
+                        rescue_start=paid()
+                        try:
+                            draft=make_fixture(N,q[:,21:],cycle(q,road.winding),winding=road.winding,
+                                               map_sha256=authority.map_digest,route_sha256=authority.route.sha256,
+                                               model_sha256=plant.digest)
+                            rescued=rescue_joint_seam(plant,authority,road,draft,poll,lambda:budget_s-paid(),record)
+                        except (ValueError,RuntimeError) as err:
+                            row['joint_repair_refused']=str(err)
+                            rescued=None
+                        row['joint_repair_seconds']=paid()-rescue_start
+                        if rescued is not None:
+                            witness,checked=rescued
+                            N=witness.ticks
+                            if sum(N)!=target:
+                                raise ValueError('joint seam recovery changed lap clock')
+                            q=np.column_stack((witness.knots[:-1],witness.commands))
+                            row['repaired_joint_seam_and_wall']=True
+                    proof_paid=paid()
+                except TimeoutError:
+                    keep_direct(last_accepted)
+                    raise
+                if ((checked is None and info['solver']=='proof reserve')
+                        or proof_paid>budget_s):
+                    keep_direct(last_accepted)
                 if checked is not None and proof_paid<=budget_s:
                     best=save_proof(witness,checked);best_margin=None
                     distributed_margin.clear()

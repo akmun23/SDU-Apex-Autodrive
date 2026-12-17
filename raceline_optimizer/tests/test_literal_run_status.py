@@ -113,3 +113,112 @@ def test_direct_near_checkpoint_publishes_only_exact_proof(tmp_path,monkeypatch)
     result=next(row for row in rows if row['event']=='candidate')
     assert result['early_joint_seam'] and result['verified']['lap_s']==4.783
     assert rows[-1]['best']['lap_s']==4.783
+
+
+@pytest.mark.parametrize('stop_at', ['reserve','project timeout','proof timeout'])
+def test_direct_draft_resumes_via_cli_only_after_exact_parent_and_schedule(tmp_path,monkeypatch,stop_at):
+    from optimizer_pending_candidate import direct_draft_spec,load_draft,save_draft
+
+    x=np.zeros((21,21));x[:,3]=.8;x[-1,2]=-2*np.pi
+    parent=runner.make_fixture([239]*19+[243],[[0.,.03]]*20,x,winding=-1,map_sha256='a'*64,
+                              route_sha256='b'*64,model_sha256='c'*64)
+    expected=(*parent.ticks[:-1],242)
+    forged=(238,*parent.ticks[1:])
+    assert sum(expected)==sum(forged)==4783 and expected!=forged
+    proof=dict(lap_s=4.784,extra_mm=.953,trace=np.zeros((1,21)),clearance_profile={})
+    different=dict(proof,trace=np.full((1,21),2.))
+    new_proof=dict(proof,lap_s=4.783,trace=np.ones((1,21)))
+    track=SimpleNamespace(grid=SimpleNamespace(resolution=.05,origin=(0.,0.),yaw=0.,
+                          free=np.zeros((3,3),bool)),map_digest='a'*64,
+                          route=SimpleNamespace(winding=-1,sha256='b'*64,gates=()))
+    state=dict(mode='save', advances=[], proofs=[], resumed=False)
+    repairs=[]
+    def refuse_repair(*args,**kwargs):
+        repairs.append(state['mode'])
+        return None
+    def prove(w,*a,**k):
+        state['proofs'].append(w.ticks)
+        if sum(w.ticks)==4784:return different if state['mode']=='wrong' else proof
+        if state['mode']=='save':raise TimeoutError()
+        assert state['mode']=='resume' and w.ticks==expected
+        assert w.knots[2][0]==pytest.approx(.314)
+        return new_proof
+    def advance(q,N,target,limit):
+        state['advances'].append((N,target))
+        return q,(*N[:-1],target-sum(N[:-1]))
+    def project(q,*args,remember,**opts):
+        remember(q)
+        if state['mode']=='save':
+            good=q.copy();good[2,0]=.271;remember(good)
+            rejected=good.copy();rejected[2,0]=.999
+            if stop_at=='project timeout':raise TimeoutError()
+            if stop_at=='proof timeout':return good,dict(solver='target local residual',last_defect=0.,iterations=2)
+            return good,dict(solver='proof reserve',last_defect=1.,iterations=2)
+        if state['mode'] in ('wrong','forged'):
+            assert q[2,0]==0.
+            assert not opts['try_qualify'](q,13.*runner.TOL)
+            assert repairs==[]
+            raise TimeoutError()
+        if state['resumed']:raise TimeoutError()
+        state['resumed']=True
+        assert q[2,0]==pytest.approx(.271)
+        assert not opts['try_qualify'](q,16.1*runner.TOL)
+        assert repairs==[]
+        assert not opts['try_qualify'](q,13.*runner.TOL)  # helper refuses
+        assert not opts['try_qualify'](q,14.*runner.TOL)  # one probe only
+        assert repairs==['resume']
+        q=q.copy();q[2,0]=.314;remember(q)
+        return q,dict(solver='target local residual',last_defect=0.,iterations=1)
+    monkeypatch.setattr(runner,'prepare_authority',lambda *a,**k:track)
+    monkeypatch.setattr(runner,'NativeOrbit',lambda *a,**k:SimpleNamespace(digest='c'*64,library='noop',prove=prove))
+    monkeypatch.setattr(runner.tire_seed,'limits',lambda *a:None)
+    monkeypatch.setattr(runner,'geos_footprint_session',lambda *a,**k:nullcontext(None))
+    monkeypatch.setattr(runner,'LiteralPrefixKernel',lambda *a,**k:SimpleNamespace(raw=None))
+    monkeypatch.setattr(runner,'condition',lambda q,*a:q)
+    monkeypatch.setattr(runner,'advance',advance)
+    monkeypatch.setattr(runner,'projection',project)
+    monkeypatch.setattr(runner,'rescue_joint_seam',refuse_repair)
+    monkeypatch.setattr(runner,'search_floor',lambda *a,**k:(None,None))
+    seed=tmp_path/'seed.npz'
+    runner.save_durable_witness(seed,parent)
+    def run(name,source,seconds=100.):
+        dest=tmp_path/name
+        assert runner.run(tmp_path,tmp_path/'map',tmp_path/'yaml',dest,'clockwise',None,seconds,source)==0
+        entries=[json.loads(line) for line in (dest/'run.jsonl').read_text().splitlines()]
+        return dest,entries
+    old,entries=run('old',seed)
+    assert entries[-1]['best']['lap_s']==4.784
+    saved=[r for r in entries if r['event']=='direct_pending_saved']
+    assert len(saved)==1
+    baseline=old/entries[-1]['best']['witness']
+    ident,name=direct_draft_spec('c'*64,'a'*64,'b'*64,runner.trace_identity(proof),expected)
+    assert (old/'pending'/name).is_file() and saved[0]['file']==name
+    accepted,N=load_draft(old/'pending'/name,ident)
+    assert N==expected and accepted[2,0]==pytest.approx(.271)
+    # Put an internally consistent but wrong advance schedule first, so that
+    # resume must reject it and find the true draft rather than blindly load it.
+    wrong_ident,wrong_name=direct_draft_spec('c'*64,'a'*64,'b'*64,runner.trace_identity(proof),forged)
+    assert wrong_name!=name
+    forged_home=tmp_path/'forged-source';forged_home.mkdir()
+    forged_base=forged_home/baseline.name
+    forged_base.write_bytes(baseline.read_bytes())
+    (forged_home/'pending').mkdir()
+    save_draft(forged_home/'pending'/wrong_name,wrong_ident,accepted,forged)
+    state.update(mode='forged',advances=[],proofs=[])
+    _,entries=run('forged',forged_base)
+    assert entries[-1]['best']['lap_s']==4.784
+    assert any(e['event']=='direct_pending_refusal' for e in entries)
+    assert not any(e['event']=='direct_pending_resume' for e in entries)
+    assert state['proofs']==[parent.ticks]
+    state.update(mode='wrong',advances=[],proofs=[])
+    _,entries=run('wrong',baseline)
+    assert entries[-1]['best']['lap_s']==4.784
+    assert not any(e['event']=='direct_pending_resume' for e in entries)
+    assert state['proofs']==[parent.ticks]
+    state.update(mode='resume',advances=[],proofs=[])
+    _,entries=run('resumed',baseline,seconds=360.)
+    assert entries[-1]['best']['lap_s']==4.783
+    assert any(e['event']=='direct_pending_resume' and e['file']==name for e in entries)
+    assert state['proofs']==[parent.ticks,expected]
+    assert all(t==4783 for _,t in state['advances'][:-1])
+    assert state['advances'][-1]==(expected,4782)

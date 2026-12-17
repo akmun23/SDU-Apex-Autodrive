@@ -169,3 +169,40 @@ def matching_margin_drafts(folder, *, model,map_sha,route,parent,ticks):
             continue
         if tuple(ticks)==N:
             yield family,sector,gain,q
+
+
+def direct_draft_spec(model,map_sha,route,parent,ticks):
+    """The literal clock vector and algorithm version identify a direct cut."""
+    ticks=literal_ticks(ticks)
+    target=sum(ticks)
+    fp=hashlib.sha256(np.asarray(ticks,dtype='<i8').tobytes()).hexdigest()
+    ident=CandidateID(model,map_sha,route,parent,fp,target,'literal-native-direct-v1')
+    return ident,f'direct-{parent[:16]}-{target}-{fp}.pending.npz'
+
+
+def matching_direct_drafts(folder, *, model,map_sha,route,parent,parent_ms,poll):
+    """Find same-parent drafts; caller must also regenerate their advance schedule."""
+    if not folder.is_dir():return
+    prefix=f'direct-{parent[:16]}-'
+    suffix='.pending.npz'
+    try:paths=list(folder.glob(prefix+'*'+suffix))
+    except OSError:return
+    ranked=[]
+    for path in paths:
+        poll()
+        encoded,sep,fp=path.name[len(prefix):-len(suffix)].partition('-')
+        if (not sep or not encoded.isascii() or not encoded.isdecimal() or len(encoded)>6
+                or len(fp)!=64 or any(c not in '0123456789abcdef' for c in fp)):
+            continue
+        target=int(encoded)
+        if not 0<target<parent_ms or str(target)!=encoded:continue
+        ranked.append((-target,fp,path))
+    # Resume the smallest outstanding cut first; filename text is not a
+    # numeric order, and equal-target alternatives have a stable SHA order.
+    for neg_target,fp,path in sorted(ranked):
+        poll()
+        target=-neg_target
+        ident=CandidateID(model,map_sha,route,parent,fp,target,'literal-native-direct-v1')
+        try:q,ticks=load_draft(path,ident)
+        except (ValueError,OSError,BadZipFile,EOFError):continue
+        yield target,q,ticks,path
