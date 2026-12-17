@@ -126,6 +126,12 @@ def joint_repair_eligible(info, remaining_s):
             and TOL<info['last_defect']<=8.*TOL)
 
 
+def should_branch_after_stall(info, cut, accepted_proof):
+    """A tight verified trajectory with a fully stalled local cut needs diversity."""
+    return (cut>1 and accepted_proof is not None and accepted_proof['extra_mm']<3.
+            and info['solver']=='bounded local stall' and info['last_defect']>8.*TOL)
+
+
 def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_witness=None,workers=1):
     start=time.monotonic()
     if not math.isfinite(budget_s) or budget_s<1:
@@ -148,6 +154,8 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
     floor_clock=None
     floor_paid=1.e-6
     floor_censored=False
+    deferred_cut=0
+    tested_portfolio=False
     last_margin_stop=None
     failure=None
     stop='search exhausted'
@@ -243,6 +251,9 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                     stop='search budget reserve'
                     break
                 if cut<1:
+                    if tested_portfolio:
+                        stop='tested portfolio and smaller cuts exhausted'
+                        break
                     if accepted_witness is None:
                         stop='smallest literal cut exhausted'
                         break
@@ -257,7 +268,14 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                                             if resume_witness is not None else None)
                     if improved is None:
                         stop=last_margin_stop or 'tested portfolio exhausted'
+                        if deferred_cut>0 and stop=='tested portfolio exhausted':
+                            cut,deferred_cut=deferred_cut,0
+                            tested_portfolio=True
+                            target=sum(ns)-cut
+                            continue
                         break
+                    tested_portfolio=False
+                    deferred_cut=0
                     accepted_witness,accepted_proof=improved
                     ns=accepted_witness.ticks
                     parent=np.column_stack((accepted_witness.knots[:-1],accepted_witness.commands))
@@ -318,6 +336,8 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                     distributed_margin.clear()
                     distributed_files.clear()
                     accepted_witness,accepted_proof=witness,checked
+                    tested_portfolio=False
+                    deferred_cut=0
                     row['verified']={k:v for k,v in best.items() if k not in ('proof_paid_s','paid_s')}
                     parent,ns=q,N
                     floor_clock=None
@@ -341,6 +361,15 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                     elif paid()-begin<6.:cut=min(250,max(cut,int(.035*sum(ns))))
                     elif paid()-begin>20.:cut=max(1,int(.75*cut))
                     target=sum(ns)-cut
+                elif (not tested_portfolio and should_branch_after_stall(info,cut,accepted_proof)):
+                    deferred_cut=cut//2
+                    floor_clock=None
+                    floor_paid=max(1.e-6,proof_paid-begin)
+                    floor_censored=False
+                    record('search_redirect',dict(failed_cut_ms=cut,smaller_cut_deferred=deferred_cut,
+                        scaled_defect=info['last_defect'],lap_ms=sum(ns),reason='natural stall on tight parent'))
+                    cut=0
+                    target=sum(ns)-1
                 else:
                     cut//=2
                     target=sum(ns)-cut

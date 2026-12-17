@@ -278,7 +278,7 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
              outcome=outcome,seconds=time.monotonic()-started,defect=info['last_defect'],**meta))
         return trial
 
-    emit('phase',dict(phase='portfolio',reason='one-tick speed attempt stalled',lap_ms=fastest_ms,
+    emit('phase',dict(phase='portfolio',reason='direct speed attempt ended',lap_ms=fastest_ms,
                       speed_attempt_seconds=ordinary_paid,speed_attempt_censored=censored))
     speed_cursor=margin_cursor=family_cursor=0
     speed_turns={}
