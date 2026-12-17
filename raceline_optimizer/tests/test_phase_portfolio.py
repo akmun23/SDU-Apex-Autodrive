@@ -418,3 +418,67 @@ def test_margin_heartbeat_checks_existing_deadline_before_reporting():
     with pytest.raises(TimeoutError,match='outer search'):
         progress.poll()
     assert events==['margin_attempt_start']
+
+
+def test_floor_lane_stays_active_when_speed_wins_then_archives_old_clock(monkeypatch):
+    logs=[]; promoted=[]; previous=[]; received_workers=[]
+    original=witness()
+    base=proof()
+    faster=witness((4,4,4,4,4,3))
+    clock=[24]
+    identity=phases.trace_identity(base)
+    class FakeLane:
+        active=False
+        result=None
+        def start(self,request,meta):
+            assert request.workers==1
+            assert np.isclose(request.clearance_goal,.0507)
+            self.active=True
+            self.metadata=meta
+        def drain(self):
+            if self.result is None:return [],None
+            self.active=False
+            result,self.result=self.result,None
+            return [],SimpleNamespace(metadata=self.metadata,message=result)
+    lane=FakeLane()
+    portfolio=phases.ParallelFloor(lane,lambda e,d:logs.append((e,d)),4,100.)
+    plant=SimpleNamespace(library='test')
+    authority=SimpleNamespace(grid=SimpleNamespace(free=np.ones((3,3),bool),resolution=.05,
+            origin=(0.,0.),yaw=0.),route=SimpleNamespace(gates=()))
+    road=SimpleNamespace(footprint=None,gates=(),winding=-1)
+    monkeypatch.setattr(phases,'rigid_margin_candidate',lambda *a,**k:None)
+    def kernel(*args,workers):
+        received_workers.append(workers)
+        return SimpleNamespace(raw=None)
+    monkeypatch.setattr(phases,'LiteralPrefixKernel',kernel)
+    monkeypatch.setattr(phases.ca,'external',lambda *a:None)
+    monkeypatch.setattr(phases,'condition',lambda q,*a:q)
+    def transfer(q,*a,**k):
+        return q,faster.ticks,dict(fingerprint='active' if lane.active else 'before')
+    monkeypatch.setattr(phases,'wider_transfer',transfer)
+    monkeypatch.setattr(phases,'alternative_transfer',transfer)
+    monkeypatch.setattr(phases,'projection',lambda q,*a,**k:(q,dict(
+        solver='target local residual' if lane.active else 'bounded local stall',
+        last_defect=0. if lane.active else .1)))
+    monkeypatch.setattr(phases,'_fixture',lambda q,N,*a:original if sum(N)==24 else faster)
+    def prove(w,*a,**k):
+        if w is faster:return faster,proof(23,1)
+        p=proof(24,2);p['extra_mm']=1.
+        return original,p
+    monkeypatch.setattr(phases,'_prove',prove)
+    def speed(w,p):
+        clock[0]=23
+        promoted.append(w)
+    result,_=phases.search_floor(original,base,identity,None,1.,False,plant,authority,road,
+        lambda:None,lambda:30.,lambda e,d:logs.append((e,d)),
+        lambda *_:pytest.fail('old clock must not update current margin'),
+        speed,4,floor_lane=portfolio,current_clock=lambda:clock[0],
+        store_previous_margin=lambda w,p:previous.append(w))
+    assert result[0] is faster and promoted==[faster]
+    assert portfolio.busy and lane.active and received_workers==[4,3]
+    assert not previous
+    lane.result=dict(event='result',q=np.c_[original.knots[:-1],original.commands],
+                     info=dict(solver='target local residual',last_defect=0.),seconds=37.)
+    portfolio.collect()
+    assert previous==[original] and not portfolio.busy
+    assert any(e=='margin_retry' and d['outcome']=='proved previous clock' for e,d in logs)

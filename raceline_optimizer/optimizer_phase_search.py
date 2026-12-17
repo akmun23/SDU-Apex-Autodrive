@@ -45,6 +45,72 @@ class MarginProgress:
                       seconds=now-self.started,**self.stats))
 
 
+class ParallelFloor:
+    """One running floor candidate, with archive/proof work owned by the caller."""
+    def __init__(self,lane,emit,workers,deadline):
+        self.lane=lane
+        self.emit=emit
+        self.workers=workers
+        self.deadline=deadline
+        self.current=None
+        self.done=None
+        self.last_draft=None
+        self.disabled=False
+
+    @property
+    def busy(self):
+        return self.current is not None
+
+    @property
+    def foreground_workers(self):
+        return self.workers-int(self.lane.active)
+
+    def start(self,request,identity,finish):
+        if self.busy:
+            raise RuntimeError('floor lane already has unfinished work')
+        self.lane.start(request,dict(identity))
+        self.current=(dict(identity),finish)
+        self.emit('margin_attempt_start',dict(identity,stage='dispatched',parallel=True))
+
+    def observe(self):
+        if self.current is not None:
+            self._receive(*self.lane.drain())
+
+    def _receive(self,events,terminal):
+        if self.current is None:
+            return
+        identity,_=self.current
+        for e in events:
+            if e['event']=='checkpoint':
+                self.last_draft=e.get('draft')
+            elif e['event']=='stage':
+                self.emit('margin_attempt_stage',dict(identity,stage=e['stage'],parallel=True))
+            elif e['event']=='progress':
+                self.emit('margin_attempt_progress',dict(identity,stage=e['stage'],parallel=True,
+                          seconds=e['seconds'],projection_iteration=e.get('iterations'),
+                          projection_defect=e.get('defect'),projection_extra_mm=e.get('sampled_extra_mm')))
+        if terminal is not None:
+            self.done=terminal.message
+            if self.done['event']!='result' and self.done.get('draft') is None:
+                self.done=dict(self.done,draft=self.last_draft)
+
+    def collect(self,*,qualify=True):
+        self.observe()
+        if self.done is not None:
+            _,finish=self.current
+            result=self.done
+            self.done=self.current=self.last_draft=None
+            finish(result,qualify)
+
+    def close(self):
+        self._receive(*self.lane.close())
+        if self.done is not None:
+            _,finish=self.current
+            result=self.done
+            self.done=self.current=self.last_draft=None
+            finish(result,False)
+
+
 def fingerprint(ticks):
     return hashlib.sha256(np.asarray(ticks,dtype='<i8').tobytes()).hexdigest()
 
@@ -167,7 +233,8 @@ def restored_attempts(log_path, identity, clock, signed_pairs=None):
 
 def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, censored,
                  plant, authority, road, poll, remaining, emit, store_margin, store_speed,
-                 workers, *, store_distributed=None, previous_log=None, pending_dir=None):
+                 workers, *, store_distributed=None, previous_log=None, pending_dir=None,
+                 floor_lane=None, current_clock=None, store_previous_margin=None):
     """Explore a portfolio after a one-tick stall, not one pass per policy.
 
     Only independent proof can update the portfolio. A duplicate clock is
@@ -206,7 +273,89 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
             if store_distributed is not None:store_distributed(w,p,promoted)
         return bool(promoted or safest[0] is w)
 
+    def start_floor(key,draft=None):
+        from map_track import BODY_LIMITS
+        from optimizer_margin_lane import FloorLaneRequest
+        ident,family,sector,gain=key
+        old,p=parents[ident]
+        q=np.column_stack((old.knots[:-1],old.commands)) if draft is None else draft
+        grid=authority.grid
+        identity=dict(family=family,parent=ident,lap_ms=fastest_ms,sector=sector,goal_gain_mm=gain)
+        pending=None
+        if pending_dir is not None:
+            pending=margin_draft_spec(plant.digest,authority.map_digest,authority.route.sha256,
+                                      trace_identity(p),old.ticks,family,sector,gain)
+
+        def keep(q):
+            if q is None or pending is None:return
+            key,name=pending
+            try:
+                pending_dir.mkdir(mode=0o700,parents=False,exist_ok=True)
+                save_draft(pending_dir/name,key,q,old.ticks)
+                emit('margin_pending_saved',dict(identity,file=name))
+            except (ValueError,OSError) as exc:
+                emit('pending_refusal',dict(identity,reason=str(exc)))
+
+        def finish(result,qualify):
+            outcome='resolved'
+            candidate=None
+            verified_extra=None
+            solved=result.get('q')
+            if not qualify or remaining()<=0. or result['event']!='result':
+                keep(result.get('draft',solved))
+                outcome='refused' if result['event']=='failure' else 'censored'
+            else:
+                info=result['info']
+                try:
+                    if info['last_defect']<=TOL and remaining()>0.:
+                        candidate=_prove(_fixture(solved,old.ticks,old,road),plant,authority,road,
+                                         poll,remaining,emit)
+                    if candidate is not None:
+                        if tuple(candidate[0].ticks)!=tuple(old.ticks):
+                            raise ValueError('parallel margin candidate changed the literal clock')
+                        verified_extra=candidate[1]['extra_mm']
+                        if current_clock() == fastest_ms:
+                            if archive(candidate,sector):outcome='proved'
+                        elif store_previous_margin is not None:
+                            checked=candidate[1]
+                            profile=lambda report:report['clearance_profile']['sectors']
+                            if (checked['extra_mm']>p['extra_mm']+.10 or any(
+                                    new['p10_mm']>old['p10_mm']+.10
+                                    for new,old in zip(profile(checked),profile(p),strict=True))):
+                                store_previous_margin(*candidate)
+                                outcome='proved previous clock'
+                    elif info['solver']=='proof reserve':
+                        keep(solved)
+                        outcome='censored'
+                except TimeoutError:
+                    keep(solved)
+                    outcome='censored'
+                except (ValueError,RuntimeError) as exc:
+                    emit('candidate_refusal',dict(identity,reason=str(exc)))
+                    outcome='refused'
+            if result.get('error'):
+                emit('floor_lane_terminal',dict(identity,outcome=outcome,reason=result['error']))
+            emit('margin_retry',dict(identity,outcome=outcome,parallel=True,
+                         seconds=result.get('seconds'),extra_mm=(safest[1]['extra_mm']
+                            if verified_extra is None else verified_extra)))
+
+        request=FloorLaneRequest(str(plant.library),tuple(old.ticks),q,grid.free,grid.resolution,
+                                 grid.origin,grid.yaw,BODY_LIMITS,authority.route.gates,
+                                 road.winding,1,floor_lane.deadline,.05+.001*(p['extra_mm']+gain),2.)
+        floor_lane.start(request,identity,finish)
+        seen_margin.add((ident,family,sector,gain))
+        if draft is not None:
+            emit('margin_pending_resume',dict(identity,parallel=True))
+        return 'active'
+
     def geometry(key,draft=None):
+        if floor_lane is not None and not floor_lane.disabled and key[1]=='floor':
+            try:return start_floor(key,draft)
+            except OSError as exc:
+                floor_lane.disabled=True
+                emit('floor_lane_unavailable',dict(lap_ms=fastest_ms,reason=str(exc)))
+                # Still evaluate this candidate through the original serial path.
+
         ident,family,sector,gain=key
         seen_margin.add(key)
         started=time.monotonic()
@@ -224,7 +373,8 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
                 candidate=_prove(proposal,plant,authority,road,attempt_poll,remaining,emit)
         else:
             q=np.column_stack((old.knots[:-1],old.commands)) if draft is None else draft
-            kernel=LiteralPrefixKernel(plant.library,old.ticks,workers=workers)
+            kernel=LiteralPrefixKernel(plant.library,old.ticks,workers=
+                      workers if floor_lane is None else floor_lane.foreground_workers)
             pending=None
             if pending_dir is not None:
                 pending=margin_draft_spec(plant.digest,authority.map_digest,authority.route.sha256,
@@ -262,7 +412,8 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
                 if info['last_defect']<=TOL and remaining()>0.:
                     progress.stage='proof'
                     candidate=_prove(_fixture(q,old.ticks,old,road),plant,authority,road,attempt_poll,remaining,emit,
-                                     workers=workers if family=='regional-tail' else None,
+                                     workers=(workers if floor_lane is None else floor_lane.foreground_workers)
+                                     if family=='regional-tail' else None,
                                      wall_guide_by_hold=options.get('wall_guide_by_hold'))
             except TimeoutError:
                 persist(accepted)
@@ -319,7 +470,8 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
         if sum(N)!=target:raise ValueError('speed proposal changed the target clock')
         excluded.add(meta['fingerprint'])
         if 'signed_sectors' in meta:wide_pairs[parent].add(tuple(meta['signed_sectors']))
-        kernel=LiteralPrefixKernel(plant.library,N,workers=workers)
+        kernel=LiteralPrefixKernel(plant.library,N,workers=
+                  workers if floor_lane is None else floor_lane.foreground_workers)
         identity=None;draft_name=None
         if pending_dir is not None:
             identity=CandidateID(plant.digest,authority.map_digest,authority.route.sha256,
@@ -422,7 +574,7 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
                     parent=trace_identity(verified),ticks=reference.ticks):
                 if remaining()<=2.:break
                 key=(seed_row,family,sector,gain)
-                if key in seen_margin:continue
+                if key in seen_margin or (family=='floor' and floor_lane is not None and floor_lane.busy):continue
                 try:geometry(key,draft=z)
                 except (ValueError,RuntimeError) as err:
                     emit('pending_refusal',dict(lap_ms=fastest_ms,parent=seed_row,family=family,reason=str(err)))
@@ -446,6 +598,7 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
             for offset in range(len(groups)):
                 slot=(family_cursor+offset)%len(groups)
                 for family,pair,sector,gains in groups[slot]:
+                    if family=='floor' and floor_lane is not None and floor_lane.busy:continue
                     ident=trace_identity(pair[1])
                     if ident==root_identity:ident=seed_row
                     parents[ident]=pair
@@ -457,6 +610,7 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
                             return key
             return None
         while remaining()>2.:
+            if floor_lane is not None:floor_lane.collect()
             moved=False
             key=all_margin()
             if key is not None:
@@ -492,7 +646,12 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
                     emit('candidate_refusal',dict(target_ms=target,parent=parent,family=family,reason=str(err)))
                 if trial is not None:return trial,safest if safest is not root else None
                 break
-            if not moved:break
+            if not moved:
+                if floor_lane is None or not floor_lane.busy:break
+                # Other families drained, but a live candidate is not exhaustion.
+                poll()
+                time.sleep(min(.05,max(0.,remaining()-2.)))
+                continue
             for_turn+=1
         else:stop='search budget reserve'
     except TimeoutError:

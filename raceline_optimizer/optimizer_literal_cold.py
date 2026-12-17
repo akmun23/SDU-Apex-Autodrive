@@ -27,7 +27,7 @@ from optimizer_pending_candidate import matching_margin_drafts,matching_speed_dr
 from optimizer_variable_witness import load_fixture,make_fixture,save_fixture
 from optimizer_exact_seam import rescue_recursive_seam
 from optimizer_joint_seam import rescue_joint_seam
-from optimizer_phase_search import fingerprint,search_floor,trace_identity
+from optimizer_phase_search import ParallelFloor,fingerprint,search_floor,trace_identity
 
 def seed(profile,target,dynamics,lim):
     X=profile[:,:2]
@@ -142,7 +142,9 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
     output=Path(output)
     output.mkdir(mode=0o700,parents=False,exist_ok=False)
     paid=lambda:time.monotonic()-start
+    floor_lane=None
     def poll():
+        if floor_lane is not None:floor_lane.observe()
         if paid()>=budget_s:
             raise TimeoutError('search budget exhausted')
 
@@ -187,6 +189,15 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
         identity=hashlib.sha256(np.asarray(checked['trace'],dtype='<f8').tobytes()).hexdigest()[:16]
         best_margin=save_proof(witness,checked,f'margin-{identity}')
         record('verified_margin',best_margin)
+
+    if workers>1:
+        from optimizer_portfolio_lane import PortfolioLane
+        floor_lane=ParallelFloor(PortfolioLane(),record,workers,start+budget_s)
+
+    def save_previous_margin(witness,checked):
+        key=trace_identity(checked)[:16]
+        result=save_proof(witness,checked,f'previous-margin-{key}')
+        record('verified_previous_clock_margin',result)
 
     def save_distributed(witness, checked, sectors):
         sha=hashlib.sha256(np.asarray(checked['trace'],dtype='<f8').tobytes()).hexdigest()
@@ -255,6 +266,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 best['proof_paid_s']=proof_paid
                 record('resume',dict(baseline=best,target_ms=target))
             while True:
+                if floor_lane is not None:floor_lane.collect()
                 begin=paid()
                 if begin>=budget_s-2.:
                     stop='search budget reserve'
@@ -273,6 +285,8 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                                             plant,authority,road,poll,lambda:budget_s-paid(),
                                             record,save_margin,save_speed,workers,
                                             store_distributed=save_distributed,pending_dir=output/'pending',
+                                            floor_lane=floor_lane,store_previous_margin=save_previous_margin,
+                                            current_clock=lambda:round(best['lap_s']*1000),
                                             previous_log=Path(resume_witness).parent/'run.jsonl'
                                             if resume_witness is not None else None)
                     if improved is None:
@@ -297,7 +311,8 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                     target=sum(ns)-cut
                     continue
                 z,N=warm if warm is not None else seed(profile,target,plant,lim)
-                k=LiteralPrefixKernel(plant.library,N,workers=workers)
+                k=LiteralPrefixKernel(plant.library,N,workers=
+                      workers if floor_lane is None else floor_lane.foreground_workers)
                 z=condition(z,N,k.raw,poll)
                 solve_start=paid()
                 q,info=projection(z,k,road,poll,reserve=lambda:budget_s-paid()<=2.)
@@ -391,6 +406,8 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
         # from a valid search result in both terminal JSON and exit status.
         failure=str(exc)
         stop='search error'
+    finally:
+        if floor_lane is not None:floor_lane.close()
     result=dict(best=preferred_result(best,best_margin),paid_s=paid(),stop=stop,failure=failure,
                 budget_s=budget_s,workers=workers,best_same_time_margin=best_margin,
                 best_distributed_margin=distributed_margin,last_target_ms=target if 'target' in locals() else None)
@@ -426,7 +443,7 @@ def main():
     parser.add_argument('--direction',choices=('clockwise',),required=True)
     parser.add_argument('--route-id')
     parser.add_argument('--budget-s',type=float,default=600.)
-    parser.add_argument('--workers',type=int,default=1,help='native evaluation workers (parallel within a candidate, not BLAS threads)')
+    parser.add_argument('--workers',type=int,default=1,help='total native evaluation workers (shared by active candidates, not BLAS threads)')
     parser.add_argument('--resume-witness',type=Path,help='freshly verify and continue a saved orbit from this map and native model')
     args=parser.parse_args()
     import yaml
