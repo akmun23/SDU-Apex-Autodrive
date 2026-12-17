@@ -25,6 +25,7 @@ from optimizer_spatial_proposal import propose
 from optimizer_periodic_replay import STEER_MAX, TOL
 from optimizer_variable_witness import load_fixture,make_fixture,save_fixture
 from optimizer_exact_seam import rescue_recursive_seam
+from optimizer_joint_seam import rescue_joint_seam
 from optimizer_phase_search import fingerprint,search_floor
 
 def seed(profile,target,dynamics,lim):
@@ -116,6 +117,13 @@ def save_durable_witness(dst, witness):
     fd=os.open(dst.parent,os.O_RDONLY|os.O_DIRECTORY)
     try:os.fsync(fd)
     finally:os.close(fd)
+
+
+def joint_repair_eligible(info, remaining_s):
+    # A numerical near-closure rule for one extra proposal family, not a
+    # replacement for the existing convergence test or physical proof.
+    return (info['solver']=='bounded local stall' and remaining_s>7.
+            and TOL<info['last_defect']<=8.*TOL)
 
 
 def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_witness=None,workers=1):
@@ -286,6 +294,24 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                                 q=np.column_stack((witness.knots[:-1],witness.commands))
                                 row['initial_proof_refusal']=row.pop('refused')
                                 row['repaired_recursive_seam']=True
+                if checked is None and parent is not None and joint_repair_eligible(info,budget_s-paid()):
+                    rescue_start=paid()
+                    try:
+                        draft=make_fixture(N,q[:,21:],cycle(q,road.winding),winding=road.winding,
+                                           map_sha256=authority.map_digest,route_sha256=authority.route.sha256,
+                                           model_sha256=plant.digest)
+                        rescued=rescue_joint_seam(plant,authority,road,draft,poll,lambda:budget_s-paid(),record)
+                    except (ValueError,RuntimeError) as err:
+                        row['joint_repair_refused']=str(err)
+                        rescued=None
+                    row['joint_repair_seconds']=paid()-rescue_start
+                    if rescued is not None:
+                        witness,checked=rescued
+                        N=witness.ticks
+                        if sum(N)!=target:
+                            raise ValueError('joint seam recovery changed lap clock')
+                        q=np.column_stack((witness.knots[:-1],witness.commands))
+                        row['repaired_joint_seam_and_wall']=True
                 proof_paid=paid()
                 if checked is not None and proof_paid<=budget_s:
                     best=save_proof(witness,checked);best_margin=None
