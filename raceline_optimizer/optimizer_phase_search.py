@@ -66,6 +66,31 @@ def regional_guide(ticks, proof, sector, gain_mm):
     return soft
 
 
+def tail_margin_guide(ticks, proof, gain_mm):
+    """Ask the locally tight parts of the two weakest sectors for more room.
+
+    Derive each request from its own verified window, not a sector-wide
+    floor. The request is soft; independent replay decides validity.
+    """
+    starts=np.r_[0,np.cumsum(ticks)]
+    extra=np.asarray(proof['clearance_extra_mm'],dtype=float)
+    if (extra.shape!=(int(starts[-1])+1,) or not np.isfinite(extra).all()
+            or np.any(extra<0.) or not np.isfinite(gain_mm) or gain_mm<=0.):
+        raise ValueError('invalid verified margin profile')
+    selected=hold_sectors(ticks,proof['gate_events'])
+    profile=proof['clearance_profile']['sectors']
+    if len(profile)!=4 or not np.all(np.isfinite([p['p10_mm'] for p in profile])):
+        raise ValueError('invalid verified sector margin')
+    own=np.array([np.quantile(extra[lo:hi+1],.2) for lo,hi in zip(starts[:-1],starts[1:])])
+    guide=np.full(len(ticks),.05)
+    for sector in sorted(range(4),key=lambda i:profile[i]['p10_mm'])[:2]:
+        distance=own-profile[sector]['p10_mm']
+        gain=gain_mm*np.exp(-np.maximum(distance,0.)/2.5)
+        active=(selected==sector)&(distance<=7.)
+        guide[active]=.05+.001*(own[active]+gain[active])
+    return guide
+
+
 def restored_attempts(log_path, identity, clock):
     """Reuse completed probes for this independently re-proved resume seed.
 
@@ -90,9 +115,9 @@ def restored_attempts(log_path, identity, clock):
                     clocks.add(fp)
                 gain=record.get('goal_gain_mm');family=record.get('family');sector=record.get('sector')
                 if (record.get('event')=='margin_retry' and record.get('lap_ms')==clock
-                        and family in ('rigid','floor','regional') and
+                        and family in ('rigid','floor','regional','regional-tail') and
                         (sector is None or type(sector) is int and 0<=sector<4) and
-                        type(gain) in (float,int) and gain in (0.,.2,.5,1.5)):
+                        type(gain) in (float,int) and gain in (0.,.2,.5,1.5,2.8)):
                     margins.add((identity,family,sector,float(gain)))
     except OSError:
         pass
@@ -153,8 +178,12 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
         else:
             q=np.column_stack((old.knots[:-1],old.commands))
             kernel=LiteralPrefixKernel(plant.library,old.ticks,workers=workers)
-            options=(dict(clearance_goal=.05+.001*(p['extra_mm']+gain)) if sector is None
-                     else dict(wall_guide_by_hold=regional_guide(old.ticks,p,sector,gain)))
+            if family=='regional-tail':
+                options=dict(wall_guide_by_hold=tail_margin_guide(old.ticks,p,gain))
+            elif sector is not None:
+                options=dict(wall_guide_by_hold=regional_guide(old.ticks,p,sector,gain))
+            else:
+                options=dict(clearance_goal=.05+.001*(p['extra_mm']+gain))
             q,info=projection(q,kernel,road,poll,lambda:remaining()<=2.,**options)
             if info['last_defect']<=TOL and remaining()>0.:
                 candidate=_prove(_fixture(q,old.ticks,old,road),plant,authority,road,poll,remaining,emit)
@@ -218,6 +247,8 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
                 [('rigid',root,None,(0.,))],
                 [('floor',safest,None,(.5,1.5,.2))],
                 [('regional',regional[i],i,(.5,1.5,.2)) for i in order],
+                [('regional-tail',pair,None,(2.8,)) for pair in [root,safest,*regional]
+                 if 'clearance_extra_mm' in pair[1]],
             ]
             root_identity=trace_identity(verified)
             for offset in range(len(groups)):

@@ -25,6 +25,21 @@ def test_regional_guide_keeps_other_sectors_at_floor():
     assert min(soft)==.05
 
 
+def test_tail_margin_guide_requests_relative_improvement_in_weak_sectors():
+    sample=proof()
+    sample['clearance_extra_mm']=np.linspace(0.9,18.,25)
+    ticks=(3,)*8
+    guide=phases.tail_margin_guide(ticks,sample,2.8)
+    marked=np.flatnonzero(guide>.05)
+    assert marked.tolist()==[0,1,2,3]
+    assert guide[0]==pytest.approx(.05+.001*(np.quantile(sample['clearance_extra_mm'][:4],.2)+2.8*np.exp(-max(np.quantile(sample['clearance_extra_mm'][:4],.2)-1.,0.)/2.5)))
+    assert np.unique(guide[marked]).size==4
+    assert min(guide)==.05
+    sample['clearance_extra_mm']=np.ones(24)
+    with pytest.raises(ValueError):
+        phases.tail_margin_guide(ticks,sample,2.8)
+
+
 def test_portfolio_rotates_after_local_failure_and_saves_regional_candidate(monkeypatch):
     logs=[]; saved=[]; distributed=[]; init=witness()
     verify=proof(); retimed=witness((4,4,4,4,4,3))
@@ -94,8 +109,9 @@ def test_resume_only_remembers_completed_probes_for_same_verified_seed(tmp_path)
         dict(event='margin_retry',parent='same',lap_ms=24,outcome='proved',family='regional',sector=3,goal_gain_mm=.5),
         dict(event='speed_retry',parent='same',target_ms=23,outcome='proved',fingerprint='d'*64),
         dict(event='margin_retry',parent='same',lap_ms=24,outcome='censored',family='regional',sector=1,goal_gain_mm=.5),
+        dict(event='margin_retry',parent='same',lap_ms=24,outcome='resolved',family='regional-tail',sector=None,goal_gain_mm=2.8),
     ])+'\nmalformed\n')
-    assert phases.restored_attempts(p,'same',24)==({'a'*64},{('same','regional',2,.5)})
+    assert phases.restored_attempts(p,'same',24)==({'a'*64},{('same','regional',2,.5),('same','regional-tail',None,2.8)})
 
 
 def test_multi_hold_transfer_changes_two_distinct_sectors_without_duplicate():
