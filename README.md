@@ -13,6 +13,7 @@ offline optimizer searches for faster laps and verifies them against the source 
 | Run trials, [search for faster laps from a map or witness](docs/studio.md#optimizer), inspect bags and racelines, edit parameters and run tests | `./apex`. [Apex Studio](docs/studio.md) |
 | Run a Practice or Competition trial | `tools/sim/run_trial.sh practice RUN_ID`. [Simulator setup, options and results](docs/trials.md) |
 | Build and run the competition stack | `tools/build_competition.sh`, then `tools/run_competition.sh`. [Competition runtime](docs/trials.md#competition-image) |
+| Map a new track | `tools/mapping/run_mapping.sh icra`, then `tools/mapping/tidy_map.py`. [Mapping a track](docs/mapping.md) |
 | Optimize from the terminal | [Set up Python](docs/raceline-native-practice.md#python-setup) and [run the optimizer](docs/raceline-native-practice.md#from-the-command-line) |
 | Tune the competition MPC in the graphical simulator | `tools/tuner/run_competition_tuner.sh`. [Tuner workflow](docs/gui-testing.md#launch-and-tune) |
 

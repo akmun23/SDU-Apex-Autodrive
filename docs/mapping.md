@@ -4,8 +4,9 @@ Follow the Gap (FTG) drives a slow mapping lap while SLAM records LiDAR against 
 
 ## Mapping design
 
-[tools/sim/start_simulator.sh](../tools/sim/start_simulator.sh) pins the IROS
-image under the `iros` profile. Mapping uses LiDAR and production sensor odometry.
+[tools/sim/start_simulator.sh](../tools/sim/start_simulator.sh) pins each track's
+simulator image: `iros` for the IROS 2026 competition and `icra` for the ICRA 2026
+compete circuit. Mapping uses LiDAR and production sensor odometry.
 Official world-pose transforms are remapped outside the mapper's
 `odom → base_link → lidar` tree, under `/autodrive_ground_truth/tf*`.
 FTG consumes LiDAR without a map, ground-truth pose, AMCL or MPC output.
@@ -42,24 +43,44 @@ development supervisor only.
 
 ## Live mapping
 
-From the repository root, start Unity and run mapping in another terminal:
+Map a track with one command from the repository root. It builds the source,
+starts that track's simulator in batchmode, drives one lap and stops Unity when
+the result marker appears.
 
 ```bash
-SDU_APEX_SIM_TRACK=iros SDU_APEX_SIM_MODE=batchmode tools/sim/start_simulator.sh
+tools/mapping/run_mapping.sh icra   # or iros
 ```
 
-```bash
-tools/mapping/run_iros_mapping.sh
-```
-
-The runner builds the source, creates an ignored run directory and prints its
+The runner creates an ignored run directory under `live_runs/` and prints its
 path. Every 5 s, the supervisor reports travel, speed, collisions, lap count and
-map dimensions. It stops on collision, stall, timeout or lap completion; the
-host stops Unity when the result marker appears. Failed maps stay in the run
-directory. Successful grids are saved as the
-[IROS map pair](../f1tenth_planning/maps/competition.yaml), subject
-to geometric inspection. [Architecture](architecture.md#bridge-timing) describes
-bridge timestamps and the permitted-input boundary.
+map dimensions. It stops on collision, stall, timeout or lap completion. Failed
+maps stay in the run directory. IROS saves its grid as the
+[IROS map pair](../f1tenth_planning/maps/competition.yaml), subject to geometric
+inspection. ICRA saves `map.pgm` and `map.yaml` in the run directory, so a new
+lap never replaces the repository map. [Architecture](architecture.md#bridge-timing)
+describes bridge timestamps and the permitted-input boundary.
+
+The ICRA lap covered 54.7 m in 165 s with no collisions and produced a 350 × 876
+cell grid at 0.025 m.
+
+## Preparing a mapped grid
+
+SLAM grids carry isolated wall, free and unknown pixels, and the mapper saves
+`free_thresh: 0.25`, which counts the unknown outfield as free space. The optimizer
+refuses such a grid because every stray wall pixel looks like a track island and the
+outfield buries the real loop. Prepare the grid with the optimizer environment
+active.
+
+```bash
+python tools/mapping/tidy_map.py --map live_runs/<run>/map.yaml --output-dir <new directory>
+```
+
+[tidy_map.py](../tools/mapping/tidy_map.py) absorbs every region smaller than
+`--max-area-m2` (default 0.01) into its neighbours, leaves real walls untouched, and
+sets `free_thresh` to 0.196 so unknown cells stay out of free space. Its
+`report.json` counts what changed. The result is a pair the optimizer accepts: copy it
+to `f1tenth_planning/maps/`, or add it under **Maps & lines** in Studio. The
+[ICRA map pair](../f1tenth_planning/maps/icra.yaml) came from this route.
 
 ## Replay and geometric reference
 

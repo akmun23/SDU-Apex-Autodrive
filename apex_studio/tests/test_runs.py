@@ -250,7 +250,7 @@ def test_analysis_preview_command_busy_image_and_artifact_visibility(app, monkey
 
 def test_map_png_and_reference_endpoints(app):
     result = get(app, "maps")
-    assert {item["id"] for item in result["maps"]} == {"practice", "competition"}
+    assert {item["id"] for item in result["maps"]} == {"practice", "competition", "icra"}
     code, headers, data = local_request(app, "GET", "/api/maps/practice/image?theme=light")
     assert code == 200 and headers["Content-Type"] == "image/png" and data.startswith(b"\x89PNG")
     detail = get(app, "racelines/practice")

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from io import BytesIO
+from pathlib import Path
 
 from PIL import Image
 import pytest
@@ -60,3 +61,9 @@ def test_map_and_line_catalog_reject_symlink_escapes(tmp_path):
     (workspace / "maps/escape.yaml").symlink_to(external)
     catalog = MapCatalog(tmp_path / "repo", workspace)
     assert not catalog.racelines() and not catalog.maps()
+
+
+def test_repository_maps_carry_readable_names():
+    catalog = MapCatalog(Path(__file__).resolve().parents[2], Path("/nonexistent-workspace"))
+    names = {item["id"]: item["name"] for item in catalog.maps() if item["source"] == "repo"}
+    assert names == {"competition": "Competition", "icra": "ICRA 2026", "practice": "Practice"}

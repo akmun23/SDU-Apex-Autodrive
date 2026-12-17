@@ -1,20 +1,40 @@
 #!/usr/bin/env bash
-# Supervised, recorded FTG/SLAM mapping of the IROS competition scene.
+# Supervised, recorded FTG/SLAM mapping of one simulator image's track.
+#
+#   tools/mapping/run_mapping.sh {iros|icra}
+#
+# Starts that track's simulator in batchmode, drives one slow lap with Follow
+# the Gap while SLAM builds the grid, and stops the simulator when the lap is
+# done. IROS writes its grid over the repository's competition map. ICRA writes
+# map.pgm and map.yaml into the run directory, so the organisers' map stays
+# in place until you choose to replace it.
 set -euo pipefail
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "${repo_root}/tools/docker_env.sh"
-image="${SDU_APEX_MAPPING_IMAGE:-sdu-apex-autodrive:iros-mapping}"
+if [[ $# -ne 1 ]]; then
+  echo "Usage: run_mapping.sh {iros|icra}" >&2
+  exit 2
+fi
+track="$1"
+case "$track" in
+  iros) default_map_prefix=/workspace/src/f1tenth_planning/maps/competition ;;
+  icra) default_map_prefix=/mapping/map ;;
+  *) echo "Unknown track: $track (use iros or icra)" >&2; exit 2 ;;
+esac
+image="${SDU_APEX_MAPPING_IMAGE:-sdu-apex-autodrive:mapping}"
 container="${SDU_APEX_MAPPING_CONTAINER:-sdu_apex_autodrive_mapping}"
-simulator="${SDU_APEX_SIM_CONTAINER:-sdu_apex_sim_iros}"
-output="${SDU_APEX_MAPPING_OUTPUT:-${repo_root}/live_runs/iros_mapping_$(date +%Y%m%d_%H%M%S)}"
+simulator="${SDU_APEX_SIM_CONTAINER:-sdu_apex_sim_${track}}"
+output="${SDU_APEX_MAPPING_OUTPUT:-${repo_root}/live_runs/${track}_mapping_$(date +%Y%m%d_%H%M%S)}"
 mkdir -p -- "$output"
 output="$(realpath -- "$output")"
 cp -- "${repo_root}/f1tenth_control/config/ftg_mapping.yaml" "$output/ftg_parameters.yaml"
 cp -- "${repo_root}/sdu_apex_autodrive/config/slam_mapping.yaml" "$output/slam_parameters.yaml"
-if docker container inspect "$container" >/dev/null 2>&1; then
-  echo "Mapping container already exists: $container" >&2
-  exit 2
-fi
+for name in "$container" "$simulator"; do
+  if docker container inspect "$name" >/dev/null 2>&1; then
+    echo "Container already exists: $name" >&2
+    exit 2
+  fi
+done
 # Check source identity on every launch; Docker caches unchanged build inputs.
 SDU_APEX_IMAGE="$image" "${repo_root}/tools/build_competition.sh"
 cleanup() {
@@ -25,10 +45,12 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 echo "Mapping output: $output"
+env SDU_APEX_SIM_TRACK="$track" SDU_APEX_SIM_MODE=batchmode SDU_APEX_SIM_CONTAINER="$simulator" \
+  "${repo_root}/tools/sim/start_simulator.sh" >"$output/simulator.log" 2>&1 &
 docker run --rm --name "$container" \
   --network=host --ipc=host --privileged --gpus all \
   -e NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics,display \
-  -e "SDU_APEX_MAPPING_MAP_PREFIX=${SDU_APEX_MAPPING_MAP_PREFIX:-/workspace/src/f1tenth_planning/maps/competition}" \
+  -e "SDU_APEX_MAPPING_MAP_PREFIX=${SDU_APEX_MAPPING_MAP_PREFIX:-$default_map_prefix}" \
   -v "${repo_root}/f1tenth_planning/maps:/workspace/src/f1tenth_planning/maps:rw" \
   -v "$output:/mapping:rw" \
   --entrypoint /bin/bash "$image" -lc '

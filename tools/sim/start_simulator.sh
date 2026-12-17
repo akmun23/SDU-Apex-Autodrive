@@ -4,23 +4,23 @@ set -euo pipefail
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "${repo_root}/tools/docker_env.sh"
 
-track="${SDU_APEX_SIM_TRACK:-compete}"
+track="${SDU_APEX_SIM_TRACK:-icra}"
 mode="${SDU_APEX_SIM_MODE:-batchmode}"
 case "${track}" in
   practice)
     image="autodriveecosystem/autodrive_roboracer_sim@sha256:b4bbda41fdb1da7a2eadba4350ed3a0cb5020e7eb783454e78399ef5852dbd76"
     container="${SDU_APEX_SIM_CONTAINER:-sdu_apex_sim_practice}"
     ;;
-  compete)
+  icra)
     image="autodriveecosystem/autodrive_roboracer_sim:2026-icra-compete"
-    container="${SDU_APEX_SIM_CONTAINER:-sdu_apex_sim_compete}"
+    container="${SDU_APEX_SIM_CONTAINER:-sdu_apex_sim_icra}"
     ;;
   iros)
     image="autodriveecosystem/autodrive_roboracer_sim@sha256:749fbef07942109d18497cbcf6ffe9452e06ae487f2bfc915e92440bc4b4663d"
     container="${SDU_APEX_SIM_CONTAINER:-sdu_apex_sim_iros}"
     ;;
   *)
-    echo "SDU_APEX_SIM_TRACK must be practice, compete, or iros." >&2
+    echo "SDU_APEX_SIM_TRACK must be practice, icra, or iros." >&2
     exit 2
     ;;
 esac

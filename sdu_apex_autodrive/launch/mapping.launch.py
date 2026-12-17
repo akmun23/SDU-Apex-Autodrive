@@ -70,9 +70,5 @@ def generate_launch_description():
             )],
             output="screen",
         )]),
-        actuator_node([
-            os.path.join(integration, "config", "actuator_interface.yaml"),
-            # Mapping can explicitly request the simulator's hard brake.
-            {"minimum_throttle_normalized": 0.0},
-        ]),
+        actuator_node([os.path.join(integration, "config", "actuator_interface.yaml")]),
     ])

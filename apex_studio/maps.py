@@ -25,6 +25,7 @@ from .raceline_analysis import analyze, compare
 from .telemetry import columns, number
 
 TRACKS = ("practice", "competition")
+MAP_NAMES = {"icra": "ICRA 2026"}  # repository maps whose capitals capitalize() would lose
 MAX_CSV = 16 << 20
 MAX_POINTS = 100_000
 PALETTES = {"dark": ("#1a222d", "#10151c", "#8b98ab"),
@@ -219,7 +220,8 @@ class MapCatalog:
                     continue
                 res = cfg["resolution"]
                 record = dict(id=_id(file.stem if source == "repo" else f"workspace-{file.stem}"),
-                              name=file.stem.replace("_", " ").capitalize(), source=source,
+                              name=(MAP_NAMES if source == "repo" else {}).get(file.stem) or file.stem.replace("_", " ").capitalize(),
+                              source=source,
                               resolution=res, origin=cfg["origin"], width_px=width,
                               height_px=height, size_m=[res * width, res * height])
                 yield record, root, image, stamp, cfg, rel

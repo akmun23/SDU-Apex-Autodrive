@@ -1,6 +1,6 @@
 # Native Practice cold optimizer
 
-Run this Linux optimizer from Apex Studio or the command line. By default it starts from the supplied ROS map alone. Only clockwise routes have been qualified.
+Run this Linux optimizer from Apex Studio or the command line. By default it starts from the supplied ROS map alone. Only clockwise routes have been qualified. Repository maps are Practice, Competition (IROS) and ICRA 2026; a map of your own needs `occupied_thresh: 0.65`, `negate: 0` and a `free_thresh` from 0.05 to 0.25. Use 0.196 when the map has unknown outfield cells, which keeps them out of free space. [Mapping a track](mapping.md#preparing-a-mapped-grid) produces such a map.
 
 ## Python setup
 

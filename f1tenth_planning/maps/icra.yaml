@@ -1,0 +1,14 @@
+# Occupancy grid of the ICRA 2026 compete circuit, mapped by this repository.
+#
+# One lap of tools/mapping/run_mapping.sh icra: Follow the Gap drives slowly while
+# SLAM builds the grid from LiDAR and sensor odometry alone. The lap covered
+# 54.7 m in 165 s with no collisions. tools/mapping/tidy_map.py then absorbed
+# 74 isolated specks (82 pixels) and set free_thresh to 0.196, so unknown outfield
+# cells (pixel 205) stay out of free space.
+image: icra.pgm
+mode: trinary
+resolution: 0.02500000037252903
+origin: [-7.629228895828065, -15.442805593861962, 0.0]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.196
