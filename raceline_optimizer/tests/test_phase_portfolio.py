@@ -354,7 +354,7 @@ def test_margin_hard_timeout_resumes_before_fresh_margin_or_speed(monkeypatch,tm
     monkeypatch.setattr(phases,'wider_transfer',lambda *a,**k:None)
     monkeypatch.setattr(phases,'alternative_transfer',lambda *a,**k:None)
     monkeypatch.setattr(phases,'alternative_one_tick',lambda *a,**k:None)
-    def hard_stop(q,*a,remember,clearance_goal):
+    def hard_stop(q,*a,remember,clearance_goal,observe):
         assert np.isclose(clearance_goal,.0507)
         remember(accepted)
         q[0,0]=99.
@@ -388,3 +388,33 @@ def test_margin_hard_timeout_resumes_before_fresh_margin_or_speed(monkeypatch,tm
     best,safer=execute(tmp_path/'pending',previous_log=run/'run.jsonl')
     assert best is None and safer==(init,better) and promoted==[safer]
     assert {'margin_pending_saved','margin_pending_resume'}<={e for e,d in logs}
+
+
+def test_margin_heartbeat_reports_progress_not_proof_and_never_stops_attempt():
+    now=[0.]
+    events=[]
+    polls=[]
+    identity=dict(family='floor',parent='trace',lap_ms=4772,sector=None,goal_gain_mm=1.5)
+    progress=phases.MarginProgress(lambda e,d:events.append((e,d)),lambda:polls.append(now[0]),
+                                   identity,clock=lambda:now[0])
+    progress.stage='projection'
+    progress.observe(22,0.001,.051)
+    for t in (29.,30.,31.,59.,60.,3200.):
+        now[0]=t
+        progress.poll()
+    assert polls==[29.,30.,31.,59.,60.,3200.]
+    assert [d['seconds'] for e,d in events if e=='margin_attempt_progress']==[30.,60.,3200.]
+    assert events[0]==('margin_attempt_start',dict(identity,stage='preparing'))
+    assert events[-1][1]['projection_iteration']==22
+    assert events[-1][1]['projection_extra_mm']==pytest.approx(1.)
+    assert all(not e.startswith('verified') for e,_ in events)
+
+def test_margin_heartbeat_checks_existing_deadline_before_reporting():
+    def timeout():
+        raise TimeoutError('outer search')
+    events=[]
+    progress=phases.MarginProgress(lambda e,d:events.append(e),timeout,{},clock=lambda:0.)
+    progress.clock=lambda:90.
+    with pytest.raises(TimeoutError,match='outer search'):
+        progress.poll()
+    assert events==['margin_attempt_start']

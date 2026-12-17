@@ -20,6 +20,31 @@ from optimizer_variable_witness import make_fixture
 from optimizer_wall_refinement import refine_literal_wall
 
 
+class MarginProgress:
+    """Rate-limited reporting, never an attempt deadline or a proof."""
+    def __init__(self,emit,poll,identity,*,clock=None):
+        self.emit=emit
+        self.check=poll
+        self.identity=identity
+        self.clock=time.monotonic if clock is None else clock
+        self.started=self.last=self.clock()
+        self.stage='preparing'
+        self.stats={}
+        self.emit('margin_attempt_start',dict(identity,stage=self.stage))
+
+    def observe(self,iteration,defect,clearance):
+        self.stats=dict(projection_iteration=iteration,projection_defect=defect,
+                        projection_extra_mm=(clearance-.05)*1000.)
+
+    def poll(self):
+        self.check()
+        now=self.clock()
+        if now-self.last>=30.:
+            self.last=now
+            self.emit('margin_attempt_progress',dict(self.identity,stage=self.stage,
+                      seconds=now-self.started,**self.stats))
+
+
 def fingerprint(ticks):
     return hashlib.sha256(np.asarray(ticks,dtype='<i8').tobytes()).hexdigest()
 
@@ -188,10 +213,15 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
         old,p=parents[ident]
         outcome='resolved'
         candidate=None
+        progress=MarginProgress(emit,poll,dict(family=family,parent=ident,lap_ms=fastest_ms,
+                                               sector=sector,goal_gain_mm=gain))
+        attempt_poll=progress.poll
         if family=='rigid':
-            proposal=rigid_margin_candidate(old,p,road.footprint,road.gates,poll,
+            proposal=rigid_margin_candidate(old,p,road.footprint,road.gates,attempt_poll,
                                              time_left=lambda:remaining()-1.6)
-            if proposal is not None:candidate=_prove(proposal,plant,authority,road,poll,remaining,emit)
+            if proposal is not None:
+                progress.stage='proof'
+                candidate=_prove(proposal,plant,authority,road,attempt_poll,remaining,emit)
         else:
             q=np.column_stack((old.knots[:-1],old.commands)) if draft is None else draft
             kernel=LiteralPrefixKernel(plant.library,old.ticks,workers=workers)
@@ -204,7 +234,7 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
                                                  goal_gain_mm=gain,lap_ms=fastest_ms))
             if family=='regional-tail':
                 if gain==2.1 and draft is None:
-                    q=condition(q,old.ticks,kernel.raw,poll)
+                    q=condition(q,old.ticks,kernel.raw,attempt_poll)
                 options=dict(wall_guide_by_hold=tail_margin_guide(old.ticks,p,gain))
             elif sector is not None:
                 options=dict(wall_guide_by_hold=regional_guide(old.ticks,p,sector,gain))
@@ -226,9 +256,12 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
                     emit('pending_refusal',dict(parent=ident,family=family,reason=str(err)))
             if pending is not None:options['remember']=remember
             try:
-                q,info=projection(q,kernel,road,poll,lambda:remaining()<=2.,**options)
+                progress.stage='projection'
+                q,info=projection(q,kernel,road,attempt_poll,lambda:remaining()<=2.,
+                                  observe=progress.observe,**options)
                 if info['last_defect']<=TOL and remaining()>0.:
-                    candidate=_prove(_fixture(q,old.ticks,old,road),plant,authority,road,poll,remaining,emit,
+                    progress.stage='proof'
+                    candidate=_prove(_fixture(q,old.ticks,old,road),plant,authority,road,attempt_poll,remaining,emit,
                                      workers=workers if family=='regional-tail' else None,
                                      wall_guide_by_hold=options.get('wall_guide_by_hold'))
             except TimeoutError:
