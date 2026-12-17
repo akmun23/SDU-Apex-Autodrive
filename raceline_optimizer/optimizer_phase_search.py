@@ -45,8 +45,11 @@ class MarginProgress:
                       seconds=now-self.started,**self.stats))
 
 
+_DYNAMIC_MARGIN = ('floor', 'regional', 'regional-tail')
+
+
 class ParallelFloor:
-    """One running floor candidate, with archive/proof work owned by the caller."""
+    """One running dynamic margin candidate, with archive/proof work owned by the caller."""
     def __init__(self,lane,emit,workers,deadline):
         self.lane=lane
         self.emit=emit
@@ -56,6 +59,7 @@ class ParallelFloor:
         self.done=None
         self.last_draft=None
         self.disabled=False
+        self.next_family_slot=0
 
     @property
     def busy(self):
@@ -70,6 +74,7 @@ class ParallelFloor:
             raise RuntimeError('floor lane already has unfinished work')
         self.lane.start(request,dict(identity))
         self.current=(dict(identity),finish)
+        self.next_family_slot=(_DYNAMIC_MARGIN.index(identity['family'])+1)%3+1
         self.emit('margin_attempt_start',dict(identity,stage='dispatched',parallel=True))
 
     def observe(self):
@@ -273,13 +278,21 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
             if store_distributed is not None:store_distributed(w,p,promoted)
         return bool(promoted or safest[0] is w)
 
-    def start_floor(key,draft=None):
+    def margin_options(family,p,ticks,sector,gain,draft):
+        if family=='regional-tail':
+            return dict(wall_guide_by_hold=tail_margin_guide(ticks,p,gain)), gain==2.1 and draft is None
+        if sector is not None:
+            return dict(wall_guide_by_hold=regional_guide(ticks,p,sector,gain)), False
+        return dict(clearance_goal=.05+.001*(p['extra_mm']+gain)), False
+
+    def start_margin(key,draft=None):
         from map_track import BODY_LIMITS
         from optimizer_margin_lane import FloorLaneRequest
         ident,family,sector,gain=key
         old,p=parents[ident]
         q=np.column_stack((old.knots[:-1],old.commands)) if draft is None else draft
         grid=authority.grid
+        options,condition_seed=margin_options(family,p,old.ticks,sector,gain,draft)
         identity=dict(family=family,parent=ident,lap_ms=fastest_ms,sector=sector,goal_gain_mm=gain)
         pending=None
         if pending_dir is not None:
@@ -309,7 +322,9 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
                 try:
                     if info['last_defect']<=TOL and remaining()>0.:
                         candidate=_prove(_fixture(solved,old.ticks,old,road),plant,authority,road,
-                                         poll,remaining,emit)
+                                         poll,remaining,emit,
+                                         workers=floor_lane.foreground_workers if family=='regional-tail' else None,
+                                         wall_guide_by_hold=options.get('wall_guide_by_hold'))
                     if candidate is not None:
                         if tuple(candidate[0].ticks)!=tuple(old.ticks):
                             raise ValueError('parallel margin candidate changed the literal clock')
@@ -341,7 +356,8 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
 
         request=FloorLaneRequest(str(plant.library),tuple(old.ticks),q,grid.free,grid.resolution,
                                  grid.origin,grid.yaw,BODY_LIMITS,authority.route.gates,
-                                 road.winding,1,floor_lane.deadline,.05+.001*(p['extra_mm']+gain),2.)
+                                 road.winding,1,floor_lane.deadline,proof_reserve_s=2.,
+                                 condition_seed=condition_seed,**options)
         floor_lane.start(request,identity,finish)
         seen_margin.add((ident,family,sector,gain))
         if draft is not None:
@@ -349,8 +365,8 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
         return 'active'
 
     def geometry(key,draft=None):
-        if floor_lane is not None and not floor_lane.disabled and key[1]=='floor':
-            try:return start_floor(key,draft)
+        if floor_lane is not None and not floor_lane.disabled and key[1] in _DYNAMIC_MARGIN:
+            try:return start_margin(key,draft)
             except OSError as exc:
                 floor_lane.disabled=True
                 emit('floor_lane_unavailable',dict(lap_ms=fastest_ms,reason=str(exc)))
@@ -382,14 +398,8 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
             if draft is not None:
                 emit('margin_pending_resume',dict(parent=ident,family=family,sector=sector,
                                                  goal_gain_mm=gain,lap_ms=fastest_ms))
-            if family=='regional-tail':
-                if gain==2.1 and draft is None:
-                    q=condition(q,old.ticks,kernel.raw,attempt_poll)
-                options=dict(wall_guide_by_hold=tail_margin_guide(old.ticks,p,gain))
-            elif sector is not None:
-                options=dict(wall_guide_by_hold=regional_guide(old.ticks,p,sector,gain))
-            else:
-                options=dict(clearance_goal=.05+.001*(p['extra_mm']+gain))
+            options,condition_seed=margin_options(family,p,old.ticks,sector,gain,draft)
+            if condition_seed:q=condition(q,old.ticks,kernel.raw,attempt_poll)
             accepted=None
             def remember(z):
                 nonlocal accepted
@@ -550,7 +560,9 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
 
     emit('phase',dict(phase='portfolio',reason='direct speed attempt ended',lap_ms=fastest_ms,
                       speed_attempt_seconds=ordinary_paid,speed_attempt_censored=censored))
-    speed_cursor=margin_cursor=family_cursor=0
+    speed_cursor=margin_cursor=0
+    family_cursor=0 if floor_lane is None else floor_lane.next_family_slot
+    queued_margin={}
     speed_turns={}
     stop='tested portfolio exhausted'
     for_turn=0
@@ -574,7 +586,10 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
                     parent=trace_identity(verified),ticks=reference.ticks):
                 if remaining()<=2.:break
                 key=(seed_row,family,sector,gain)
-                if key in seen_margin or (family=='floor' and floor_lane is not None and floor_lane.busy):continue
+                if key in seen_margin:continue
+                if floor_lane is not None and not floor_lane.disabled and family in _DYNAMIC_MARGIN:
+                    queued_margin.setdefault(key,z)
+                    continue
                 try:geometry(key,draft=z)
                 except (ValueError,RuntimeError) as err:
                     emit('pending_refusal',dict(lap_ms=fastest_ms,parent=seed_row,family=family,reason=str(err)))
@@ -598,7 +613,7 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
             for offset in range(len(groups)):
                 slot=(family_cursor+offset)%len(groups)
                 for family,pair,sector,gains in groups[slot]:
-                    if family=='floor' and floor_lane is not None and floor_lane.busy:continue
+                    if family in _DYNAMIC_MARGIN and floor_lane is not None and floor_lane.busy:continue
                     ident=trace_identity(pair[1])
                     if ident==root_identity:ident=seed_row
                     parents[ident]=pair
@@ -612,11 +627,16 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
         while remaining()>2.:
             if floor_lane is not None:floor_lane.collect()
             moved=False
-            key=all_margin()
+            if queued_margin and not floor_lane.busy:
+                key=next(iter(queued_margin))
+                draft=queued_margin.pop(key)
+            else:
+                key=all_margin()
+                draft=None
             if key is not None:
                 moved=True
                 try:
-                    if geometry(key)=='censored' and remaining()<=2.:
+                    if geometry(key,draft=draft)=='censored' and remaining()<=2.:
                         stop='outer budget censored margin attempt';break
                 except (ValueError,RuntimeError) as err:
                     emit('candidate_refusal',dict(target_ms=fastest_ms,family=key[1],reason=str(err)))

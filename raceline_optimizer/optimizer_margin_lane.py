@@ -1,4 +1,4 @@
-"""Process-local floor proposal worker; only the coordinator may prove or promote."""
+"""Process-local margin proposal worker; only the coordinator may prove or promote."""
 from dataclasses import dataclass
 import math
 import time
@@ -8,7 +8,7 @@ import numpy as np
 
 from optimizer_geos_footprint import geos_footprint_session
 from optimizer_literal_kernel import LiteralPrefixKernel
-from optimizer_variable_shooting import projection
+from optimizer_variable_shooting import condition, projection
 
 
 @dataclass(frozen=True)
@@ -26,12 +26,14 @@ class FloorLaneRequest:
     winding: int
     workers: int
     deadline: float
-    clearance_goal: float
+    clearance_goal: float | None = None
     proof_reserve_s: float = 0.
+    wall_guide_by_hold: np.ndarray | None = None
+    condition_seed: bool = False
 
 
 def floor_worker(request, sink):
-    """Run one floor proposal, sending small updates and one terminal result.
+    """Run one margin proposal, sending small updates and one terminal result.
 
     Supply a dedicated, drained Pipe endpoint (or an object with send(dict)).
     A terminal proposal or draft is unverified, including locally exact states.
@@ -67,6 +69,11 @@ def floor_worker(request, sink):
         if (not math.isfinite(request.deadline) or
                 not math.isfinite(request.proof_reserve_s) or request.proof_reserve_s < 0.):
             raise ValueError('invalid campaign deadline or proof reserve')
+        if (request.clearance_goal is None) == (request.wall_guide_by_hold is None):
+            raise ValueError('exactly one margin guide is required')
+        options = dict(clearance_goal=request.clearance_goal)
+        if request.wall_guide_by_hold is not None:
+            options = dict(wall_guide_by_hold=np.array(request.wall_guide_by_hold, dtype=float, copy=True))
         poll()
         sink.send(dict(event='stage', stage=stage))
         q = np.array(request.q, dtype=float, copy=True)
@@ -77,12 +84,16 @@ def floor_worker(request, sink):
             poll()
             kernel = LiteralPrefixKernel(request.library, request.ticks, workers=request.workers)
             poll()
+            if request.condition_seed:
+                stage = 'conditioning'
+                sink.send(dict(event='stage', stage=stage))
+                q = condition(q, request.ticks, kernel.raw, poll)
             stage = 'projection'
             sink.send(dict(event='stage', stage=stage))
             q, info = projection(
                 q, kernel, road, poll,
                 lambda: time.monotonic() >= request.deadline-request.proof_reserve_s,
-                clearance_goal=request.clearance_goal, remember=remember, observe=observe,
+                remember=remember, observe=observe, **options,
             )
         poll()
         result = dict(event='result', q=q, info=info)

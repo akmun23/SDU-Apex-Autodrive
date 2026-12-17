@@ -113,3 +113,39 @@ def test_spawn_entry_reports_expired_deadline_over_pipe():
             process.terminate()
             process.join()
         read.close()
+
+
+def test_vector_lane_conditions_once_only_when_requested(monkeypatch):
+    guide = np.array([.05, .055])
+    model = type('Model', (), {'raw': object()})()
+    for fresh in (True, False):
+        req = request(clearance_goal=None, wall_guide_by_hold=guide, condition_seed=fresh)
+        _, _, _, closed = setup_lane(monkeypatch, req)
+        monkeypatch.setattr(lane, 'LiteralPrefixKernel', lambda *args, **kwargs: model)
+        conditioned = []
+
+        def condition(q, ticks, raw, poll):
+            assert ticks == req.ticks and raw is model.raw
+            poll()
+            conditioned.append(True)
+            q[0, 0] = 4.
+            return q
+
+        def project(q, kernel, road, poll, reserve, *, wall_guide_by_hold, remember, observe):
+            assert q[0, 0] == (4. if fresh else 0.)
+            np.testing.assert_array_equal(wall_guide_by_hold, guide)
+            assert wall_guide_by_hold is not guide
+            return q, dict(last_defect=0.)
+
+        monkeypatch.setattr(lane, 'condition', condition)
+        monkeypatch.setattr(lane, 'projection', project)
+        assert lane.floor_worker(req, Events())['event'] == 'result'
+        assert conditioned == ([True] if fresh else [])
+        assert closed == [True]
+
+
+def test_conflicting_guides_fail_before_allocating_native_objects():
+    req = request(wall_guide_by_hold=np.array([.05, .055]), deadline=time.monotonic()+10.)
+    result = lane.floor_worker(req, Events())
+    assert result['event'] == 'failure' and result['stage'] == 'preparing'
+    assert 'exactly one margin guide' in result['error']

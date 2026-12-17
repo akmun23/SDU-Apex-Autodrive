@@ -420,10 +420,13 @@ def test_margin_heartbeat_checks_existing_deadline_before_reporting():
     assert events==['margin_attempt_start']
 
 
-def test_floor_lane_stays_active_when_speed_wins_then_archives_old_clock(monkeypatch):
+@pytest.mark.parametrize('slot,family,workers', [(0,'floor',[4,3]), (2,'regional',[3]),
+                                                  (3,'regional-tail',[3])])
+def test_dynamic_margin_lane_stays_active_when_speed_wins_then_archives_old_clock(monkeypatch,slot,family,workers):
     logs=[]; promoted=[]; previous=[]; received_workers=[]
     original=witness()
     base=proof()
+    base['clearance_extra_mm']=np.linspace(0.9,18.,25)
     faster=witness((4,4,4,4,4,3))
     clock=[24]
     identity=phases.trace_identity(base)
@@ -432,7 +435,15 @@ def test_floor_lane_stays_active_when_speed_wins_then_archives_old_clock(monkeyp
         result=None
         def start(self,request,meta):
             assert request.workers==1
-            assert np.isclose(request.clearance_goal,.0507)
+            assert meta['family']==family
+            assert not request.condition_seed
+            if family=='floor':
+                assert np.isclose(request.clearance_goal,.0507)
+                assert request.wall_guide_by_hold is None
+            else:
+                assert request.clearance_goal is None
+                assert request.wall_guide_by_hold.shape==(6,)
+                assert np.any(request.wall_guide_by_hold>.05)
             self.active=True
             self.metadata=meta
         def drain(self):
@@ -442,6 +453,7 @@ def test_floor_lane_stays_active_when_speed_wins_then_archives_old_clock(monkeyp
             return [],SimpleNamespace(metadata=self.metadata,message=result)
     lane=FakeLane()
     portfolio=phases.ParallelFloor(lane,lambda e,d:logs.append((e,d)),4,100.)
+    portfolio.next_family_slot=slot
     plant=SimpleNamespace(library='test')
     authority=SimpleNamespace(grid=SimpleNamespace(free=np.ones((3,3),bool),resolution=.05,
             origin=(0.,0.),yaw=0.),route=SimpleNamespace(gates=()))
@@ -463,6 +475,9 @@ def test_floor_lane_stays_active_when_speed_wins_then_archives_old_clock(monkeyp
     monkeypatch.setattr(phases,'_fixture',lambda q,N,*a:original if sum(N)==24 else faster)
     def prove(w,*a,**k):
         if w is faster:return faster,proof(23,1)
+        if family=='regional-tail':
+            assert k['workers']==4
+            np.testing.assert_array_equal(k['wall_guide_by_hold'],phases.tail_margin_guide(original.ticks,base,2.8))
         p=proof(24,2);p['extra_mm']=1.
         return original,p
     monkeypatch.setattr(phases,'_prove',prove)
@@ -475,7 +490,8 @@ def test_floor_lane_stays_active_when_speed_wins_then_archives_old_clock(monkeyp
         speed,4,floor_lane=portfolio,current_clock=lambda:clock[0],
         store_previous_margin=lambda w,p:previous.append(w))
     assert result[0] is faster and promoted==[faster]
-    assert portfolio.busy and lane.active and received_workers==[4,3]
+    assert portfolio.busy and lane.active and received_workers==workers
+    assert portfolio.next_family_slot==(phases._DYNAMIC_MARGIN.index(family)+1)%3+1
     assert not previous
     lane.result=dict(event='result',q=np.c_[original.knots[:-1],original.commands],
                      info=dict(solver='target local residual',last_defect=0.),seconds=37.)
