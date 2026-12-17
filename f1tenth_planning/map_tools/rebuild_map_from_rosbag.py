@@ -6,6 +6,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from ament_index_python.packages import get_package_prefix
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
@@ -43,21 +44,25 @@ def main():
         latest_map[:] = [msg]
     node.create_subscription(OccupancyGrid, "/map", on_map,
         QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-    logfile = (args.output / "slam.log").open("w")
-    slam = subprocess.Popen(["ros2", "run", "slam_toolbox", "async_slam_toolbox_node",
-        "--ros-args", "--params-file", str(args.config), "-p", "use_sim_time:=true"],
-        stdout=logfile, stderr=subprocess.STDOUT)
     reader = SequentialReader()
     reader.open(StorageOptions(uri=str(args.bag), storage_id="sqlite3"), ConverterOptions("cdr", "cdr"))
+    # Own the actual mapper process. Terminating the ros2 run wrapper did
+    # not stop its child, which could publish an old map into a later replay.
+    executable = Path(get_package_prefix("slam_toolbox")) / "lib/slam_toolbox/async_slam_toolbox_node"
+    logfile = (args.output / "slam.log").open("w")
+    slam = subprocess.Popen([str(executable), "--ros-args", "--params-file",
+        str(args.config), "-p", "use_sim_time:=true"], stdout=logfile, stderr=subprocess.STDOUT)
     counts = {k: 0 for k in pubs}
-    started = time.monotonic()
-    while time.monotonic()-started < 2:
-        rclpy.spin_once(node, timeout_sec=0.01)
     base = None
-    epoch = time.monotonic()
     last_stamp = 0
     last_progress = -1
     try:
+        started = time.monotonic()
+        while time.monotonic() - started < 2:
+            if slam.poll() is not None:
+                raise RuntimeError(f"Mapper exited with status {slam.returncode}; see {logfile.name}")
+            rclpy.spin_once(node, timeout_sec=0.01)
+        epoch = time.monotonic()
         while reader.has_next():
             topic, data, stamp = reader.read_next()
             if topic not in pubs:
