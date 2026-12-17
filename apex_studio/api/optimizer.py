@@ -7,6 +7,7 @@ from ctypes.util import find_library
 import hashlib
 from itertools import islice
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -208,9 +209,9 @@ class Optimizer:
         workers = body.get("workers", 1)
         if (set(body) - {"map_id", "direction", "budget_s", "workers", "resume", "upload"}
                 or not isinstance(ident, str)
-                or direction != "clockwise" or type(budget) not in (int, float) or not 1 <= budget <= 3600
+                or direction != "clockwise" or type(budget) not in (int, float) or not math.isfinite(budget) or budget < 1
                 or type(workers) is not int or not 1 <= workers <= MAX_WORKERS):
-            raise ApiError(400, "invalid_search", f"Choose a map, clockwise direction, a budget of 1–3600 seconds "
+            raise ApiError(400, "invalid_search", f"Choose a map, clockwise direction, a budget of at least 1 second "
                                                   f"and 1–{MAX_WORKERS} workers.")
         if any(j["kind"] == "trial" and j["state"] in ACTIVE for j in self.jobs.list()):
             raise ApiError(409, "resource_busy", "Wait for the Unity trial to finish or stop it from Jobs.")

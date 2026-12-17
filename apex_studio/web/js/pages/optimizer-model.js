@@ -3,10 +3,10 @@ const reasons = {
   'search budget reserve': 'The search stopped before another attempt to reserve time for final verification.',
   'smallest literal cut exhausted': 'The search reached the smallest possible time cut of 1 ms.',
   'no admissible initial lap': 'No initial lap passed the checks within the attempted range.',
-  'budget exhausted': 'The wall-clock budget ran out during the clearance search at the fastest verified lap.',
+  'tested portfolio exhausted': 'Every tested speed and clearance candidate has been tried. This is not a lap-time bound.',
   'outer budget censored margin attempt': 'The wall-clock budget cut off a clearance attempt at the fastest verified lap. Feasibility of more clearance is open.',
-  'margin attempt invalid': 'A clearance attempt produced an invalid candidate, so the search stopped at the fastest verified lap.',
-  'no further proof in tested speed and margin candidates': 'The tested speed and clearance candidates produced no further verified lap. This is not a lap-time bound.',
+  'search budget exhausted during portfolio': 'The wall-clock budget ran out while trying speed and clearance candidates at the fastest verified lap.',
+  'user interrupted': 'The search was stopped. Verified witnesses were kept.',
   'search error': 'The optimizer reported an error.',
 };
 
@@ -68,7 +68,7 @@ export function seedLabel(seed) {
 
 export function startBody(map, budget, seed, workers = 1) {
   if (!map) throw new Error('Choose a map from Maps & lines.');
-  if (!Number.isFinite(budget) || budget < 1 || budget > 3600) throw new Error('Choose a budget of 1–3600 seconds.');
+  if (!Number.isFinite(budget) || budget < 1) throw new Error('Choose a budget of at least 1 second.');
   if (!Number.isInteger(workers) || workers < 1 || workers > 16) throw new Error('Choose 1–16 workers.');
   const body = { map_id: map, budget_s: budget, direction: 'clockwise', workers };
   if (seed) {

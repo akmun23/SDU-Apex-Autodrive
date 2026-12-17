@@ -13,8 +13,8 @@ test('distinguishes preparation, search errors, stopped jobs and missing evidenc
   for (const [stop, message] of [
     ['search budget', /ran out/], ['search budget reserve', /final verification/],
     ['smallest literal cut exhausted', /1 ms/], ['no admissible initial lap', /No initial lap/],
-    ['budget exhausted', /clearance search/], ['outer budget censored margin attempt', /cut off/],
-    ['margin attempt invalid', /invalid/], ['search error', /error/],
+    ['tested portfolio exhausted', /Every tested/], ['outer budget censored margin attempt', /cut off/],
+    ['search budget exhausted during portfolio', /ran out/], ['user interrupted', /stopped/], ['search error', /error/],
   ]) assert.match(describeSearch({ stop }), message);
   assert.equal(searchDelay([{ phase: 'starting' }]), 2000);
   assert.equal(searchDelay([{ phase: 'finished' }, { phase: 'searching' }]), 2000);
@@ -37,7 +37,7 @@ test('launches with a map or hash-pinned witness using logged measurements', () 
   assert.notEqual(seedKey(seed), seedKey({ ...seed, witness_sha: 'def' }));
   assert.deepEqual(startBody('practice', 600), { map_id: 'practice', budget_s: 600, direction: 'clockwise', workers: 1 });
   assert.deepEqual(startBody('practice', 1, seed).resume, { witness: seed.witness, witness_sha: 'abc', run: 'cli' });
-  for (const budget of [0, NaN, 3601]) assert.throws(() => startBody('map', budget));
+  for (const budget of [0, NaN, Infinity]) assert.throws(() => startBody('map', budget));
   for (const workers of [0, 17, 1.5, NaN]) assert.throws(() => startBody('map', 600, undefined, workers));
   assert.equal(startBody('map', 600, undefined, 4).workers, 4);
 });

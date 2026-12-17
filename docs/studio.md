@@ -100,7 +100,7 @@ Unity lap times.
 2. Leave **Map only** selected, choose a verified workspace witness or import a witness file (`.npz`)
    up to 2,000,000 bytes. The optimizer replays the input at 1 ms. The map, directed route and
    model build must match, including the compiler.
-3. Set **Wall-clock budget** to 1–3600 seconds (default 600). Build and replay consume part of it.
+3. Set **Wall-clock budget** to at least 1 second (default 600). Build and replay consume part of it.
    With two seconds or less left, the optimizer skips further attempts to reserve time for proof.
    Check the power profile beside the budget. A throttled CPU can finish fewer attempts.
    **Evaluation workers** (1–16, default 1) work in parallel on one candidate at a time.
@@ -111,11 +111,16 @@ Unity lap times.
    [Adaptive speed and margin phases](raceline-native-practice.md#adaptive-speed-and-margin-phases).
 4. Choose **Start search**. Inspect the proposal or replay baseline, then follow targets, solver stops,
    residuals, verified laps and extra clearance above 50 mm. The attempt count excludes the baseline.
-   A timeout leaves the target’s feasibility open. **Stop** interrupts the job and can leave no summary.
+   A timeout leaves the target’s feasibility open. **Stop** interrupts the job. The optimizer then keeps its verified witnesses and records
+   `user interrupted`; stopping during the vehicle-model build can leave no summary.
    Reopen the job log in **Jobs** or select the search again under **Search runs**.
    **Raceline on the map** draws the path of the best verified witness on the search's map,
    coloured by planned speed. Choose another verified witness to compare. The path comes from the
-   witness's stored knot states.
+   witness's stored knot states. Below the map, the witness's clearance above the 50 mm requirement
+   is listed for each of the four route sectors (minimum, 10th and 25th percentile and median,
+   weighted by distance along the replayed lap). **Widest verified here** marks a sector for which
+   this witness has the widest verified clearance at the current fastest lap time; the search
+   keeps one such witness per sector, and the Witnesses table lists them.
 5. **Continue from best** or **Continue** selects a witness for another search. Review the map and
    budget, then choose **Start search**. Each run has its own directory. **Download** saves a witness
    for fresh replay. Witnesses provide no attestation.

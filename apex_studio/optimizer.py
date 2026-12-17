@@ -68,11 +68,31 @@ def receipt(workspace, path):
         return {}
 
 
+SECTOR_KEYS = ("length_m", "min_mm", "p10_mm", "p25_mm", "median_mm")
+
+
+def _clearance(value):
+    """Clearance of the four route sectors above the 50 mm requirement, or None if any value is unusable."""
+    rows = value.get("sectors") if isinstance(value, dict) else None
+    if not isinstance(rows, list) or len(rows) != 4:
+        return None
+    sectors = [{key: _number(row.get(key)) for key in SECTOR_KEYS} if isinstance(row, dict) and row.get("sector") == i else None
+               for i, row in enumerate(rows)]
+    if any(s is None or None in s.values() for s in sectors):
+        return None
+    return dict(sectors=sectors, mean_p10_mm=_number(value.get("mean_sector_p10_mm")))
+
+
 def _proof(value):
     if not isinstance(value, dict):
         value = {}
     return dict(lap_s=_number(value.get("lap_s")), extra_mm=_number(value.get("extra_mm")),
-                witness=_text(value.get("witness")), witness_sha=_text(value.get("witness_sha")))
+                witness=_text(value.get("witness")), witness_sha=_text(value.get("witness_sha")),
+                clearance=_clearance(value.get("clearance_profile")))
+
+
+def _sectors(value):
+    return sorted({i for i in value if type(i) is int and 0 <= i < 4}) if isinstance(value, list) else []
 
 
 def _elapsed(job, fallback):
@@ -145,7 +165,7 @@ class OptimizerObserver:
         self._poll()
         summary = receipt(self.workspace, self.folder / "run-summary.json")
         proposal = baseline = target = paid = note = None
-        candidates, proofs = [], []
+        candidates, proofs, claims = [], [], {}
         for event in self.events:
             kind = event.get("event")
             if kind == "proposal":
@@ -157,14 +177,21 @@ class OptimizerObserver:
                 paid = _number(row.get("paid_s"))
                 baseline = dict(_proof(row), proof_paid_s=_number(row.get("proof_paid_s")), paid_s=paid)
                 target = _number(event.get("target_ms"))
+                claims.clear()
             elif kind == "candidate":
                 target, paid = _number(event.get("target_ms")), _number(event.get("paid_s"))
                 candidates.append(dict(_proof(event.get("verified")), target_ms=target, paid_s=paid,
                                        cut_ms=_number(event.get("cut_ms")), solver=_text(event.get("solver")),
                                        iterations=_number(event.get("iterations")), refused=_text(event.get("refused")),
                                        last_defect=_number(event.get("last_defect"))))
-            elif kind in ("verified_speed", "verified_margin"):
+                if isinstance(event.get("verified"), dict):
+                    claims.clear()
+            elif kind in ("verified_speed", "verified_margin", "verified_distributed_margin"):
                 proofs.append(_proof(event))
+                if kind == "verified_speed":
+                    claims.clear()
+                elif kind == "verified_distributed_margin":
+                    claims.update(dict.fromkeys(_sectors(event.get("sectors")), _text(event.get("witness"))))
             elif kind == "phase":
                 note = dict(phase=_text(event.get("phase")), reason=_text(event.get("reason")))
             elif kind == "complete" and not summary:
@@ -184,15 +211,17 @@ class OptimizerObserver:
             files[name] = dict(witness=name, witness_sha=digest, verified=False)
         for row in ([baseline] if baseline else []) + candidates + proofs:
             entry = files.get(row.get("witness"))
+            clearance = row.pop("clearance")
             row["verified"] = bool(entry and entry["witness_sha"] and row["witness_sha"] == entry["witness_sha"]
                                    and (row["lap_s"] or 0) > 0 and row["extra_mm"] is not None)
             if row["verified"]:
-                entry.update(verified=True, lap_s=row["lap_s"], extra_mm=row["extra_mm"])
+                entry.update(verified=True, lap_s=row["lap_s"], extra_mm=row["extra_mm"], clearance=clearance,
+                             widest_sectors=[s for s, name in sorted(claims.items()) if name == row["witness"]])
         best = min((f for f in files.values() if f["verified"]), key=lambda f: (f["lap_s"], -f["extra_mm"]), default=None)
         state = job["state"] if job else None
         stop = _text(summary.get("stop"))
         if stop:
-            phase = "failed" if stop == "search error" else "finished"
+            phase = {"search error": "failed", "user interrupted": "stopped"}.get(stop, "finished")
         elif state in ACTIVE:
             phase = "searching" if proposal or baseline or candidates else "starting"
         elif state == "failed":

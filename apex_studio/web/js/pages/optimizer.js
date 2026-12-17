@@ -61,6 +61,19 @@ function attempts(rows) {
   ] });
 }
 
+function sectorTable(row) {
+  if (!row?.clearance) return null;
+  const rows = row.clearance.sectors.map((sector, i) => ({ ...sector, sector: i, widest: row.widest_sectors?.includes(i) ? 'Yes' : '—' }));
+  return h('div', { class: 'opt-stack' },
+    note(`Clearance above the 50 mm requirement, by route sector. Statistics are weighted by distance along the replayed lap. Mean sector 10th percentile · ${fixed(row.clearance.mean_p10_mm, 2)} mm.`),
+    table({ rows, sort: false, columns: [
+      numeric('sector', 'Sector'), numeric('length_m', 'Length (m)', (v) => fixed(v, 2)),
+      ...[['min_mm', 'Minimum'], ['p10_mm', '10th percentile'], ['p25_mm', '25th percentile'], ['median_mm', 'Median']]
+        .map(([key, label]) => numeric(key, `${label} (mm)`, (v) => fixed(v, 2))),
+      { key: 'widest', label: 'Widest verified here' },
+    ] }));
+}
+
 function details(run) {
   const { proposal, baseline } = run;
   return h('div', { class: 'opt-stack' },
@@ -86,7 +99,7 @@ export default function optimizer({ signal, setTitle }) {
     { label: 'Clockwise', value: 'clockwise' },
     { label: 'Counterclockwise · Unavailable', value: 'counterclockwise', disabled: true },
   ] });
-  const budget = number({ min: 1, max: 3600, step: 'any', value: 600, required: true });
+  const budget = number({ min: 1, step: 'any', value: 600, required: true });
   const workers = number({ min: 1, max: 16, step: 1, value: 1, required: true });
   const power = note();
   systemState.subscribe(({ data }) => {
@@ -108,7 +121,7 @@ export default function optimizer({ signal, setTitle }) {
           field({ label: 'Direction', input: direction, hint: 'Only clockwise routes have been qualified.' })),
         h('div', { class: 'opt-stack' },
           field({ label: 'Wall-clock budget (s)', input: budget,
-            hint: '1–3600 s including build and replay. The optimizer reserves time for final proof.' }),
+            hint: 'At least 1 s, including build and replay. The optimizer reserves time for final proof.' }),
           field({ label: 'Evaluation workers', input: workers,
             hint: '1–16 parallel workers inside each candidate. Candidates are still evaluated one at a time.' }),
           power,
@@ -122,8 +135,9 @@ export default function optimizer({ signal, setTitle }) {
   const lineChoice = select({ options: [], onchange: () => { picked = lineChoice.value; showLine(current); } });
   const lineStatus = note();
   const lineHost = h('div');
+  const sectors = h('div');
   const racelineCard = card({ title: 'Raceline on the map', subtitle: 'Path of a verified witness, coloured by planned speed. Pick another verified witness to compare.',
-    body: h('div', { class: 'opt-stack' }, field({ label: 'Witness', input: lineChoice }), lineStatus, lineHost) });
+    body: h('div', { class: 'opt-stack' }, field({ label: 'Witness', input: lineChoice }), lineStatus, lineHost, sectors) });
   const exported = h('p', { class: 'opt-note', role: 'status', hidden: true });
   const results = h('div', { class: 'opt-stack', hidden: true }, header, metrics, chart.el, racelineCard,
     card({ title: 'Candidates', subtitle: 'Extra clearance is measured above the 50 mm wall requirement. A timeout leaves the target’s feasibility open.',
@@ -137,6 +151,7 @@ export default function optimizer({ signal, setTitle }) {
 
   async function showLine(run) {
     const row = run && shownWitness(run, picked);
+    reconcile(sectors, JSON.stringify([row?.witness_sha, row?.clearance, row?.widest_sectors]), () => sectorTable(row));
     const item = maps.find((m) => m.id === (run?.map_id || map.value));
     const source = row && `${run.id}/${row.witness}/${row.witness_sha}`;
     if (row && `${source}/${item?.id}` === shownKey) return;
@@ -306,7 +321,11 @@ export default function optimizer({ signal, setTitle }) {
     reconcile(witnesses, JSON.stringify([id, run.witnesses]), () => table({
       rows: run.witnesses, empty: note('No witness files yet.'), columns: [
         { key: 'witness', label: 'File' }, { key: 'verified', label: 'Status', render: (ok) =>
-          ok ? badge('Verified', 'ok') : badge('Unverified', 'warn') }, lap, extra, proof,
+          ok ? badge('Verified', 'ok') : badge('Unverified', 'warn') }, lap, extra,
+        { key: 'clearance', label: 'Sector p10 mean (mm)', numeric: true, sortable: false,
+          render: (value) => value ? fixed(value.mean_p10_mm, 2) : '—' },
+        { key: 'widest_sectors', label: 'Widest in sectors', sortable: false,
+          render: (value) => value?.length ? value.join(', ') : '—' }, proof,
         { key: 'actions', label: 'Actions', sortable: false, render: (_, row) => h('div', { class: 'opt-actions' },
           row.verified ? button({ label: 'Continue', size: 'small', onclick: () => resume(row) }) : null,
           row.verified ? exportButton(id, row) : null,

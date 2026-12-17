@@ -130,7 +130,7 @@ def test_cli_baseline_continue_download_and_tamper(app, tmp_path):
     status, headers, data = local_request(app, "GET", url)
     assert status == 200 and data == DATA and "attachment" in headers["Content-Disposition"]
     resume = {k: state["seeds"][0][k] for k in ("run", "witness", "witness_sha")}
-    result = request(app, dict(INPUT, resume=resume, budget_s=3600, workers=4), status=202)
+    result = request(app, dict(INPUT, resume=resume, budget_s=7200, workers=4), status=202)
     copy = tmp_path / optimizer.ROOT / result["id"] / "resume.npz"
     assert copy.read_bytes() == DATA
     assert app.jobs.start.call_args.args[2][-4:] == ["--workers", "4", "--resume-witness", str(copy)]
@@ -190,7 +190,7 @@ def test_symlinks_and_path_escape(app, tmp_path):
 
 def test_invalid_inputs_and_trial_conflict(app):
     for changes in (dict(direction="counterclockwise"), dict(map_id="../map"), dict(budget_s=True),
-                    dict(budget_s=0), dict(budget_s=3601), dict(workers=0), dict(workers=17), dict(workers=True), dict(workers=2.0), dict(adaptive_phases=1), dict(output_dir="/tmp")):
+                    dict(budget_s=0), dict(budget_s=float("inf")), dict(budget_s=float("nan")), dict(workers=0), dict(workers=17), dict(workers=True), dict(workers=2.0), dict(adaptive_phases=1), dict(output_dir="/tmp")):
         request(app, {**INPUT, **changes}, status=400)
     app.jobs.list.return_value = [dict(kind="trial", state="running")]
     assert request(app)["trial_active"]
@@ -353,3 +353,48 @@ def test_export_rejects_unverified_witnesses_missing_maps_and_failures(app, tmp_
     status, result = export_post(app, ident, dict(witness=FILE, witness_sha=sha, map_id="practice"))
     assert status == 422 and "different declared map" in result["error"]["message"]
     assert not list((tmp_path / "racelines/candidates").glob("*.csv"))
+
+
+def sector(i, base):
+    return dict(sector=i, length_m=6.5, min_mm=base, p10_mm=base + 1, p25_mm=base + 2, median_mm=base + 3)
+
+
+def profile(base):
+    return dict(sectors=[sector(i, base + i) for i in range(4)], mean_sector_p10_mm=base + 2.5)
+
+
+def test_clearance_by_sector_and_widest_witness_claims(app, tmp_path):
+    folder = tmp_path / "cli"
+    folder.mkdir()
+    names = {key: f"practice-{key}-1.npz" for key in ("orbit", "profile")}
+    for name in names.values():
+        (folder / name).write_bytes(name.encode())
+    proof = lambda key, extra, **more: dict(witness=names[key], lap_s=4.8, extra_mm=extra, clearance_profile=profile(extra),
+                                            witness_sha=hashlib.sha256(names[key].encode()).hexdigest(), **more)
+    (folder / "run.jsonl").write_text(
+        line(dict(ATTEMPT, verified=proof("orbit", 1.)))
+        + line(dict(event="verified_distributed_margin", sectors=[0, 1, 2, 3], **proof("profile", 2.)))
+        + line(dict(event="verified_distributed_margin", sectors=[1, 2], **proof("orbit", 1.)))
+        + line(dict(event="verified_distributed_margin", sectors=[7, "x", True], **proof("orbit", 1.)))
+        + line(dict(event="complete", stop="user interrupted", paid_s=30, budget_s=70)))
+    run = request(app, query="?run=workspace:cli")["current"]
+    rows = {w["witness"]: w for w in run["witnesses"]}
+    assert run["phase"] == "stopped" and all(w["verified"] for w in rows.values())
+    assert rows[names["profile"]]["widest_sectors"] == [0, 3] and rows[names["orbit"]]["widest_sectors"] == [1, 2]
+    assert rows[names["profile"]]["clearance"]["mean_p10_mm"] == 4.5
+    assert rows[names["profile"]]["clearance"]["sectors"][2] == {k: v for k, v in sector(2, 4.).items() if k != "sector"}
+    assert "clearance" not in run["candidates"][0]
+    assert run["best"]["witness"] == names["profile"]
+
+
+def test_unusable_clearance_profile_is_dropped_not_guessed(app, tmp_path):
+    folder = tmp_path / "cli"
+    folder.mkdir()
+    (folder / FILE).write_bytes(DATA)
+    broken = dict(profile(1.), sectors=profile(1.)["sectors"][:3])
+    bad_value = dict(profile(1.))
+    bad_value["sectors"] = [dict(s, p10_mm="wide") for s in bad_value["sectors"]]
+    for index, clearance in enumerate((broken, bad_value, "none")):
+        (folder / "run.jsonl").write_text(line(dict(ATTEMPT, verified=dict(PROOF, clearance_profile=clearance))))
+        row = request(app, query="?run=workspace:cli")["current"]["witnesses"][0]
+        assert row["verified"] and row["clearance"] is None, index
