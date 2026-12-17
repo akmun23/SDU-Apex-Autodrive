@@ -19,8 +19,6 @@ RUNTIME_FILES = (
     "f1tenth_localization/gpu_amcl_cpp/src/core/amcl_node.cpp",
     "f1tenth_localization/gpu_amcl_cpp/src/core/ekf_node.cpp",
     "f1tenth_mpc/src/mpc_controller_node.cpp",
-    "f1tenth_mpc/src/mpc_controller_node.hpp",
-    "f1tenth_mpc/src/mpc_controller_diagnostics.cpp",
     "f1tenth_localization/config/sensor_odometry.yaml",
     "f1tenth_localization/config/ekf.yaml",
 )

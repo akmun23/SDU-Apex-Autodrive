@@ -8,8 +8,7 @@
 // configuration and objective schedule are taken from that record bit-exactly;
 // the optional arguments reproduce the node's curvature speed envelope.
 #include "mpc_case.hpp"
-#include "mpc_speed_envelope.hpp"
-#include "mpc_trajectory_io.hpp"
+#include "mpc_trajectory_preparation.hpp"
 #include <nlohmann/json.hpp>
 #include <fstream>
 #include <iostream>

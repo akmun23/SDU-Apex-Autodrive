@@ -64,7 +64,6 @@ find_package(OpenMP QUIET COMPONENTS CXX)
 # plant (mpc_source_sqp) with a primal-dual convex QP for each local model.
 add_library(mpc_core STATIC
   src/mpc_reference.cpp
-  src/mpc_source_objective_weights.cpp
   src/vehicle_model.cpp
   src/unity_source_plant.cpp
   src/unity_source_plant_c.cpp
@@ -122,10 +121,8 @@ target_link_libraries(mpc_sqp_bench PRIVATE mpc_control_time)
 # The only ROS layer in this package. It publishes the MPC's steering and
 # normalized-throttle decision through the team actuator command message.
 add_library(mpc_controller_node SHARED
-  src/mpc_controller_node.cpp
-  src/mpc_controller_diagnostics.cpp)
+  src/mpc_controller_node.cpp)
 target_link_libraries(mpc_controller_node mpc_core mpc_state_sync mpc_control_time)
-target_include_directories(mpc_controller_node PRIVATE src)
 ament_target_dependencies(mpc_controller_node
   ament_index_cpp
   rclcpp

@@ -407,21 +407,6 @@ int mpc_cycle_source_exact_stage(
     double lap_length,float dt,MpcCycleState_t *next,
     double *next_progress);
 
-int mpc_cycle_build_nominal_same_epoch(
-    const MpcCycleState_t *current_state,
-    double current_progress,
-    const MpcCycleNominal_t *previous_nominal,
-    const MpcModelControl_t *same_epoch_controls,
-    int same_epoch_control_count,
-    const MpcTrajectorySample_t *trajectory,
-    size_t trajectory_count,
-    double lap_length,
-    float prediction_dt,
-    int horizon,
-    const MpcSolverConfiguration_t *configuration,
-    MpcCycleNominal_t *nominal,
-    MpcCycleReference_t references[PREDICTION_HORIZON + 1]);
-
 /* Exact-source scorer with the same physical footprint planes exported
  * for source-SQP derivatives. Avoids re-evaluating reference interpolation
  * and the footprint against the same 30 already scored source states.

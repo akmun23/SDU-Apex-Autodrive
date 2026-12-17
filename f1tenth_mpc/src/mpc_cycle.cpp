@@ -4,7 +4,6 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "mpc_cycle_internal.hpp"
-#include "mpc_corridor_recovery.hpp"
 #include "mpc_source_sqp.hpp"
 #include "vehicle_model.h"
 
@@ -40,6 +39,52 @@ float corridor_tolerance_at_prediction(
     }
     return tolerance;
 }
+
+float overspeed_weight_for_reference(
+    const MpcSolverConfiguration_t *configuration,
+    const MpcCycleReference_t *reference)
+{
+    const float curvature_scale = 1.0f +
+        configuration->overspeed_curvature_gain_m *
+        fabsf(reference->path_curvature);
+    return configuration->weight_u_overspeed * curvature_scale;
+}
+
+float lateral_weight_for_reference(
+    const MpcSolverConfiguration_t *configuration,
+    const MpcCycleReference_t *reference)
+{
+    return configuration->weight_e_y * (1.0f +
+        configuration->lateral_curvature_gain_m * fabsf(reference->path_curvature));
+}
+
+float heading_weight_for_reference(
+    const MpcSolverConfiguration_t *configuration,
+    const MpcCycleReference_t *reference)
+{
+    return configuration->weight_e_psi * (1.0f +
+        configuration->heading_curvature_gain_m * fabsf(reference->path_curvature));
+}
+
+float underspeed_weight_for_reference(
+    const MpcSolverConfiguration_t *configuration,
+    const MpcCycleReference_t *reference)
+{
+    const float curvature_scale = 1.0f +
+        configuration->underspeed_curvature_gain_m *
+        fabsf(reference->path_curvature);
+    return configuration->weight_u / curvature_scale;
+}
+
+/* Penalize correction increments relative to the loaded path's rack/feedforward
+ * steering, rather than the steering change the path requires. QP and exact
+ * merit use the same reference schedule. */
+float steering_reference_increment(
+    const MpcCycleReference_t *current, const MpcCycleReference_t *next)
+{
+    return next->steering_command-current->steering_command;
+}
+
 
 static MpcCorridorMargins corridor_margin_for_state(
     const MpcSolverConfiguration_t *configuration,
@@ -944,27 +989,6 @@ static int mpc_cycle_build_nominal_impl(
 
     nominal->valid = 1;
     return 1;
-}
-
-int mpc_cycle_build_nominal_same_epoch(
-    const MpcCycleState_t *current_state,
-    double current_progress,
-    const MpcCycleNominal_t *previous_nominal,
-    const MpcModelControl_t *same_epoch_controls,
-    int same_epoch_control_count,
-    const MpcTrajectorySample_t *trajectory,
-    size_t trajectory_count,
-    double lap_length,
-    float prediction_dt,
-    int horizon,
-    const MpcSolverConfiguration_t *configuration,
-    MpcCycleNominal_t *nominal,
-    MpcCycleReference_t references[PREDICTION_HORIZON + 1])
-{
-    return mpc_cycle_build_nominal_impl(current_state,current_progress,
-        previous_nominal,same_epoch_controls,same_epoch_control_count,0,
-        trajectory,trajectory_count,lap_length,prediction_dt,horizon,
-        configuration,nominal,references);
 }
 
 static MpcCycleRolloutStatus_t rollout_candidate_impl(

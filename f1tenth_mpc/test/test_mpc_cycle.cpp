@@ -7,7 +7,7 @@
 #include "unity_source_plant_c.h"
 #include "mpc_control_time_predictor.hpp"
 #include "mpc_publication_deadline.hpp"
-#include "mpc_trajectory_io.hpp"
+#include "mpc_trajectory_preparation.hpp"
 
 #include <gtest/gtest.h>
 #include <cmath>
