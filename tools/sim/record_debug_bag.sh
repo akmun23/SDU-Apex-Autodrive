@@ -106,7 +106,6 @@ exec docker run --rm --name "${container}" \
       /amcl_timing \
       /current_map_pose \
       /mpc/diagnostics \
-      /csv_replay/diagnostics \
       /map
     fi
     exec ros2 bag record --max-cache-size 10485760 -o "${ROSBAG_OUTPUT}" \
@@ -148,6 +147,5 @@ exec docker run --rm --name "${container}" \
       /amcl_timing \
       /current_map_pose \
       /mpc/diagnostics \
-      /csv_replay/diagnostics \
       /map
   '

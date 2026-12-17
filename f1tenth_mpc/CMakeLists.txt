@@ -86,16 +86,8 @@ set_target_properties(mpc_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 # Development utilities (util/): frozen-problem export, solver benchmark and QP check.
 # Not part of the controller; build with `--target mpc_sqp_bench mpc_export_case mpc_qp_check`.
 add_executable(mpc_sqp_bench EXCLUDE_FROM_ALL util/mpc_sqp_bench.cpp)
-target_sources(mpc_sqp_bench PRIVATE
-  ../f1tenth_localization/src/odometry_observer.cpp
-  ../f1tenth_localization/src/odometry_pipeline.cpp
-  ../f1tenth_localization/src/plant_odometry_runtime.cpp)
-target_include_directories(mpc_sqp_bench PRIVATE
-  util include src ../f1tenth_localization/include)
-target_link_libraries(mpc_sqp_bench PRIVATE mpc_core Eigen3::Eigen)
-ament_target_dependencies(mpc_sqp_bench PUBLIC sdu_apex_msgs)
 find_package(nlohmann_json REQUIRED)
-target_link_libraries(mpc_sqp_bench PRIVATE nlohmann_json::nlohmann_json)
+target_link_libraries(mpc_sqp_bench PRIVATE mpc_core nlohmann_json::nlohmann_json)
 add_executable(plant_derivative_bench EXCLUDE_FROM_ALL util/plant_derivative_bench.cpp)
 target_include_directories(plant_derivative_bench PRIVATE include)
 target_link_libraries(plant_derivative_bench PRIVATE mpc_core)

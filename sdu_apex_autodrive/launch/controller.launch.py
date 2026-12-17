@@ -120,13 +120,6 @@ def _setup(context):
         raise RuntimeError("mpc_start_delay_sec must be finite and nonnegative")
     with_rviz = _bool(LaunchConfiguration("with_rviz").perform(context))
     enable_mpc = _bool(LaunchConfiguration("enable_mpc").perform(context))
-    csv_command_file = LaunchConfiguration(
-        "csv_command_file").perform(context).strip()
-    if csv_command_file and enable_mpc:
-        raise RuntimeError(
-            "CSV command replay requires enable_mpc:=false to avoid competing publishers")
-    if csv_command_file and not os.path.isfile(csv_command_file):
-        raise RuntimeError(f"CSV command file does not exist: {csv_command_file}")
     expected = {
         "autodrive_bridge", "sensor_odometry", "ekf_localization",
         "map_server", "lifecycle_manager_map", "gpu_amcl_cpp",
@@ -134,8 +127,6 @@ def _setup(context):
     }
     if enable_mpc:
         expected.add("controller_container")
-    if csv_command_file:
-        expected.add("csv_command_replay")
     _reject_existing_runtime_nodes(expected)
 
     bridge = bridge_node(
@@ -193,11 +184,6 @@ def _setup(context):
     actuator_parameters.append({
         "development_timing_topic":
             "/autodrive/roboracer_1/development_actuator_timing"})
-    if csv_command_file and not enable_mpc:
-        # The development path follower uses Unity's q=0 full-brake mode.
-        # MPC remains bounded to positive drive throttle and competition uses
-        # the default actuator minimum of 0.001.
-        actuator_parameters.append({"minimum_throttle_normalized": 0.0})
     if overlays["actuator_parameter_overlay"]:
         actuator_parameters.append(overlays["actuator_parameter_overlay"])
     actuator = actuator_node(actuator_parameters)
@@ -217,20 +203,6 @@ def _setup(context):
                 controller,
             ])])))
     actions.extend([amcl, actuator])
-    if csv_command_file:
-        actions.append(Node(
-            package="sdu_apex_autodrive", executable="csv_command_replay",
-            name="csv_command_replay", output="screen",
-            parameters=[{
-                "csv_file": csv_command_file,
-                "path_repeats": int(LaunchConfiguration(
-                    "csv_path_repeats").perform(context)),
-                "lookahead_speed_gain_s": float(LaunchConfiguration(
-                    "csv_lookahead_speed_gain_s").perform(context)),
-                "native_control_delay_s": float(LaunchConfiguration(
-                    "csv_native_control_delay_s").perform(context)),
-            }],
-        ))
     if with_rviz:
         actions.append(Node(
             package="rviz2", executable="rviz2", name="rviz",
@@ -245,10 +217,6 @@ def generate_launch_description():
         DeclareLaunchArgument("trajectory_file", default_value=""),
         DeclareLaunchArgument("with_rviz", default_value="false"),
         DeclareLaunchArgument("enable_mpc", default_value="true"),
-        DeclareLaunchArgument("csv_command_file", default_value=""),
-        DeclareLaunchArgument("csv_path_repeats", default_value="3"),
-        DeclareLaunchArgument("csv_lookahead_speed_gain_s", default_value="0.12"),
-        DeclareLaunchArgument("csv_native_control_delay_s", default_value="0.05"),
         DeclareLaunchArgument("controller_max_speed", default_value=""),
         DeclareLaunchArgument("mpc_publish_diagnostics", default_value="false"),
         DeclareLaunchArgument("mpc_start_delay_sec", default_value="2.0"),

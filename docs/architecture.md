@@ -21,9 +21,7 @@ development controller/localization path with selectable maps, trajectories and 
 The competition launch disables reset inputs, development packet timing and MPC diagnostics.
 It always loads `mpc_competition.yaml`; only the development launch selects
 the MPC profile from the map filename. The [mapping launch](mapping.md)
-uses follow-the-gap driving and SLAM. The development-only command
-`csv_command_replay` feeds the recorded steering and throttle from a CSV
-in simulation; the competition graph excludes it.
+uses follow-the-gap driving and SLAM.
 
 ## Runtime data flow
 

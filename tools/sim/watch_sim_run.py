@@ -32,8 +32,6 @@ def stall_watch_armed(watch_mpc_run: bool, mpc_active: bool) -> bool:
 
 class SimRunWatcher(Node):
     def __init__(self, watch_mpc_run: bool = False,
-                 watch_csv_command_test: bool = False,
-                 watch_csv_path_follow: bool = False,
                  continue_after_mpc_rejection: bool = False) -> None:
         super().__init__("development_sim_run_watcher")
         self.lap_count: int | None = None
@@ -49,7 +47,6 @@ class SimRunWatcher(Node):
         self.mpc_active = False
         self.continue_after_mpc_rejection = continue_after_mpc_rejection
         self.mpc_rejection_count = 0
-        self.csv_command_event: str | None = None
         self.create_subscription(
             Int32,
             "/autodrive/roboracer_1/lap_count",
@@ -76,10 +73,6 @@ class SimRunWatcher(Node):
                 self._mpc_diagnostics_callback,
                 10,
             )
-        if watch_csv_command_test or watch_csv_path_follow:
-            self.create_subscription(
-                String, "/csv_replay/diagnostics",
-                self._csv_command_callback, 10)
 
     def _lap_callback(self, message: Int32) -> None:
         if self.initial_lap_count is None:
@@ -163,15 +156,6 @@ class SimRunWatcher(Node):
                 self.last_progress_time = time.monotonic()
             self.mpc_active = True
 
-    def _csv_command_callback(self, message: String) -> None:
-        try:
-            event = json.loads(message.data).get("event")
-        except (TypeError, json.JSONDecodeError):
-            return
-        if event in ("complete", "abort"):
-            self.csv_command_event = event
-            print(f"CSV_COMMAND_TEST_{event.upper()}: {message.data}", flush=True)
-
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -182,10 +166,6 @@ def main() -> int:
     parser.add_argument("--continue-after-mpc-rejection", action="store_true",
                         help="SIMULATION-ONLY: record rejected cycles and continue "
                              "to collision, completed target laps or time limit")
-    parser.add_argument("--csv-command-test", action="store_true",
-                        help="watch GT-indexed CSV replay completion or abort")
-    parser.add_argument("--csv-path-follow", action="store_true",
-                        help="watch follower abort while enforcing target laps")
     parser.add_argument("--timeout-s", type=float, default=120.0)
     parser.add_argument("--stall-timeout-s", type=float, default=20.0)
     parser.add_argument("--mpc-startup-timeout-s", type=float, default=75.,
@@ -202,18 +182,8 @@ def main() -> int:
         help="send SIGINT to this simulator Docker container when the watch ends",
     )
     args = parser.parse_args()
-    if ((args.target_lap < 1 and not args.collision_only and
-         not args.mpc_run and
-         not args.csv_command_test) or
-            (args.collision_only and args.target_lap != 0) or
-            (args.mpc_run and
-             (args.collision_only or args.csv_command_test or
-              args.csv_path_follow)) or
-            (args.csv_command_test and
-             (args.target_lap != 0 or args.collision_only)) or
-            (args.csv_path_follow and
-             (args.target_lap < 1 or args.collision_only or
-              args.csv_command_test)) or
+    if ((args.target_lap < 1 and not (args.collision_only or args.mpc_run)) or
+            (args.collision_only and (args.target_lap != 0 or args.mpc_run)) or
             args.timeout_s <= 0.0 or args.stall_timeout_s <= 0.0 or
             args.mpc_startup_timeout_s <= 0.0 or
             args.post_target_lap_guard_s < 0.0 or
@@ -224,13 +194,10 @@ def main() -> int:
 
     rclpy.init()
     watcher = SimRunWatcher(
-        args.mpc_run, args.csv_command_test, args.csv_path_follow,
+        args.mpc_run,
         args.continue_after_mpc_rejection)
     print("WATCHER_READY: collision, lap, odometry"
           + (", and MPC rejection" if args.mpc_run else "")
-          + (", and CSV replay completion" if args.csv_command_test else "")
-          + (", CSV follower abort, and target-lap completion"
-             if args.csv_path_follow else "")
           + " subscriptions created", flush=True)
     started = time.monotonic()
     deadline = started + args.timeout_s
@@ -257,27 +224,6 @@ def main() -> int:
                       "cycle or localized pose", flush=True)
                 result = 5
                 break
-            if watcher.csv_command_event == "abort":
-                print("SCREEN_ABORT: CSV command replay aborted", flush=True)
-                result = 5
-                break
-            if watcher.csv_command_event == "complete":
-                if args.csv_path_follow:
-                    lap_target_reached = (
-                        watcher.initial_lap_count is not None and
-                        watcher.lap_count is not None and
-                        watcher.lap_count >= watcher.initial_lap_count +
-                        args.target_lap)
-                    if not lap_target_reached:
-                        print("SCREEN_ABORT: CSV route exhausted before target laps",
-                              flush=True)
-                        result = 5
-                        break
-                else:
-                    print("SCREEN_COMPLETE: CSV command replay lap distance reached",
-                          flush=True)
-                    result = 0
-                    break
             if (not args.collision_only and
                     not args.continue_after_mpc_rejection and
                     stall_watch_armed(args.mpc_run, watcher.mpc_active) and

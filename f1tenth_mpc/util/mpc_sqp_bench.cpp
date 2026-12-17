@@ -15,15 +15,13 @@
 //       "e_y_error e_psi_error" lines (blank line between recordings), a
 //       randomly chosen recording replayed from a random offset: the real
 //       localization error with its tails and time structure.
-//       MPC_DISTURBANCE selects the scheduled competition drive. See README.md.
+//       MPC_DISTURBANCE selects the scheduled competition drive. See docs/development.md.
 //
 // CASE is a file written by mpc_export_case. This tool never touches ROS or the simulator.
 #include "mpc_case.hpp"
-#include "mpc_batch_replay.hpp"
 #include "mpc_control_time_predictor.hpp"
 #include "mpc_publication_deadline.hpp"
 #include "mpc_source_sqp.hpp"
-#include "mpc_trajectory_io.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
@@ -58,7 +56,7 @@ bool load_case(const fs::path &path, Case *ctx,
 
 // MPC_OVERRIDE="corridor_margin_m=0.05,weight_grip_loss=0" replaces the
 // captured objective weights and margins for this run.
-void apply_overrides(MpcSolverConfiguration_t *model, const json &recorded)
+void apply_overrides(MpcSolverConfiguration_t *model)
 {
     const std::pair<const char *, float MpcSolverConfiguration_t::*> fields[] = {
         {"weight_e_y", &MpcSolverConfiguration_t::weight_e_y},
@@ -86,11 +84,6 @@ void apply_overrides(MpcSolverConfiguration_t *model, const json &recorded)
         {"first_prediction_corridor_margin_m", &MpcSolverConfiguration_t::first_prediction_corridor_margin_m},
         {"corridor_preview_halfwidth_m", &MpcSolverConfiguration_t::corridor_preview_halfwidth_m},
         {"nonlinear_corridor_tolerance_m", &MpcSolverConfiguration_t::nonlinear_corridor_tolerance_m}};
-    if (!recorded.empty()) {
-        for (const auto &[name, member] : fields) model->*member = recorded.at(name).get<float>();
-        model->active_speed_ceiling_mps = model->max_speed_mps;
-        model->jacobian_threads = recorded.at("jacobian_threads");
-    }
     if (const char *threads = std::getenv("MPC_THREADS")) model->jacobian_threads = std::atoi(threads);
     const char *text = std::getenv("MPC_OVERRIDE");
     if (!text) return;
@@ -111,19 +104,18 @@ void apply_overrides(MpcSolverConfiguration_t *model, const json &recorded)
     }
 }
 
-MpcCycleConfiguration_t make_configuration(const Case &ctx,
-                                              int iterations, const json &recorded = json::object())
+MpcCycleConfiguration_t make_configuration(const Case &ctx, int iterations)
 {
     MpcCycleConfiguration_t cfg{};
     cfg.model = ctx.model;
-    apply_overrides(&cfg.model, recorded);
-    cfg.sqp_violation_penalty = recorded.value("sqp_violation_penalty", 1.e6f);
+    apply_overrides(&cfg.model);
+    cfg.sqp_violation_penalty = 1.e6f;
     if (const char *r = std::getenv("SQP_PENALTY")) cfg.sqp_violation_penalty = std::stof(r);
-    cfg.sqp_accuracy_tolerance = recorded.value("sqp_accuracy_tolerance", 0.05f);
+    cfg.sqp_accuracy_tolerance = 0.05f;
     if (const char *r = std::getenv("SQP_ACCURACY")) cfg.sqp_accuracy_tolerance = std::stof(r);
     cfg.sqp_iterations = iterations;
     // The production configurations cap the derivative passes at one force substep.
-    cfg.derivative_force_substeps = recorded.value("derivative_force_substeps", 1);
+    cfg.derivative_force_substeps = 1;
     if (const char *cap = std::getenv("DERIVATIVE_SUBSTEPS")) cfg.derivative_force_substeps = std::atoi(cap);
     return cfg;
 }
@@ -486,7 +478,7 @@ MpcOdomSample odometry(const Case &c, const DriveSnapshot &snapshot, int64_t sta
 }
 
 int disturbed_drive(const Case &c, int cycles, int iterations, double deadline_ms,
-                    unsigned seed, const json &profile, const json &recording)
+                    unsigned seed, const json &profile)
 {
     constexpr int period_ms = kDrivePeriodMs;
     constexpr int64_t offset_ns = 1'000'000'000;
@@ -512,15 +504,6 @@ int disturbed_drive(const Case &c, int cycles, int iterations, double deadline_m
     const int actuator_delay = profile.value("actuator_delay_ms", 0);
     if (std::lround(c.prediction_dt * 1000.) != period_ms || actuator_delay < 0)
         throw std::runtime_error("competition drive requires 25 ms stages and nonnegative actuator delay");
-    const bool recorded = !recording.empty();
-    if (recorded) {
-        const auto &rows = recording.at("packets");
-        if (rows.size() < 2 || rows.front().at("ms") != 0)
-            throw std::runtime_error("packet trace requires at least two packets starting at zero");
-        for (size_t i = 1; i < rows.size(); ++i)
-            if (rows[i].at("ms") <= rows[i - 1].at("ms") || rows[i].at("span").get<int>() < 0)
-                throw std::runtime_error("packet trace has unordered or invalid spans");
-    }
     const bool drive_from_rest = std::abs(c.initial_state.plant.u) < 0.1f;
     // The competition logs reference the first hairpin at progress 58 m.
     constexpr double hairpin = 58.;
@@ -531,19 +514,10 @@ int disturbed_drive(const Case &c, int cycles, int iterations, double deadline_m
     const double lag = scale("pose_lag_m") + scale("pose_lag_spread_m") *
         (2. * (pose_rng() + .5) / 4294967296. - 1.);
 
-    const auto recorded_config = recording.value("mpc_configuration", json::object());
-    auto cfg = make_configuration(c, iterations, recorded_config);
-    if (recorded) {
-        cfg.publication_far_tolerance_m = recorded_config.value("publication_far_tolerance_m", 0.f);
-        cfg.publication_tolerance_start_stage = recorded_config.value("publication_tolerance_start_stage", 0);
-    } else {
-        competition_publication(cfg);
-    }
-    const auto scheduling_lead_ns = static_cast<int64_t>(1e6 * std::min(
-        recorded_config.value("end_to_end_cycle_budget_ms", 22.),
-        recorded_config.value("cycle_budget_ms", 22.))) + 2'000'000;
-    MpcControlTimePredictorConfig predictor;
-    predictor.command_actuation_delay_s = recorded_config.value("command_actuation_delay_s", 0.);
+    auto cfg = make_configuration(c, iterations);
+    competition_publication(cfg);
+    constexpr int64_t scheduling_lead_ns = 24'000'000;
+    const MpcControlTimePredictorConfig predictor{};
     auto memory = std::make_unique<MpcCycleMemory_t>();
     auto result = std::make_unique<MpcCycleCycleResult_t>();
     auto candidate_memory = std::make_unique<MpcCycleMemory_t>();
@@ -577,8 +551,6 @@ int disturbed_drive(const Case &c, int cycles, int iterations, double deadline_m
         int request, acquisition, receipt;
         bool repeated;
         double compute, pose;
-        MpcOdomSample odom{};
-        MpcModelState_t plant{};
     };
     std::deque<Packet> packets;
     std::deque<std::pair<int, MpcModelControl_t>> pending_controls;
@@ -586,59 +558,18 @@ int disturbed_drive(const Case &c, int cycles, int iterations, double deadline_m
     MpcCommandHistory requests;
     MpcSyncConfig sync_config;
     sync_config.map_pose_gain = scale("map_pose_gain", sync_config.map_pose_gain);
-    MpcStateSynchronizer sync(sync_config), map_odometry;
-    sdu_apex::mpc_util::BatchDriveSensors sensors;
-    size_t packet_index = 0, anchor_index = 0;
-    const auto &trace_packets = recorded ? recording.at("packets") : recording;
-    const auto &trace_anchors = recorded ? recording.at("anchors") : recording;
-    std::vector<std::pair<double, std::array<double, 3>>> anchor_residuals;
-    double progress_offset = 0.;
-    if (recorded) {
-        if (trace_anchors.empty())
-            throw std::runtime_error("packet trace has no map anchors");
-        for (const auto &anchor : trace_anchors)
-            anchor_residuals.emplace_back(anchor.at("progress").get<double>(),
-                anchor.at("body_error").get<std::array<double, 3>>());
-        std::stable_sort(anchor_residuals.begin(), anchor_residuals.end(),
-            [](const auto &a, const auto &b) { return a.first < b.first; });
-        progress_offset = std::round((trace_anchors.front().at("progress").get<double>() -
-            truth.progress) / c.lap_length_m) * c.lap_length_m;
-    }
+    MpcStateSynchronizer sync(sync_config);
     int last_request = -period_ms, last_receipt = -1, gap_until = -1, warm_source = -period_ms;
     int published = 0, attempts = 0, repeated = 0, requested = 0, lost = 0, coalesced = 0;
     int converged = 0, iteration_sum = 0, rejected = 0, contact_ms = -1, timing_misses = 0;
-    int due_ms = 0, physics_ms = 0;
+    int due_ms = 0;
     double min_margin = INFINITY;
     double split_s = drive_from_rest ? c.lap_length_m : c.progress_m;
     double prior_split_ms = NAN;
     std::vector<double> laps, solve_ms, ages, innovations;
-    json first_violation, first_rejection, log = json::array(), truth_log = json::array();
+    json first_violation, first_rejection, log = json::array();
     for (int ms = 0; ms < period_ms * cycles; ++ms) {
-        if (recorded && packet_index < trace_packets.size() &&
-                ms == trace_packets[packet_index].at("ms")) {
-            const auto &row = trace_packets[packet_index++];
-            last_request = ms;
-            const auto control = schedule.at(ms);
-            requests.push({stamp(ms), control.steering_target_rad, control.throttle_command, true});
-            pending_controls.emplace_back(ms + actuator_delay, control);
-            const int receipt = std::max(last_receipt, ms + row.at("receipt_ms").get<int>());
-            const auto budget = row.value("solve_budget_ms", json());
-            const double compute = budget.is_null() ? deadline_ms : budget.get<double>();
-            Packet packet{ms, ms, receipt, false, compute, 0.};
-            const auto pose = odometry(c, truth, stamp(ms));
-            packet.repeated = !sensors.observe(pose.stamp_ns, pose, truth.plant, control,
-                row.at("observed").get<bool>(), packet.odom, packet.plant);
-            packets.push_back(packet);
-            last_receipt = receipt;
-            ++requested;
-            if (trace) {
-                truth_log.push_back({{"ms", ms}, {"physics_ms", physics_ms},
-                    {"s", truth.progress}, {"ey", truth.plant.e_y},
-                    {"epsi", truth.plant.e_psi}, {"x", pose.x}, {"y", pose.y}, {"yaw", pose.yaw},
-                    {"u", pose.u}, {"v", pose.v}, {"r", pose.yaw_rate},
-                    {"steering_target", control.steering_target_rad}, {"throttle", control.throttle_command}});
-            }
-        } else if (!recorded && ms % period_ms == 0) {
+        if (ms % period_ms == 0) {
             last_request = ms;
             const auto control = schedule.at(ms);
             requests.push({stamp(ms), static_cast<double>(control.steering_target_rad),
@@ -676,61 +607,30 @@ int disturbed_drive(const Case &c, int cycles, int iterations, double deadline_m
             const auto packet = packets.front();
             packets.pop_front();
             const auto &observed = samples[packet.acquisition % samples.size()];
-            const auto odom = recorded ? packet.odom : odometry(c, observed, stamp(packet.request));
-            const auto &source_plant = recorded && !perfect_state ? packet.plant : observed.plant;
+            const auto odom = odometry(c, observed, stamp(packet.request));
             const bool corrected = !packet.repeated;
             sync.push_odometry(odom);
             repeated += !corrected;
-            if (recorded) {
-                map_odometry.push_odometry(odom);
-                while (anchor_index < trace_anchors.size()) {
-                    const auto &anchor = trace_anchors[anchor_index];
-                    const double source_ms = anchor.at("source_ms");
-                    if (anchor.at("receipt_ms") > ms || source_ms > packet.request) break;
-                    ++anchor_index;
-                    const int sampled = std::lround(source_ms);
-                    if (sampled < 0 || ms - sampled >= static_cast<int>(samples.size())) continue;
-                    const auto &anchor_sample = samples[sampled % samples.size()];
-                    const auto truth_pose = odometry(c, anchor_sample, stamp(sampled));
-                    const double progress = anchor_sample.progress + progress_offset;
-                    auto nearest = std::lower_bound(anchor_residuals.begin(), anchor_residuals.end(), progress,
-                        [](const auto &row, double s) { return row.first < s; });
-                    if (nearest != anchor_residuals.begin() &&
-                        (nearest == anchor_residuals.end() ||
-                         progress - std::prev(nearest)->first < nearest->first - progress)) --nearest;
-                    const auto &error = nearest->second;
-                    const double co = std::cos(truth_pose.yaw), si = std::sin(truth_pose.yaw);
-                    map_odometry.set_map_pose({offset_ns + std::llround(source_ms * 1e6),
-                        truth_pose.x + co * error[0] - si * error[1],
-                        truth_pose.y + si * error[0] + co * error[1],
-                        truth_pose.yaw + error[2]});
-                }
-                MpcSynchronizedState map_pose;
-                if (map_odometry.state_at_odometry_epoch(odom.stamp_ns, &map_pose) == MpcSyncStatus::kOk)
-                    sync.set_map_pose({odom.stamp_ns, map_pose.map_x, map_pose.map_y, map_pose.map_yaw});
-            }
             if (!corrected) continue;
             if (!packets.empty() && packets.front().receipt <= ms) {
                 ++coalesced;
                 continue;
             }
 
-            if (!recorded) {
-                // Synthetic pose disturbance for controlled sensitivity tests.
-                const double from_corner = std::remainder(observed.progress - hairpin, c.lap_length_m);
-                const double envelope = std::exp(-0.5 * std::pow((from_corner + 0.45) / 1.15, 2));
-                const double magnitude = std::abs(packet.pose);
-                const double offset = std::copysign(magnitude <= .95 ? p95 * magnitude / .95 :
-                    p95 + (std::max(peak, p95) - p95) * (magnitude - .95) / .05, packet.pose);
-                DriveSnapshot map = observed;
-                map.progress -= lag * envelope;
-                map.plant.e_y += (side + offset) * envelope;
-                const auto pose = odometry(c, map, odom.stamp_ns);
-                MpcSynchronizedState unfiltered;
-                if (sync.synchronize(stamp(ms), &unfiltered) == MpcSyncStatus::kOk && envelope > .2)
-                    innovations.push_back(std::hypot(pose.x - unfiltered.map_x, pose.y - unfiltered.map_y));
-                sync.set_map_pose({odom.stamp_ns, pose.x, pose.y, odom.yaw});
-            }
+            // Synthetic pose disturbance for controlled sensitivity tests.
+            const double from_corner = std::remainder(observed.progress - hairpin, c.lap_length_m);
+            const double envelope = std::exp(-0.5 * std::pow((from_corner + 0.45) / 1.15, 2));
+            const double magnitude = std::abs(packet.pose);
+            const double offset = std::copysign(magnitude <= .95 ? p95 * magnitude / .95 :
+                p95 + (std::max(peak, p95) - p95) * (magnitude - .95) / .05, packet.pose);
+            DriveSnapshot map = observed;
+            map.progress -= lag * envelope;
+            map.plant.e_y += (side + offset) * envelope;
+            const auto pose = odometry(c, map, odom.stamp_ns);
+            MpcSynchronizedState unfiltered;
+            if (sync.synchronize(stamp(ms), &unfiltered) == MpcSyncStatus::kOk && envelope > .2)
+                innovations.push_back(std::hypot(pose.x - unfiltered.map_x, pose.y - unfiltered.map_y));
+            sync.set_map_pose({odom.stamp_ns, pose.x, pose.y, odom.yaw});
 
             if (ms == 0 && drive_from_rest) continue;
             MpcSynchronizedState source;
@@ -758,7 +658,7 @@ int disturbed_drive(const Case &c, int cycles, int iterations, double deadline_m
             MpcControlTimePrediction prediction;
             if (predict_to_control_time(MpcControlTimeMode::kAcceptedModelCommandHistory,
                     source, target_ns, planned_requests, c.trajectory.data(), c.trajectory.size(),
-                    c.lap_length_m, c.trajectory.size(), nullptr, &source_plant,
+                    c.lap_length_m, c.trajectory.size(), nullptr, &observed.plant,
                     source.source_stamp_ns, observed.progress, predictor, &prediction) != MpcControlTimeStatus::kOk)
                 return 4;
             MpcCycleState_t state{};
@@ -771,11 +671,11 @@ int disturbed_drive(const Case &c, int cycles, int iterations, double deadline_m
             const bool compare = trace && entry_memory && (attempts + 1) % compare_stride == 0;
             if (compare) *entry_memory = *candidate_memory;
             cfg.command_epoch_ns = target_ns;
-            cfg.sqp_iterations = timed || recorded ? iterations : std::max(1, static_cast<int>(
+            cfg.sqp_iterations = timed ? iterations : std::max(1, static_cast<int>(
                 std::lround(iterations * packet.compute)));
-            cfg.absolute_deadline_monotonic_us = deadline_ms > 0. && (timed || recorded)
+            cfg.absolute_deadline_monotonic_us = deadline_ms > 0. && timed
                 ? mpc_cycle_monotonic_time_us() +
-                1000. * (recorded ? std::min(deadline_ms, packet.compute) : deadline_ms * packet.compute) : 0.;
+                1000. * (deadline_ms * packet.compute) : 0.;
             const auto status = solve(state, prediction.progress_m);
             ++attempts;
             solve_ms.push_back(result->total_cycle_us / 1000.);
@@ -856,31 +756,16 @@ int disturbed_drive(const Case &c, int cycles, int iterations, double deadline_m
             split_s += c.lap_length_m;
             if (static_cast<int>(laps.size()) == flying_laps) break;
         }
-        int ticks = 1;
-        if (recorded) {
-            if (packet_index == trace_packets.size()) break;
-            const int next_request = trace_packets[packet_index].at("ms");
-            const int span = trace_packets[packet_index].at("span");
-            const int interval = next_request - last_request;
-            const int offset = ms - last_request;
-            ticks = ((offset + 1) * span + interval / 2) / interval -
-                (offset * span + interval / 2) / interval;
-        }
-        for (int tick = 0; tick < ticks; ++tick) {
-            if (recorded) sensors.start_tick(truth.plant);
-            const auto step = mpc_vehicle_model_propagate(&truth.plant, .001f, 0.f);
-            if (!step.valid || !mpc_trajectory_advance_tracking(c.trajectory.data(), c.trajectory.size(),
-                    c.lap_length_m, truth.progress, truth.plant.e_y, truth.plant.e_psi,
-                    step.body_forward_delta_m, step.body_lateral_delta_m, step.body_yaw_delta_rad,
-                    truth.progress + step.delta_s_m, &truth.progress, &truth.plant.e_y, &truth.plant.e_psi,
-                    nullptr)) return 4;
-            auto next = step.next;
-            next.e_y = truth.plant.e_y;
-            next.e_psi = truth.plant.e_psi;
-            if (recorded) sensors.end_tick(truth.plant, next);
-            truth.plant = next;
-        }
-        physics_ms += ticks;
+        const auto step = mpc_vehicle_model_propagate(&truth.plant, .001f, 0.f);
+        if (!step.valid || !mpc_trajectory_advance_tracking(c.trajectory.data(), c.trajectory.size(),
+                c.lap_length_m, truth.progress, truth.plant.e_y, truth.plant.e_psi,
+                step.body_forward_delta_m, step.body_lateral_delta_m, step.body_yaw_delta_rad,
+                truth.progress + step.delta_s_m, &truth.progress, &truth.plant.e_y, &truth.plant.e_psi,
+                nullptr)) return 4;
+        auto next = step.next;
+        next.e_y = truth.plant.e_y;
+        next.e_psi = truth.plant.e_psi;
+        truth.plant = next;
     }
     const double sum_ms = std::accumulate(solve_ms.begin(), solve_ms.end(), 0.);
     std::cout << json{{"seed", seed}, {"phase_ms", phase}, {"pose_lag_m", lag}, {"duration_ms", due_ms},
@@ -892,8 +777,7 @@ int disturbed_drive(const Case &c, int cycles, int iterations, double deadline_m
         {"coalesced", coalesced},
         {"timing_misses", timing_misses}, {"iterations", iteration_sum}, {"solve_total_ms", sum_ms},
         {"solve_ms", percentile_summary(solve_ms)}, {"age_ms", percentile_summary(ages)},
-        {"map_innovation_m", percentile_summary(innovations)}, {"trace", std::move(log)},
-        {"truth_trace", std::move(truth_log)}}.dump() << '\n';
+        {"map_innovation_m", percentile_summary(innovations)}, {"trace", std::move(log)}}.dump() << '\n';
     return contact_ms >= 0 ? 1 : 0;
 }
 } // namespace
@@ -901,7 +785,7 @@ int disturbed_drive(const Case &c, int cycles, int iterations, double deadline_m
 int main(int argc, char **argv)
 {
     if (argc < 3) {
-        std::cerr << "usage: mpc_sqp_bench {solve|drive} CASE ... | recorded TRAJECTORY ...\n";
+        std::cerr << "usage: mpc_sqp_bench {solve|drive} CASE ...\n";
         return 2;
     }
     const std::string mode = argv[1];
@@ -911,24 +795,17 @@ int main(int argc, char **argv)
     };
     if (mode == "solve")
         return solve_case(dir, static_cast<int>(number(3, 4)), number(4, .5), number(5, 0.));
-    if ((mode == "drive" || mode == "recorded") && std::getenv("MPC_DISTURBANCE")) {
+    if (mode == "drive" && std::getenv("MPC_DISTURBANCE")) {
         Case c;
         const auto profile = json::parse(std::getenv("MPC_DISTURBANCE"));
-        json recording = json::object();
         if (profile.contains("packet_trace")) {
-            std::ifstream input(profile.at("packet_trace").get<std::string>());
-            if (!input) throw std::runtime_error("cannot open packet trace");
-            input >> recording;
+            std::cerr << "packet_trace replay is no longer supported\n";
+            return 2;
         }
-        if (mode == "recorded") {
-            sdu_apex::mpc_util::read_recorded_seed(recording.at("initial"), c);
-            std::ifstream input(dir);
-            if (!input) throw std::runtime_error("cannot open bench trajectory");
-            c.trajectory = f1tenth_mpc::read_mpc_controller_trajectory(input, &c.lap_length_m);
-        } else if (!sdu_apex::mpc_util::read_case(dir.string(), &c)) return 3;
+        if (!sdu_apex::mpc_util::read_case(dir.string(), &c)) return 3;
         return disturbed_drive(c, static_cast<int>(number(3, 1600)),
             static_cast<int>(number(4, 5)), number(5, 22.),
-            static_cast<unsigned>(number(9, 1)), profile, recording);
+            static_cast<unsigned>(number(9, 1)), profile);
     }
     if (mode == "drive")
         return drive(dir, static_cast<int>(number(3, 400)), static_cast<int>(number(4, 4)),

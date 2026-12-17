@@ -22,14 +22,10 @@ from scipy.spatial import cKDTree
 
 REGIONS = {"hairpin": (17.5, 19.8), "chicane": (33.0, 40.0)}
 LAP_LINE_M = 38.95
-SECTION_EDGES_M = (0., 12., 19., 33., 41.)
-EXIT_REGIONS_M = ((0., 1.), (18., 20.), (40., 43.))
 
 
 class TrackScoring(NamedTuple):
     lap_line: float
-    sections: tuple
-    exits: tuple
     corners: dict
     minimum_median: float
     maximum_median: float
@@ -37,10 +33,9 @@ class TrackScoring(NamedTuple):
 
 
 SCORING = {
-    "competition": TrackScoring(LAP_LINE_M, SECTION_EDGES_M, EXIT_REGIONS_M,
+    "competition": TrackScoring(LAP_LINE_M,
         {"hairpin": (14., 20.5)}, .061, .069, ()),
-    "practice": TrackScoring(15.85, (0., 6., 11.5, 14., 20., 24.5),
-        ((0., 1.), (13., 15.), (25., 27.)),
+    "practice": TrackScoring(15.85,
         {"hairpin": (11.5, 14.), "final_corner": (24.5, 27.)}, .052, np.inf, (.039, .059)),
 }
 POSE = ("x", "y", "yaw")
@@ -429,118 +424,6 @@ def track_gate_summary(lap, position, margin, reserve, scoring):
     return metrics
 
 
-def drive_sectors(data, track, reference, scoring=SCORING["competition"]):
-    """Interpolate timing-line crossings and score plans on complete flying laps."""
-    truth = data["truth_trace"]
-    steps = data["trace"]
-    clock = channels(truth, ("ms",))[:, 0]
-    stations = station_on_reference(channels(truth, ("s",))[:, 0], track, reference)
-    lap_length = reference.length
-    relative = np.unwrap((stations - scoring.lap_line) * (2 * np.pi / lap_length)) * (lap_length / (2 * np.pi))
-    # The first crossing after moving off the grid starts the flying-lap clock.
-    # Retain short periods of reverse motion in elapsed time, using the first
-    # forward crossing of each split.
-    reach = np.maximum.accumulate(relative)
-    changed = np.r_[True, np.diff(reach) > 0.]
-    first = (round(reach[0] / lap_length) + 1 if abs(truth[0]["u"]) < .1
-             else int(np.ceil(reach[0] / lap_length)))
-    complete = np.arange(first, int(np.floor(reach[-1] / lap_length)))
-    edges = np.r_[[edge for edge in scoring.sections if edge < lap_length], lap_length]
-    split = complete[:, None] * lap_length + edges
-    wall_crossings = np.interp(split, reach[changed], clock[changed])
-    physics = np.asarray([row.get("physics_ms", row["ms"]) for row in truth])
-    crossings = np.interp(split, reach[changed], physics[changed])
-    target = channels(steps, ("target_ms",))[:, 0]
-    indices = nearest_indices(clock, target)
-    matched = np.abs(clock[indices] - target) <= 7.5
-    lap = np.floor(relative[indices] / lap_length).astype(int)
-    in_lap = np.isin(lap, complete) & matched
-    position = relative[indices] % lap_length
-    estimates = station_on_reference(channels(steps, ("estimated_s",))[:, 0], track, reference)
-    estimate_lp = (estimates - scoring.lap_line) % lap_length
-    plan = np.array([row.get("status") in (0, 3) and isinstance(row.get("reserve"), bool)
-                     and row.get("plan_margin") is not None for row in steps])
-    gate = in_lap & plan
-    metrics = track_gate_summary(lap[gate], estimate_lp[gate],
-        np.asarray([row["plan_margin"] for row in steps], dtype=float)[gate],
-        np.asarray([row.get("reserve", False) for row in steps])[gate], scoring)
-    target_u = np.array([row.get("target_u", np.nan) for row in steps])
-    driven_u = channels(truth, ("u",))[indices, 0]
-    exit_speed = []
-    for lo, hi in scoring.exits:
-        use = in_lap & (lo <= position) & (position < hi) & (target_u > 0.)
-        exit_speed.append(float(np.mean(driven_u[use] / target_u[use])) if use.any() else None)
-    controls = None
-    if "steering_target" in truth[0]:
-        state = channels(truth, ("steering_target", "throttle"))
-        lap_ids = np.floor(relative / lap_length).astype(int)
-        paired = (lap_ids[:-1] == lap_ids[1:]) & np.isin(lap_ids[1:], complete)
-        delta = np.diff(state, axis=0)[paired]
-        if len(delta):
-            controls = {"step_rms": np.sqrt(np.mean(delta ** 2, axis=0)).tolist(),
-                        "step_p99": np.percentile(np.abs(delta), 99, axis=0).tolist()}
-    return {
-        "section_edges_m": edges.tolist(),
-        "scored_lap_s": (np.ptp(crossings, axis=1) / 1000.).tolist(),
-        "wall_lap_s": (np.ptp(wall_crossings, axis=1) / 1000.).tolist(),
-        "section_ms": np.diff(crossings, axis=1).tolist(),
-        "exit_regions_m": scoring.exits,
-        "driven_to_target_exit_ratio": exit_speed,
-        "hairpin_plans": metrics,
-        "applied_commands": controls,
-    }
-
-
-def score_drive(path, track, clearance, station_reference=None, scoring=SCORING["competition"]):
-    """Score the source-plant bench at the same target epochs as a bag."""
-    data = json.loads(path.read_text())
-    truth = data["truth_trace"]
-    steps = data["trace"]
-    if not truth or not steps:
-        raise ValueError(f"{path}: recorded-packet bench trace has no observations")
-    truth_ms = np.asarray([row["ms"] for row in truth])
-    target_ms = np.asarray([row["target_ms"] for row in steps])
-    indices = nearest_indices(truth_ms, target_ms)
-    matched = np.abs(truth_ms[indices] - target_ms) <= 7.5
-    if not matched.any():
-        raise ValueError(f"{path}: no control epochs match the bench packets")
-    indices = indices[matched]
-    steps = [row for row, use in zip(steps, matched) if use]
-    station = channels(truth, ("s",))[indices, 0]
-    reference = station_reference or track
-    lap_position = (station_on_reference(station, track, reference) - scoring.lap_line) % reference.length
-    truth_pose = channels(truth, POSE)[indices]
-    tracking = channels(truth, ("ey", "epsi", "u", "r"))[indices]
-    estimated = channels(steps, ("estimated_s", "estimated_ey", "estimated_epsi",
-                                 "estimated_u", "estimated_r"))
-    predicted = track.world_pose(*estimated[:, :3].T)
-    _, heading, _, _ = track.sample(station)
-    residual = pose_errors(predicted, truth_pose, heading)
-    columns = {
-        "lap": np.floor((station - scoring.lap_line) / track.length).astype(int) + 1,
-        "lap_position_m": lap_position,
-        "truth_clearance_m": clearance(truth_pose),
-        "mpc_clearance_m": clearance(predicted),
-        "mpc_corridor_clearance_m": track.corridor_clearance(*estimated[:, :3].T),
-        "truth_ey_m": tracking[:, 0],
-        "mpc_ey_m": estimated[:, 1],
-        "mpc_ey_error": estimated[:, 1] - tracking[:, 0],
-        "mpc_epsi_error": wrap(estimated[:, 2] - tracking[:, 1]),
-        "mpc_u_error": estimated[:, 3] - tracking[:, 2],
-        "mpc_r_error": estimated[:, 4] - tracking[:, 3],
-        "mpc_pose_along_error": residual[:, 0],
-        "mpc_pose_lateral_error": residual[:, 1],
-        "mpc_pose_heading_error": residual[:, 2],
-    }
-    return {
-        "run": path.stem, "matched_cycles": int(matched.sum()),
-        "total_control_predictions": len(target_ms), "laps": data["laps"],
-        "contact_ms": data["contact_ms"], "profile_half_meter": summarize_profile(columns),
-        "passes": summarize_passes(columns, REGIONS if scoring is SCORING["competition"] else scoring.corners),
-        **drive_sectors(data, track, station_reference or track, scoring),
-    }
-
-
 def hairpin_gate(run, track, station_reference=None, scoring=SCORING["competition"]):
     """Score the plan footprint and reserve on the ten flying laps."""
     analysis = run / "analysis"
@@ -807,14 +690,12 @@ def main():
     parser.add_argument("--trajectory", type=Path, required=True)
     parser.add_argument("--track", choices=SCORING, default="competition")
     parser.add_argument("--station-reference", type=Path,
-                        help="Register lap sections to this physical reference for bench or gate scoring")
+                        help="Register lap sections to this physical reference for gate scoring")
     parser.add_argument("--map", type=Path)
     parser.add_argument("--world-to-map", type=float, nargs=3,
                         metavar=("X_M", "Y_M", "YAW_RAD"))
     parser.add_argument("--plant-library", type=Path)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--bench", action="store_true", help="Score recorded-packet bench JSON traces")
-    mode.add_argument("--hairpin-gate", action="store_true", help="Check trial plan clearance and reserve")
+    parser.add_argument("--hairpin-gate", action="store_true", help="Check trial plan clearance and reserve")
     parser.add_argument("--gain", type=float, default=1., help="Map-pose gain used in the recording")
     parser.add_argument("--replay-gain", type=float, help="Override the map-pose gain for replay")
     parser.add_argument("--reset-distance-m", type=float, default=.3)
@@ -840,10 +721,6 @@ def main():
     if args.map is None:
         parser.error("state analysis requires --map")
     clearance = FootprintClearance(args.map)
-    if args.bench:
-        reports = [score_drive(path, track, clearance, station_reference, scoring) for path in args.runs]
-        args.output.write_text(json.dumps({"runs": reports}, indent=2, allow_nan=False) + "\n")
-        return
     if args.world_to_map is None or args.plant_library is None:
         parser.error("bag analysis requires --world-to-map and --plant-library")
     import evaluate_mpc_bag as bag
