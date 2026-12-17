@@ -13,7 +13,8 @@ from optimizer_joint_seam import rescue_joint_seam
 from optimizer_literal_kernel import LiteralPrefixKernel
 from optimizer_margin_search import rigid_margin_candidate
 from optimizer_periodic_replay import TOL
-from optimizer_pending_candidate import CandidateID,matching_speed_drafts,save_draft
+from optimizer_pending_candidate import (CandidateID,margin_draft_spec,matching_margin_drafts,
+                                         matching_speed_drafts,save_draft)
 from optimizer_variable_shooting import condition, cycle, projection
 from optimizer_variable_witness import make_fixture
 from optimizer_wall_refinement import refine_literal_wall
@@ -180,7 +181,7 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
             if store_distributed is not None:store_distributed(w,p,promoted)
         return bool(promoted or safest[0] is w)
 
-    def geometry(key):
+    def geometry(key,draft=None):
         ident,family,sector,gain=key
         seen_margin.add(key)
         started=time.monotonic()
@@ -192,23 +193,50 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
                                              time_left=lambda:remaining()-1.6)
             if proposal is not None:candidate=_prove(proposal,plant,authority,road,poll,remaining,emit)
         else:
-            q=np.column_stack((old.knots[:-1],old.commands))
+            q=np.column_stack((old.knots[:-1],old.commands)) if draft is None else draft
             kernel=LiteralPrefixKernel(plant.library,old.ticks,workers=workers)
+            pending=None
+            if pending_dir is not None:
+                pending=margin_draft_spec(plant.digest,authority.map_digest,authority.route.sha256,
+                                          trace_identity(p),old.ticks,family,sector,gain)
+            if draft is not None:
+                emit('margin_pending_resume',dict(parent=ident,family=family,sector=sector,
+                                                 goal_gain_mm=gain,lap_ms=fastest_ms))
             if family=='regional-tail':
-                if gain==2.1:
+                if gain==2.1 and draft is None:
                     q=condition(q,old.ticks,kernel.raw,poll)
                 options=dict(wall_guide_by_hold=tail_margin_guide(old.ticks,p,gain))
             elif sector is not None:
                 options=dict(wall_guide_by_hold=regional_guide(old.ticks,p,sector,gain))
             else:
                 options=dict(clearance_goal=.05+.001*(p['extra_mm']+gain))
-            q,info=projection(q,kernel,road,poll,lambda:remaining()<=2.,**options)
-            if info['last_defect']<=TOL and remaining()>0.:
-                candidate=_prove(_fixture(q,old.ticks,old,road),plant,authority,road,poll,remaining,emit,
-                                 workers=workers if family=='regional-tail' else None,
-                                 wall_guide_by_hold=options.get('wall_guide_by_hold'))
+            accepted=None
+            def remember(z):
+                nonlocal accepted
+                accepted=z.copy()
+            def persist(z):
+                if z is None or pending is None:return
+                key,name=pending
+                try:
+                    pending_dir.mkdir(mode=0o700,parents=False,exist_ok=True)
+                    save_draft(pending_dir/name,key,z,old.ticks)
+                    emit('margin_pending_saved',dict(parent=ident,family=family,sector=sector,
+                              goal_gain_mm=gain,lap_ms=fastest_ms,file=name))
+                except (ValueError,OSError) as err:
+                    emit('pending_refusal',dict(parent=ident,family=family,reason=str(err)))
+            if pending is not None:options['remember']=remember
+            try:
+                q,info=projection(q,kernel,road,poll,lambda:remaining()<=2.,**options)
+                if info['last_defect']<=TOL and remaining()>0.:
+                    candidate=_prove(_fixture(q,old.ticks,old,road),plant,authority,road,poll,remaining,emit,
+                                     workers=workers if family=='regional-tail' else None,
+                                     wall_guide_by_hold=options.get('wall_guide_by_hold'))
+            except TimeoutError:
+                persist(accepted)
+                raise
             if info['solver']=='proof reserve':
                 outcome='censored'
+                if candidate is None:persist(q)
         if candidate is not None:
             if tuple(candidate[0].ticks)!=tuple(reference.ticks):
                 raise ValueError('margin candidate changed the literal clock')
@@ -355,6 +383,16 @@ def search_floor(reference, verified, seed_row, ordinary_clock, ordinary_paid, c
                     emit('pending_refusal',dict(target_ms=target,parent=seed_row,family=family,reason=str(err)))
                     continue
                 if trial is not None:return trial,None
+        if pending_dir is not None and previous_log is not None:
+            for family,sector,gain,z in matching_margin_drafts(previous_log.parent/'pending',
+                    model=plant.digest,map_sha=authority.map_digest,route=authority.route.sha256,
+                    parent=trace_identity(verified),ticks=reference.ticks):
+                if remaining()<=2.:break
+                key=(seed_row,family,sector,gain)
+                if key in seen_margin:continue
+                try:geometry(key,draft=z)
+                except (ValueError,RuntimeError) as err:
+                    emit('pending_refusal',dict(lap_ms=fastest_ms,parent=seed_row,family=family,reason=str(err)))
         def all_margin():
             nonlocal margin_cursor,family_cursor
             # Recompute after each proof so the best regional parents get a

@@ -334,3 +334,57 @@ def test_hard_timeout_saves_last_accepted_and_resume_reproves(monkeypatch,tmp_pa
     assert logs[-1][1]['reason']=='search budget exhausted during portfolio'
     assert logs[-1][1]['portfolio_turns']==0
     assert len(list(next_folder.glob('*.pending.npz')))==1
+
+
+def test_margin_hard_timeout_resumes_before_fresh_margin_or_speed(monkeypatch,tmp_path):
+    logs=[]; promoted=[]
+    init=witness()
+    ref=proof()
+    parent=phases.trace_identity(ref)
+    better=proof(24,2);better['extra_mm']=.75
+    accepted=np.c_[init.knots[:-1],init.commands]
+    accepted[:,3]=.8
+    accepted[:,0]=.123
+    plant=SimpleNamespace(library='test',digest='a'*64)
+    authority=SimpleNamespace(map_digest='b'*64,route=SimpleNamespace(sha256='c'*64))
+    road=SimpleNamespace(footprint=None,gates=None)
+    monkeypatch.setattr(phases,'rigid_margin_candidate',lambda *a,**k:None)
+    monkeypatch.setattr(phases,'LiteralPrefixKernel',lambda *a,**k:SimpleNamespace(raw=None))
+    monkeypatch.setattr(phases.ca,'external',lambda *a:None)
+    monkeypatch.setattr(phases,'wider_transfer',lambda *a,**k:None)
+    monkeypatch.setattr(phases,'alternative_transfer',lambda *a,**k:None)
+    monkeypatch.setattr(phases,'alternative_one_tick',lambda *a,**k:None)
+    def hard_stop(q,*a,remember,clearance_goal):
+        assert np.isclose(clearance_goal,.0507)
+        remember(accepted)
+        q[0,0]=99.
+        raise TimeoutError()
+    monkeypatch.setattr(phases,'projection',hard_stop)
+    run=tmp_path/'old';run.mkdir()
+    def execute(folder,previous_log=None):
+        def emit(e,d):
+            nonlocal done
+            logs.append((e,d))
+            if e=='margin_retry' and d['outcome']=='proved':done=True
+        done=False
+        return phases.search_floor(init,ref,parent,None,1.,False,plant,authority,road,
+            lambda:None,lambda:0. if done else 30.,emit,
+            lambda w,p:promoted.append((w,p)),lambda *a:None,1,
+            pending_dir=folder,previous_log=previous_log)
+    best,safer=execute(run/'pending')
+    assert best is None and safer is None and not promoted
+    assert len(list((run/'pending').glob('margin-*.pending.npz')))==1
+
+    def already_warm(q,*a,clearance_goal,**k):
+        assert np.array_equal(q,accepted)
+        assert np.isclose(clearance_goal,.0507)
+        return q,{'solver':'target local residual','last_defect':0.}
+    def prove(w,*a,**k):
+        assert w is init and not promoted
+        return w,better
+    monkeypatch.setattr(phases,'projection',already_warm)
+    monkeypatch.setattr(phases,'_fixture',lambda q,N,*a:init)
+    monkeypatch.setattr(phases,'_prove',prove)
+    best,safer=execute(tmp_path/'pending',previous_log=run/'run.jsonl')
+    assert best is None and safer==(init,better) and promoted==[safer]
+    assert {'margin_pending_saved','margin_pending_resume'}<={e for e,d in logs}

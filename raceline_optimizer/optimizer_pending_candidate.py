@@ -133,3 +133,39 @@ def matching_speed_drafts(folder, *, model, map_sha, route, parent, target_ms):
                 continue
             yield path,family,q,N,fp
             break
+
+
+def margin_draft_spec(model,map_sha,route,parent,ticks,family,sector,gain):
+    # The suffix identifies the objective: several margin attempts have the
+    # very same schedule and parent but do not share the same warm start.
+    if family=='floor':
+        valid=sector is None and gain in (.5,1.5,.2)
+    elif family=='regional':
+        valid=type(sector) is int and 0<=sector<4 and gain in (.5,1.5,.2)
+    elif family=='regional-tail':
+        valid=sector is None and gain in (2.8,2.1)
+    else:
+        valid=False
+    if not valid:raise ValueError("invalid pending margin objective")
+    s='all' if sector is None else str(sector)
+    step=int(round(gain*1000))
+    ticks=literal_ticks(ticks)
+    fp=hashlib.sha256(np.asarray(ticks,dtype='<i8').tobytes()).hexdigest()
+    ident=CandidateID(model,map_sha,route,parent,fp,sum(ticks),f'literal-native-margin-v1/{family}/{s}/{step}')
+    name=f"margin-{parent[:16]}-{family}-{s}-{step}.pending.npz"
+    return ident,name
+
+
+def matching_margin_drafts(folder, *, model,map_sha,route,parent,ticks):
+    if not folder.is_dir():return
+    keys=[('floor',None,g) for g in (.5,1.5,.2)]
+    keys.extend(('regional',s,g) for s in range(4) for g in (.5,1.5,.2))
+    keys.extend(('regional-tail',None,g) for g in (2.8,2.1))
+    for family,sector,gain in keys:
+        ident,name=margin_draft_spec(model,map_sha,route,parent,ticks,family,sector,gain)
+        path=folder/name
+        try:q,N=load_draft(path,ident)
+        except (ValueError,OSError,BadZipFile,EOFError):
+            continue
+        if tuple(ticks)==N:
+            yield family,sector,gain,q

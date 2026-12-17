@@ -62,3 +62,19 @@ def test_corrupt_mismatched_policy_and_bad_float_state_rejected(tmp_path):
     path.write_bytes(b'not compressed numpy data')
     with pytest.raises((ValueError,BadZipFile)):
         load_draft(path,ident)
+
+
+def test_same_clock_margin_families_do_not_share_a_draft(tmp_path):
+    from optimizer_pending_candidate import margin_draft_spec,matching_margin_drafts
+    q,ns,ident=state()
+    family,sector,gain='regional',2,.5
+    i,name=margin_draft_spec(ident.model,ident.map,ident.route,ident.parent,ns,family,sector,gain)
+    other,other_name=margin_draft_spec(ident.model,ident.map,ident.route,ident.parent,ns,'floor',None,.5)
+    assert i.fingerprint==other.fingerprint and i.policy!=other.policy and name!=other_name
+    save_draft(tmp_path/name,i,q,ns)
+    # An artifact renamed by hand must not be interpreted under another goal.
+    (tmp_path/other_name).write_bytes((tmp_path/name).read_bytes())
+    matches=list(matching_margin_drafts(tmp_path,model=ident.model,map_sha=ident.map,
+                                        route=ident.route,parent=ident.parent,ticks=ns))
+    assert len(matches)==1 and matches[0][:3]==(family,sector,gain)
+    assert np.array_equal(matches[0][3],q)

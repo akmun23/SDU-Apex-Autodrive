@@ -23,7 +23,7 @@ from optimizer_variable_shooting import condition,cycle,admissible,projection
 from optimizer_literal_kernel import LiteralPrefixKernel
 from optimizer_spatial_proposal import propose
 from optimizer_periodic_replay import STEER_MAX, TOL
-from optimizer_pending_candidate import matching_speed_drafts
+from optimizer_pending_candidate import matching_margin_drafts,matching_speed_drafts
 from optimizer_variable_witness import load_fixture,make_fixture,save_fixture
 from optimizer_exact_seam import rescue_recursive_seam
 from optimizer_joint_seam import rescue_joint_seam
@@ -244,6 +244,10 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 drafted=next(matching_speed_drafts(resume.parent/'pending',
                     model=plant.digest,map_sha=authority.map_digest,route=authority.route.sha256,
                     parent=trace_identity(proof),target_ms=sum(ns)-1),None)
+                if drafted is None:
+                    drafted=next(matching_margin_drafts(resume.parent/'pending',
+                        model=plant.digest,map_sha=authority.map_digest,route=authority.route.sha256,
+                        parent=trace_identity(proof),ticks=ns),None)
                 if drafted is not None:cut=0
                 target=sum(ns)-max(1,cut)
                 accepted_witness,accepted_proof=rec,proof

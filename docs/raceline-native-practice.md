@@ -49,12 +49,13 @@ and native build identity, including compiler; use the same setup that wrote
 the witness. The original witness is never modified.
 
 
-If a speed candidate in the alternate search runs out of budget, the optimizer may also save its last
-accepted numerical state under `pending/`. To continue that candidate, leave
+If a speed or iterative margin candidate in the alternate search runs out of
+budget, the optimizer may also save its last accepted numerical state under
+`pending/`. To continue that candidate, leave
 `pending/` and `run.jsonl` alongside the exact verified **parent** witness from
 the previous run, then pass that witness to `--resume-witness` with a new output
-directory. Its trace hash must match the candidate's `pending_saved.parent`
-field. A similarly fast alternative with a different trace is not the same
+directory. Its trace hash must match the `parent` in the candidate's
+`pending_saved` (speed) or `margin_pending_saved` event. A similarly fast alternative with a different trace is not the same
 parent. After fresh parent replay the optimizer checks the draft identity and
 tries matching pending work before ordinary cuts. It rebuilds the numerical
 solver from the draft, not the original solver's exact internal state.
