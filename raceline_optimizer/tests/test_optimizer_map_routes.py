@@ -69,3 +69,21 @@ def test_canonical_competition_counterclockwise_signed_authority(tmp_path):
     smooth=gaussian_filter1d(resample(xy,int(round(length/.135))),1.7,axis=0,mode="wrap")
     assert safe_metric(smooth,ccw.route.gates,1) is not None
     assert safe_metric(smooth,ccw.route.gates,-1) is None
+
+
+def test_cli_map_resolver_validates_before_looking_up_image(tmp_path):
+    from ros_map_io import MAX_YAML, resolve_ros_map
+
+    metadata = tmp_path / 'map.yaml'
+    cfg = ('image: {}\nmode: trinary\nresolution: 0.05\norigin: [0, 0, 0]\n'
+           'negate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.25\n')
+    metadata.write_text(cfg.format('../unrelated.pgm'))
+    with pytest.raises(ValueError):
+        resolve_ros_map(metadata)
+    metadata.write_text(cfg.format('image.pgm') + '#' * MAX_YAML)
+    with pytest.raises(ValueError, match='oversized'):
+        resolve_ros_map(metadata)
+    metadata.write_text(cfg.format('image.pgm'))
+    image = tmp_path / 'image.pgm'
+    image.touch()
+    assert resolve_ros_map(metadata) == (image, metadata)

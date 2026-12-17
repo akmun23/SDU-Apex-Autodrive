@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from pathlib import Path
 
 import numpy as np
 import yaml
@@ -97,3 +98,11 @@ def read_ros_yaml(raw: bytes, *, require_mode: bool = False) -> dict:
     cfg['resolution']=float(cfg['resolution'])
     cfg['origin']=[0. if x==0. else float(x) for x in cfg['origin']]
     return cfg
+
+
+def resolve_ros_map(path: Path) -> tuple[Path, Path]:
+    """Resolve the PGM sibling only after validating the bounded YAML."""
+    metadata = path.resolve(strict=True)
+    with metadata.open('rb') as stream:
+        cfg = read_ros_yaml(stream.read(MAX_YAML + 1), require_mode=True)
+    return (metadata.parent / cfg['image']).resolve(strict=True), metadata

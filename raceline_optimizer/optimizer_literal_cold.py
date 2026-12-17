@@ -16,6 +16,7 @@ from scipy.ndimage import gaussian_filter1d
 import optimizer_tire_envelope as tire_seed
 from map_track import BODY_LIMITS
 from optimizer_native_orbit import NativeOrbit
+from ros_map_io import resolve_ros_map
 from optimizer_map_routes import prepare_authority
 from optimizer_closed_cells import IndexedRoad
 from optimizer_geos_footprint import geos_footprint_session
@@ -25,7 +26,7 @@ from optimizer_spatial_proposal import propose
 from optimizer_periodic_replay import STEER_MAX, TOL
 from optimizer_pending_candidate import (direct_draft_spec,matching_direct_drafts,
                                          matching_margin_drafts,matching_speed_drafts,save_draft)
-from optimizer_variable_witness import load_fixture,make_fixture,save_fixture
+from optimizer_variable_witness import load_fixture,make_fixture,publish_new,save_fixture
 from optimizer_exact_seam import rescue_recursive_seam
 from optimizer_joint_seam import rescue_joint_seam
 from optimizer_phase_search import ParallelFloor,_fixture,_prove,fingerprint,search_floor,trace_identity
@@ -108,17 +109,7 @@ def resume_first_cut(lap_ms, remaining_s):
 
 def save_durable_witness(dst, witness):
     """Publish a complete file exclusively; interruption cannot expose a partial witness."""
-    tmp=dst.with_suffix('.tmp')
-    try:
-        save_fixture(tmp,witness)
-        with tmp.open('rb') as stream:
-            os.fsync(stream.fileno())
-        os.link(tmp,dst)
-    finally:
-        tmp.unlink(missing_ok=True)
-    fd=os.open(dst.parent,os.O_RDONLY|os.O_DIRECTORY)
-    try:os.fsync(fd)
-    finally:os.close(fd)
+    publish_new(dst, lambda path: save_fixture(path, witness))
 
 
 def joint_repair_eligible(info, remaining_s):
@@ -745,10 +736,7 @@ def main():
     parser.add_argument('--workers',type=int,default=1,help='total native evaluation workers (shared by active candidates, not BLAS threads)')
     parser.add_argument('--resume-witness',type=Path,help='freshly verify and continue a saved orbit from this map and native model')
     args=parser.parse_args()
-    import yaml
-    md=args.map.resolve(strict=True)
-    cfg=yaml.safe_load(md.read_text())
-    image=(md.parent/cfg['image']).resolve(strict=True)
+    image,md=resolve_ros_map(args.map)
     return run(args.repo_root.resolve(strict=True),image,md,args.output_dir,
                args.direction,args.route_id,args.budget_s,args.resume_witness,args.workers)
 

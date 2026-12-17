@@ -26,7 +26,7 @@ python raceline_optimizer/optimizer_literal_cold.py \
 
 Use a new private output directory for each run. Supply the actual route direction:
 the bundled maps support clockwise; counterclockwise is qualified on Competition.
-For a custom map, use `negate: 0`, `occupied_thresh: 0.65`, and `free_thresh`
+For a custom map, use `mode: trinary`, `negate: 0`, `occupied_thresh: 0.65`, and `free_thresh`
 between 0.05 and 0.25 (0.196 keeps the usual unknown outfield out of free space).
 See [preparing a mapped grid](mapping.md#preparing-a-mapped-grid).
 

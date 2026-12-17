@@ -1,13 +1,14 @@
 """Controller raceline CSV from a witness, replayed afresh before anything is written."""
 import argparse
-import os
 from pathlib import Path
 
 import numpy as np
 
+from ros_map_io import resolve_ros_map
+
 from optimizer_map_routes import prepare_authority
 from optimizer_native_orbit import NativeOrbit
-from optimizer_variable_witness import load_fixture
+from optimizer_variable_witness import load_fixture, publish_new
 
 HEADER = 's_m,x_m,y_m,psi_rad,kappa_radpm,body_forward_speed_mps,acceleration_mps2,d_left_m,d_right_m'
 TICK_S = .001
@@ -38,11 +39,11 @@ def export(repo, image, metadata, direction, route_id, witness, cache, output):
                           expected_model=plant.digest, expected_winding=authority.route.winding)
     proof = plant.prove(record, authority, poll=lambda: None)
     rows = reference(proof['trace'], authority.grid)
-    temporary = output.with_name(f'.{output.name}.partial')
-    with temporary.open('xb') as stream:
-        np.savetxt(stream, rows, delimiter=',', fmt='%.12g', header=HEADER)
-    os.link(temporary, output)
-    temporary.unlink()
+    def write(path):
+        with path.open('xb') as stream:
+            np.savetxt(stream, rows, delimiter=',', fmt='%.12g', header=HEADER)
+
+    publish_new(output, write)
     return proof
 
 
@@ -56,9 +57,7 @@ def main():
     parser.add_argument('--native-cache', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True, help='new CSV path; an existing file is never replaced')
     args = parser.parse_args()
-    import yaml
-    metadata = args.map.resolve(strict=True)
-    image = (metadata.parent / yaml.safe_load(metadata.read_text())['image']).resolve(strict=True)
+    image, metadata = resolve_ros_map(args.map)
     args.native_cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     proof = export(args.repo_root.resolve(strict=True), image, metadata, args.direction, args.route_id,
                    args.witness.resolve(strict=True), args.native_cache, args.output)
