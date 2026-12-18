@@ -21,7 +21,7 @@ class MappingSupervisor(Node):
         super().__init__("mapping_supervisor")
         self.output = Path(self.declare_parameter("output_directory", "/mapping").value)
         self.map_prefix = Path(self.declare_parameter(
-            "map_prefix", "/workspace/src/f1tenth_planning/maps/competition").value)
+            "map_prefix", str(self.output / "map")).value)
         self.target_laps = int(self.declare_parameter("target_laps", 1).value)
         self.timeout = float(self.declare_parameter("timeout_s", 900.0).value)
         self.output.mkdir(parents=True, exist_ok=True)
@@ -125,12 +125,11 @@ class MappingSupervisor(Node):
             negate=0, occupied_thresh=0.65, free_thresh=0.25), sort_keys=False))
 
     def finish(self, reason, code):
-        # Host runner watches this marker and stops Unity before finalizing
-        # the recording, so collision handling does not leave commands active.
+        # Stop Unity promptly, but publish the verdict only after saving outputs.
+        (self.output / "stop_requested").touch()
         report = self.report(reason)
         if code == 0:
             report["map_yaml"] = str(self.map_prefix.with_suffix(".yaml"))
-        (self.output / "report.json").write_text(json.dumps(report, indent=2)+"\n")
         if self.recorder.poll() is None:
             self.recorder.send_signal(signal.SIGINT)
             try:
@@ -142,6 +141,10 @@ class MappingSupervisor(Node):
         if self.trace:
             np.savetxt(self.output / "sensor_odom_trace.csv", self.trace,
                        delimiter=",", header="stamp,x,y,yaw,u")
+        pending_report = self.output / ".report.json.tmp"
+        with pending_report.open("x") as handle:
+            handle.write(json.dumps(report, indent=2) + "\n")
+        pending_report.replace(self.output / "report.json")
         print("MAPPING_FINISHED " + json.dumps(report), flush=True)
 
 

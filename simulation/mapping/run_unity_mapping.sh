@@ -32,6 +32,12 @@ simulator="${SDU_APEX_SIM_CONTAINER:-sdu_apex_sim_${track}}"
 output="${SDU_APEX_MAPPING_OUTPUT:-${repo_root}/live_runs/${track}_mapping_$(date +%Y%m%d_%H%M%S)}"
 mkdir -p -- "$output"
 output="$(realpath -- "$output")"
+for marker in stop_requested report.json .report.json.tmp; do
+  if [[ -e "$output/$marker" || -L "$output/$marker" ]]; then
+    echo "Mapping output already in use; choose a fresh directory: $output" >&2
+    exit 2
+  fi
+done
 cp -- "${repo_root}/f1tenth_control/config/ftg_mapping.yaml" "$output/ftg_parameters.yaml"
 cp -- "${repo_root}/sdu_apex_autodrive/config/slam_mapping.yaml" "$output/slam_parameters.yaml"
 for name in "$container" "$simulator"; do
@@ -66,7 +72,7 @@ docker run --rm --name "$container" \
   ' > >(tee "$output/runtime.log") 2>&1 &
 runner_pid=$!
 while kill -0 "$runner_pid" 2>/dev/null; do
-  if [[ -s "$output/report.json" ]]; then
+  if [[ -e "$output/stop_requested" ]]; then
     docker stop --timeout 0 "$simulator" >/dev/null 2>&1 || true
     break
   fi
@@ -80,5 +86,5 @@ if [[ -f "$output/report.json" ]]; then
   python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(json.dumps(r,indent=2)); sys.exit(0 if r["result"]=="completed_laps" else 3)' "$output/report.json"
 else
   echo "Mapping runtime ended without a report; see $output/runtime.log" >&2
-  exit "${runtime_status:-2}"
+  exit "$((runtime_status == 0 ? 2 : runtime_status))"
 fi

@@ -9,7 +9,7 @@ from launch.actions import (DeclareLaunchArgument, IncludeLaunchDescription,
                             TimerAction)
 from launch.event_handlers import OnProcessExit
 from launch.events import Shutdown
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import ComposableNodeContainer, Node
 from launch_ros.descriptions import ComposableNode
@@ -31,8 +31,9 @@ def generate_launch_description():
 
     return LaunchDescription([
         DeclareLaunchArgument("output_directory", default_value="/mapping"),
-        DeclareLaunchArgument("map_prefix", default_value=(
-            "/workspace/src/f1tenth_planning/maps/competition")),
+        DeclareLaunchArgument("map_prefix", default_value=PathJoinSubstitution([
+            LaunchConfiguration("output_directory"), "map",
+        ])),
         SetEnvironmentVariable("AUTODRIVE_BRIDGE_RATE_HZ", "40"),
         RegisterEventHandler(OnProcessExit(target_action=supervisor,
             on_exit=[EmitEvent(event=Shutdown(reason="Mapping supervisor finished"))])),
