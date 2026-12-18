@@ -12,6 +12,7 @@
 #   SDU_APEX_TRIAL_TRAJECTORY_FILE    raceline override for either track (inside the repository)
 #   SDU_APEX_TRIAL_WALL_TIMEOUT_S     supervisor wall-clock limit (default 240)
 #   SDU_APEX_MPC_PARAMETER_OVERLAY    MPC YAML overlay inside the repository
+#   SDU_APEX_TRIAL_AMCL_OVERLAY       complete AMCL track override inside the repository
 #   SDU_APEX_MPC_NATIVE_TUNING / SDU_APEX_MPC_LTO   "true" for -march=native/LTO
 #   SDU_APEX_MPC_HORIZON             prediction stages of 25 ms (default 30)
 #   SDU_APEX_TRIAL_CPU_ISOLATION     "false" disables the detected CPU profile
@@ -60,11 +61,16 @@ if command -v powerprofilesctl >/dev/null &&
   echo "Trials require the host Performance power profile (powerprofilesctl set performance)." >&2
   exit 2
 fi
-# An experiment overlay replaces the track's AMCL overlay. It must be a complete overlay
-# (for the competition and icra tracks it includes the track's spawn prior).
+# An experiment overlay replaces the track-specific layer, not the shared base.
+track_amcl_overlay="$amcl_overlay"
 if [[ -n "${SDU_APEX_TRIAL_AMCL_OVERLAY:-}" ]]; then
   [[ -f "$SDU_APEX_TRIAL_AMCL_OVERLAY" ]] || { echo 'Missing AMCL experiment overlay' >&2; exit 2; }
-  amcl_overlay="$SDU_APEX_TRIAL_AMCL_OVERLAY"
+  override="$(realpath -- "$SDU_APEX_TRIAL_AMCL_OVERLAY")"
+  case "$override" in
+    "$repo_root"/*) ;;
+    *) echo 'AMCL experiment overlay must be inside the repository' >&2; exit 2 ;;
+  esac
+  amcl_overlay="$override"
 fi
 # This profile belongs to the trial supervisor, which owns all three containers.
 # Reserve complete physical cores; never assume this numbering on another host.
@@ -113,7 +119,12 @@ if ! flock -n "$trial_lock_fd"; then
   echo "Another trial already owns the simulator/ROS domain" >&2
   exit 73
 fi
-mkdir -p live_runs && touch live_runs/COLCON_IGNORE
+mkdir -p live_runs
+if [[ -n "$amcl_overlay" && "$(realpath -- live_runs)" != "$repo_root/"* ]]; then
+  echo 'AMCL overlay snapshots require live_runs inside the repository bind mount' >&2
+  exit 2
+fi
+touch live_runs/COLCON_IGNORE
 run_dir="live_runs/$run_id"
 [[ ! -e "$run_dir" ]] || { echo "Run already exists: $run_dir" >&2; exit 2; }
 # These are artificial delays in the DEVELOPMENT bridge, not MPC prediction
@@ -160,6 +171,25 @@ cp -- "$mpc_config" "$run_dir/mpc_parameters.yaml"
 cp -- "$amcl_config" "$run_dir/amcl_parameters.yaml"
 if [[ -n "$amcl_overlay" ]]; then
   cp -- "$amcl_overlay" "$run_dir/amcl_overlay.yaml"
+  amcl_overlay="$run_dir/amcl_overlay.yaml"
+  if [[ -n "${SDU_APEX_TRIAL_AMCL_OVERLAY:-}" ]]; then
+    python3 - "$amcl_overlay" "$track_amcl_overlay" <<'PY_AMCL_OVERLAY'
+from pathlib import Path
+import sys
+import yaml
+from apex_studio.analysis.write_run_manifest import validate_node_overlay
+
+candidate = Path(sys.argv[1])
+validate_node_overlay(candidate, "gpu_amcl_cpp")
+if sys.argv[2]:
+    def keys(path):
+        sections = yaml.safe_load(path.read_text(encoding="utf-8"))
+        return {key for section in sections.values() for key in section["ros__parameters"]}
+    missing = keys(Path(sys.argv[2])) - keys(candidate)
+    if missing:
+        sys.exit("AMCL experiment overlay must preserve track keys: " + ", ".join(sorted(missing)))
+PY_AMCL_OVERLAY
+  fi
   set -- "$@" --config "amcl_overlay=$amcl_overlay"
 fi
 mpc_overlay="${SDU_APEX_MPC_PARAMETER_OVERLAY:-}"

@@ -50,7 +50,11 @@ total laps by default). Studio exposes the same settings. From the CLI,
 `SDU_APEX_MPC_PARAMETER_OVERLAY` sets a repo-local overlay;
 `SDU_APEX_TRIAL_WALL_TIMEOUT_S` sets the watcher timeout (default 240 s).
 Practice uses its own MPC profile; Competition and ICRA use the competition
-profile. Maps and reference CSVs live in [Planning](../f1tenth_planning/).
+profile. `SDU_APEX_TRIAL_AMCL_OVERLAY` selects a complete AMCL overlay inside the repo.
+On IROS and ICRA it must explicitly include all track-specific keys from the shipped
+AMCL overlay. The controller reads the captured copy in the run folder, which
+must be inside the repository when an AMCL overlay is used.
+Maps and reference CSVs live in [Planning](../f1tenth_planning/).
 
 The runner starts and supervises Unity, controller and recorder. Its
 `live_runs/RUN_ID/` contains the bag, inputs, logs and sealed `run_manifest.json`.
