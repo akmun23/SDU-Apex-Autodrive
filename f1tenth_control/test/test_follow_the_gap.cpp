@@ -16,7 +16,7 @@ FTGOutput command_for(std::vector<float> scan)
     config.lidar_config.apply_median_filter = false;  // Keep the isolated return.
     config.rollout_distance = 1.;
     config.rollout_step = .02;
-    return FollowTheGap(config).compute(scan, -constants::PI / 2, constants::PI / 2,
+    return FollowTheGap(config).compute(scan, -constants::PI / 2,
                                         constants::PI / (kScanPoints - 1));
 }
 

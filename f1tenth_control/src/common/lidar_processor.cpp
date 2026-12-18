@@ -13,18 +13,13 @@ void LidarProcessor::setConfig(const LidarProcessorConfig& config) {
 ProcessedScan LidarProcessor::processScan(
     const std::vector<float>& ranges,
     double angle_min,
-    double angle_max,
     double angle_increment
 ) {
     ProcessedScan scan;
-    scan.angle_min = angle_min;
-    scan.angle_max = angle_max;
     scan.angle_increment = angle_increment;
-    scan.range_min = config_.range_min;
-    scan.range_max = config_.range_max;
     
     const size_t n = ranges.size();
-    scan.ranges.resize(n);
+    scan.filtered_ranges.resize(n);
     scan.angles.resize(n);
     scan.valid.resize(n);
     
@@ -37,12 +32,10 @@ ProcessedScan LidarProcessor::processScan(
         // Returns above range_max remain valid and are clipped below.
         bool valid_range = std::isfinite(range) && range >= config_.range_min;
         
-        scan.ranges[i] = range;
+        scan.filtered_ranges[i] = range;
         scan.angles[i] = angle;
         scan.valid[i] = (in_range && valid_range);
     }
-    
-    scan.filtered_ranges = scan.ranges;
     
     if (config_.apply_median_filter && config_.median_window_size > 1) {
         applyMedianFilter(scan.filtered_ranges);
@@ -69,28 +62,6 @@ void LidarProcessor::validateRanges(ProcessedScan& scan) {
             range = config_.range_max;
         }
     }
-}
-
-size_t LidarProcessor::findClosestPoint(const ProcessedScan& scan) {
-    // TODO: Index 0 also represents scans with no valid points;
-    // callers cannot distinguish that case from a valid first beam.
-    if (scan.filtered_ranges.empty()) return 0;
-    
-    size_t closest_idx = 0;
-    double min_range = std::numeric_limits<double>::infinity();
-    
-    for (size_t i = 0; i < scan.filtered_ranges.size(); ++i) {
-        double angle = scan.angles[i];
-        if (angle < config_.angle_min || angle > config_.angle_max) {
-            continue;
-        }
-        if (scan.valid[i] && scan.filtered_ranges[i] < min_range) {
-            min_range = scan.filtered_ranges[i];
-            closest_idx = i;
-        }
-    }
-    
-    return closest_idx;
 }
 
 }  // namespace f1tenth_control

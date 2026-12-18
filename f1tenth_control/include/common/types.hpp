@@ -20,19 +20,12 @@ struct DriveCommand {
 
 
 struct ProcessedScan {
-    std::vector<double> ranges{};
     std::vector<double> filtered_ranges;
     std::vector<double> angles;
     std::vector<bool> valid;
     std::vector<bool> disparity_blocked;    // Shadow of a closer obstacle.
 
-    double angle_min{0.0};
-    double angle_max{0.0};
     double angle_increment{0.0};
-    double range_min{0.0};
-    double range_max{0.0};
-    
-    size_t size() const { return ranges.size(); }
 };
 
 

@@ -1,4 +1,5 @@
 #include "algorithms/follow_the_gap.hpp"
+#include <utility>
 
 namespace f1tenth_control {
 
@@ -27,7 +28,6 @@ void FollowTheGap::reset() {
 FTGOutput FollowTheGap::compute(
     const std::vector<float>& ranges,
     double angle_min,
-    double angle_max,
     double angle_increment,
     double source_stamp_s
 ) {
@@ -49,14 +49,14 @@ FTGOutput FollowTheGap::compute(
     output.closest_point_dist = raw_closest_range;
 
     ProcessedScan scan = lidar_processor_.processScan(
-        ranges, angle_min, angle_max, angle_increment
+        ranges, angle_min, angle_increment
     );
 
     if (scan.filtered_ranges.empty()) {
         output.emergency_stop = true;
         output.no_path = true;
         output.command = DriveCommand(0.0, 0.0);
-        output.processed_scan = scan;
+        output.processed_scan = std::move(scan);
         return output;
     }
 
@@ -65,7 +65,8 @@ FTGOutput FollowTheGap::compute(
     applyWallMargin(scan);
 
     if (!std::isfinite(output.closest_point_dist)) {
-        output.closest_point_dist = scan.filtered_ranges[lidar_processor_.findClosestPoint(scan)];
+        // No raw return was finite, so all processed beams are invalid.
+        output.closest_point_dist = scan.filtered_ranges.front();
     }
 
     // Check raw returns before range_min/median preprocessing can hide a close
@@ -73,7 +74,7 @@ FTGOutput FollowTheGap::compute(
     if (raw_emergency) {
         output.emergency_stop = true;
         output.command = DriveCommand(0.0, 0.0);
-        output.processed_scan = scan;
+        output.processed_scan = std::move(scan);
 
         return output;
     }
@@ -88,7 +89,7 @@ FTGOutput FollowTheGap::compute(
         pending_alternative_count_ = 0;
         output.no_path = true;
         output.command = DriveCommand(0.0, 0.0);
-        output.processed_scan = scan;
+        output.processed_scan = std::move(scan);
         return output;
     }
 
@@ -98,7 +99,7 @@ FTGOutput FollowTheGap::compute(
     if (!target.valid) {
         output.no_path = true;
         output.command = DriveCommand(0.0, 0.0);
-        output.processed_scan = scan;
+        output.processed_scan = std::move(scan);
         return output;
     }
     output.raw_target_angle = target.angle;
@@ -135,7 +136,7 @@ FTGOutput FollowTheGap::compute(
         output.no_path = true;
         output.command = DriveCommand(0.0, 0.0);
         last_steering_ = 0.0;
-        output.processed_scan = scan;
+        output.processed_scan = std::move(scan);
         return output;
     }
 
@@ -183,7 +184,7 @@ FTGOutput FollowTheGap::compute(
     }
     output.command = DriveCommand(speed, steering);
 
-    output.processed_scan = scan;
+    output.processed_scan = std::move(scan);
 
     return output;
 }

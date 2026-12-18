@@ -70,7 +70,7 @@ FTGNode::FTGNode(const rclcpp::NodeOptions & options) : Node("ftg_node", options
 void FTGNode::scanCallback(sensor_msgs::msg::LaserScan::ConstSharedPtr scan) {
   const double stamp = rclcpp::Time(scan->header.stamp).seconds();
   const auto output = ftg_->compute(scan->ranges, scan->angle_min,
-    scan->angle_max, scan->angle_increment, stamp);
+    scan->angle_increment, stamp);
   sdu_apex_msgs::msg::DriveCommand command;
   command.header.stamp = now();
   command.header.frame_id = command_frame_;

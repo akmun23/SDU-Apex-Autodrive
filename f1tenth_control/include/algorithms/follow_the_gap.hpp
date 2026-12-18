@@ -122,12 +122,9 @@ public:
     FTGOutput compute(
         const std::vector<float>& ranges,
         double angle_min,
-        double angle_max,
         double angle_increment,
         double source_stamp_s = std::numeric_limits<double>::quiet_NaN()
     );
-
-    const LidarProcessor& getLidarProcessor() const { return lidar_processor_; }
 
     void reset();
 

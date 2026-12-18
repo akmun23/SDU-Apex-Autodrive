@@ -42,11 +42,8 @@ public:
     ProcessedScan processScan(
         const std::vector<float>& ranges,
         double angle_min,
-        double angle_max,
         double angle_increment
     );
-    
-    size_t findClosestPoint(const ProcessedScan& scan);
 
 private:
     LidarProcessorConfig config_;
