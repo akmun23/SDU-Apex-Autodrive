@@ -27,8 +27,10 @@ docker image inspect "${image}" >/dev/null 2>&1 || {
   echo "Image ${image} is not built locally; run ./docker/competition/build_runtime_image.sh first." >&2
   exit 1
 }
-mkdir -p "${bag_dir}"
-[[ ! -e "${bag_dir}/${name}" ]] || {
+mkdir -p -- "${bag_dir}"
+# A relative Docker volume source is a named volume, not a host directory.
+bag_dir="$(realpath -e -- "${bag_dir}")"
+[[ ! -e "${bag_dir}/${name}" && ! -L "${bag_dir}/${name}" ]] || {
   echo "Bag already exists: ${bag_dir}/${name}" >&2
   exit 1
 }
