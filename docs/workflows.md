@@ -86,9 +86,10 @@ python f1tenth_planning/map_tools/clean_ros_occupancy_map.py \
 ```
 
 Studio copies successful IROS/ICRA captures into its own workspace before
-importing them. The terminal ICRA runner saves into the run directory; the
-terminal IROS default writes the repository Competition map. To keep it
-unchanged, set `SDU_APEX_MAPPING_MAP_PREFIX=/mapping/map` before running IROS.
+importing them. The terminal runner prints the run directory and saves
+`map.yaml` and `map.pgm` there for either track, leaving reference maps untouched.
+Set `SDU_APEX_MAPPING_OUTPUT` to choose another run directory. To use the
+new map, import that pair in Studio.
 The map cleaner removes isolated cells and sets the free threshold so unknown
 outfield stays outside the track. Use `mode: trinary`, `negate: 0`,
 `occupied_thresh: 0.65`, and `free_thresh` in 0.05–0.25 (usually 0.196).

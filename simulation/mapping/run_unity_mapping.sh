@@ -5,9 +5,8 @@
 #
 # Starts that track's simulator in batchmode, drives one slow lap with Follow
 # the Gap while SLAM builds the grid, and stops the simulator when the lap is
-# done. IROS writes its grid over the repository's competition map. ICRA writes
-# map.pgm and map.yaml into the run directory, so the organisers' map stays
-# in place until you choose to replace it.
+# done. Both tracks write map.pgm and map.yaml into the run directory by
+# default, leaving the organisers' maps in place.
 set -euo pipefail
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "${repo_root}/docker/host/select_host_docker_daemon.sh"
@@ -17,8 +16,7 @@ if [[ $# -ne 1 ]]; then
 fi
 track="$1"
 case "$track" in
-  iros) default_map_prefix=/workspace/src/f1tenth_planning/maps/competition ;;
-  icra) default_map_prefix=/mapping/map ;;
+  iros|icra) ;;
   *) echo "Unknown track: $track (use iros or icra)" >&2; exit 2 ;;
 esac
 # The simulator, bridge and ROS topics are one shared domain: a mapping run and a
@@ -57,7 +55,7 @@ env SDU_APEX_SIM_TRACK="$track" SDU_APEX_SIM_MODE=batchmode SDU_APEX_SIM_CONTAIN
 docker run --rm --name "$container" \
   --network=host --ipc=host --privileged --gpus all \
   -e NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics,display \
-  -e "SDU_APEX_MAPPING_MAP_PREFIX=${SDU_APEX_MAPPING_MAP_PREFIX:-$default_map_prefix}" \
+  -e "SDU_APEX_MAPPING_MAP_PREFIX=${SDU_APEX_MAPPING_MAP_PREFIX:-/mapping/map}" \
   -v "${repo_root}/f1tenth_planning/maps:/workspace/src/f1tenth_planning/maps:rw" \
   -v "$output:/mapping:rw" \
   --entrypoint /bin/bash "$image" -lc '
