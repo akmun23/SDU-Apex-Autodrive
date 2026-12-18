@@ -275,6 +275,8 @@ FollowTheGap::TrajectoryResult FollowTheGap::selectTrajectory(
         return candidate.min_clearance > incumbent.min_clearance;
     };
 
+    const int steps = std::max(1, static_cast<int>(std::ceil(
+        config_.rollout_distance / config_.rollout_step)));
     for (int candidate_index = 0; candidate_index < candidate_count; ++candidate_index) {
         const double fraction = candidate_count == 1
             ? 0.5
@@ -284,12 +286,23 @@ FollowTheGap::TrajectoryResult FollowTheGap::selectTrajectory(
             + 2.0 * config_.max_steering * fraction;
         const double curvature = std::tan(steering) / config_.wheelbase;
 
+        // Reject steering that would leave the selected branch before
+        // checking the swept footprint. The rollout must refine this gap,
+        // not switch to a different, deeper one.
+        const double trajectory_heading = curvature * validation_distance;
+        const bool enters_selected_gap = trajectory_heading >= gap_start - branch_margin
+            && trajectory_heading <= gap_end + branch_margin;
+        const bool branch_compatible = !gap_reachable_at_validation
+            || enters_selected_gap;
+        const bool follows_material_branch = !material_branch
+            || steering * branch_target.angle >= -1e-9;
+        if (!branch_compatible || !follows_material_branch) {
+            continue;
+        }
+
         double free_distance = config_.rollout_distance;
         double min_clearance = std::numeric_limits<double>::infinity();
         bool collision = false;
-        const int steps = std::max(
-            1, static_cast<int>(std::ceil(
-                config_.rollout_distance / config_.rollout_step)));
         for (int step = 0; step <= steps; ++step) {
             const double distance = std::min(
                 config_.rollout_distance,
@@ -312,8 +325,10 @@ FollowTheGap::TrajectoryResult FollowTheGap::selectTrajectory(
                 const double local_y = -sin_yaw * dx + cos_yaw * dy;
                 const double outside_x = std::max({x_min - local_x, 0.0, local_x - x_max});
                 const double outside_y = std::max(std::abs(local_y) - half_width, 0.0);
-                const double clearance = std::hypot(outside_x, outside_y);
-                min_clearance = std::min(min_clearance, clearance);
+                // The distance cannot be smaller than either component.
+                if (!(outside_x >= min_clearance || outside_y >= min_clearance)) {
+                    min_clearance = std::min(min_clearance, std::hypot(outside_x, outside_y));
+                }
                 if (local_x >= x_min && local_x <= x_max
                     && std::abs(local_y) <= half_width) {
                     collision = true;
@@ -322,21 +337,6 @@ FollowTheGap::TrajectoryResult FollowTheGap::selectTrajectory(
                 }
             }
             if (collision) break;
-        }
-
-        // The rollout refines the gap selected above; it must not replace it
-        // with a different, deeper branch. At an early rollout point require
-        // the candidate to point into the selected angular interval. For a
-        // clearly lateral branch also reject the opposite steering direction.
-        const double trajectory_heading = curvature * validation_distance;
-        const bool enters_selected_gap = trajectory_heading >= gap_start - branch_margin
-            && trajectory_heading <= gap_end + branch_margin;
-        const bool branch_compatible = !gap_reachable_at_validation
-            || enters_selected_gap;
-        const bool follows_material_branch = !material_branch
-            || steering * branch_target.angle >= -1e-9;
-        if (!branch_compatible || !follows_material_branch) {
-            continue;
         }
 
         if (!std::isfinite(min_clearance)) {
