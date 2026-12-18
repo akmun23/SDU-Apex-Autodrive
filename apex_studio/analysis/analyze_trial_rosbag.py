@@ -823,6 +823,19 @@ def report_localization_diagnostics(
               f"p95={percentile(timing_values, 0.95):.3f} "
               f"max={max(timing_values):.3f} (startup included)")
 
+    # /amcl_gpu_timing 26-field layout: [19] callback to /amcl_pose publish,
+    # [20] publication flag. Older layouts and non-publishing scans are ignored.
+    publish_times = [
+        values[19] for row in data.get(AMCL_GPU_TIMING, [])
+        if len(values := row.get("values", [])) == 26 and values[20] == 1.0
+        and math.isfinite(values[19]) and values[19] >= 0.0
+    ]
+    if publish_times:
+        print(f"AMCL scan callback to /amcl_pose ms: n={len(publish_times)} "
+              f"median={statistics.median(publish_times):.3f} "
+              f"p95={percentile(publish_times, 0.95):.3f} "
+              f"max={max(publish_times):.3f} (timed publications only)")
+
 
 def report_csv_path_follow(
     diagnostics: list[dict[str, Any]],
