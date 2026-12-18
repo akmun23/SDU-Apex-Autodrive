@@ -54,6 +54,11 @@ The MPC synchronizes that pose with the same odometry and plant snapshots.
 See [config](../f1tenth_localization/config/) for settings and use the recorded
 conditioned-odometry channel only when inspecting older bags.
 
+`/amcl_timing` measures filter time, not sensor-to-MPC latency. To measure
+selected-pose age, match `/current_map_pose`'s header stamp to
+`map_pose_source_stamp_ns` in MPC diagnostics and subtract it from
+`control_ros_stamp_ns`. Analyze stale cycles separately.
+
 ### Problem formulation
 
 The nonlinear optimizer tracks the raceline and predicts vehicle motion.
