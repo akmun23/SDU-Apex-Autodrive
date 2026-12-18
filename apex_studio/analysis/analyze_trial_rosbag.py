@@ -836,6 +836,30 @@ def report_localization_diagnostics(
               f"p95={percentile(publish_times, 0.95):.3f} "
               f"max={max(publish_times):.3f} (timed publications only)")
 
+    pose_epochs = Counter(row.get("stamp_ns") for row in data.get(CURRENT_MAP_POSE, []))
+    ages = {"processed": [], "stale wait": []}
+    eligible = Counter()
+    for row in data.get(DIAGNOSTICS, []):
+        diag = row.get("json")
+        if not isinstance(diag, dict):
+            continue
+        pose_ns = diag.get("map_pose_source_stamp_ns")
+        cycle_ns = diag.get("control_ros_stamp_ns")
+        if type(pose_ns) is not int or type(cycle_ns) is not int or not 0 < pose_ns <= cycle_ns:
+            continue
+        group = ("stale wait" if diag.get("status") == "state_stale_wait"
+                 or diag.get("sync_status") == "state_too_old" else "processed")
+        eligible[group] += 1
+        if pose_epochs[pose_ns] == 1:
+            ages[group].append((cycle_ns - pose_ns) * 1e-6)
+    for group, values in ages.items():
+        if values:
+            print(f"MPC map pose age ms ({group}): matched={len(values)}/{eligible[group]} "
+                  f"median={statistics.median(values):.3f} "
+                  f"p95={percentile(values, 0.95):.3f} max={max(values):.3f}")
+        elif eligible[group]:
+            print(f"MPC map pose age ({group}): matched=0/{eligible[group]} (no unique exact pose epoch)")
+
 
 def report_csv_path_follow(
     diagnostics: list[dict[str, Any]],
