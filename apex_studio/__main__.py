@@ -32,19 +32,16 @@ StartupWMClass=apex-studio
 """
 
 
-def _window_python() -> str | None:
-    """The interpreter that can host the window: this one, else the system Python that carries PyGObject."""
-    for python in dict.fromkeys((sys.executable, "/usr/bin/python3")):
-        if subprocess.run([python, "-c", WINDOW_PROBE], capture_output=True).returncode == 0:
-            return python
-    return None
-
-
 def _open_window(url: str) -> subprocess.Popen | None:
-    python = _window_python()
-    if python is None:
-        return None
-    return subprocess.Popen([python, "-B", "-m", "apex_studio.window", url], cwd=REPO, stdin=subprocess.DEVNULL)
+    """Try GTK with the current or system Python before falling back to the browser."""
+    for python in dict.fromkeys((sys.executable, "/usr/bin/python3")):
+        try:
+            if subprocess.run([python, "-c", WINDOW_PROBE], capture_output=True).returncode == 0:
+                return subprocess.Popen([python, "-B", "-m", "apex_studio.window", url],
+                                        cwd=REPO, stdin=subprocess.DEVNULL)
+        except OSError:
+            continue
+    return None
 
 
 def _stop_with(window: subprocess.Popen, server: StudioServer) -> None:

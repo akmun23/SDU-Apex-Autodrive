@@ -38,6 +38,12 @@ def test_file_access_rejects_nonregular_files(tmp_path):
 def test_map_and_line_catalog_reject_symlink_escapes(tmp_path):
     workspace = tmp_path / "workspace"
     init_workspace(workspace)
+    assert not (workspace / "reports").exists()
+    existing = workspace / "reports" / "saved.txt"
+    existing.parent.mkdir()
+    existing.write_text("keep")
+    init_workspace(workspace)
+    assert existing.read_text() == "keep"
     external = tmp_path / "leaf.csv"
     external.write_text("s_m,x_m,y_m\n0,0,0\n1,0,1\n")
     (workspace / "racelines/candidates/escape.csv").symlink_to(external)
