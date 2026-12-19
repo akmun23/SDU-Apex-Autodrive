@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 from pathlib import Path
 import shutil
 from types import SimpleNamespace
@@ -129,6 +130,16 @@ def test_analysis_preview_command_busy_image_and_artifact_visibility(app, monkey
     assert "apex_studio/analysis/export_trial_performance_report.py" in command[command.index("-lc") + 1]
     assert command[command.index("--trajectory") + 1].startswith("/workspace/src/")
     assert command[command.index("--output-csv") + 1] == "/apex-run/" + CYCLES
+    assert peek["argv_summary"] == shlex.join(command)
+    assert "--no-diagnostics-jsonl" not in command
+    assert command[command.index("--output-diagnostics-jsonl") + 1] == "/apex-run/mpc_cycle_detail_diagnostics.jsonl"
+    manifest = app.runs.directory / "aborted/run_manifest.json"
+    backup = manifest.with_name("saved-manifest.json")
+    manifest.rename(backup)
+    manifest.symlink_to(backup.name)
+    assert post(app, "runs/aborted/analyze", 400)["error"]["code"] == "analysis_unavailable"
+    manifest.unlink()
+    backup.rename(manifest)
     for name in (CYCLES, REPORT):
         shutil.copyfile(FIXTURES / "finished" / name, app.runs.directory / "aborted" / name)
     assert get(app, "runs/aborted")["analysis"]["report"]
