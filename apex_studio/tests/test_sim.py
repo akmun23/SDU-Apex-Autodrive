@@ -124,11 +124,34 @@ def test_repo_raceline_is_selected_in_place_and_workspace_inputs_are_staged_on_s
                                          {"from": "gentle.yaml", "to": plan.inputs[1][1]}]
     assert not (tmp_path / "live_runs/_inputs").exists()
 
-    result = app.sim.start(body)
-    assert result["run_id"] == "staged"
+    staged = tmp_path / "live_runs/_inputs/staged"
+    busy = ApiError(409, "resource_busy", "Another simulator task started.")
+    app.jobs.start.side_effect = busy
+    assert post(app, "start", body)[1]["error"]["code"] == "resource_busy"
+    assert not staged.exists()  # A failed owner can retry its run name.
+    app.jobs.start.side_effect = None
+    app.jobs.start.return_value = {"state": "failed", "started": None}
+    status, failed = post(app, "start", body)
+    assert status == 202 and failed["job"]["state"] == "failed"
+    assert not staged.exists()
+
+    def start_with_competing_requests(*args, **kwargs):
+        # Both requests pass preflight before the first job is registered.
+        app.jobs.start.side_effect = busy
+        status, error = post(app, "start", {**body, "overlay_id": None})
+        assert (status, error["error"]["code"]) == (409, "trial_inputs_exist")
+        status, error = post(app, "start", {"track": "practice", "run_id": "staged"})
+        assert (status, error["error"]["code"]) == (409, "resource_busy")
+        assert (staged / "raceline.csv").read_bytes() == REFERENCE.read_bytes()
+        assert (staged / "mpc_overlay.yaml").read_text() == OVERLAY
+        return app.jobs._start(*args, **kwargs)
+
+    app.jobs.start.side_effect = start_with_competing_requests
+    status, result = post(app, "start", body)
+    assert status == 202 and result["run_id"] == "staged"
     assert (tmp_path / "live_runs/_inputs/staged/raceline.csv").read_bytes() == REFERENCE.read_bytes()
     assert (tmp_path / "live_runs/_inputs/staged/mpc_overlay.yaml").read_text() == OVERLAY
-    call = app.jobs.start.call_args
+    call = app.jobs.start.call_args_list[-2]
     assert call.args[:2] == ("trial", "Trial staged")
     assert call.kwargs["env"]["SDU_APEX_MPC_PARAMETER_OVERLAY"] == "live_runs/_inputs/staged/mpc_overlay.yaml"
     assert call.kwargs["summary"] == "simulation/trials/run_closed_loop_trial.sh practice staged"

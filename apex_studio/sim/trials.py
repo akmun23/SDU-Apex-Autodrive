@@ -304,16 +304,26 @@ class Sim:
         failed = next((c for c in self.preflight(plan.track)["checks"] if c["status"] != "ok"), None)
         if failed:
             raise ApiError(409, "preflight_failed", f"{failed['label']}: {failed['detail']}")
-        staged = self.root / INPUTS / plan.run_id
+        staged = self.root / INPUTS / plan.run_id if plan.inputs else None
+        if staged is not None:
+            try:
+                # Reserve the input directory before writing, independently of job admission.
+                staged.mkdir(parents=True)
+            except FileExistsError as exc:
+                raise ApiError(409, "trial_inputs_exist",
+                               "Inputs are already staged for this run name. Choose another name.") from exc
         try:
             for source, target in plan.inputs:
-                (self.root / target).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, self.root / target)
             job = self.app.jobs.start("trial", f"Trial {plan.run_id}", plan.argv, self.root, env=plan.env,
                                       links=plan.links, summary=plan.summary)
         except BaseException:
-            shutil.rmtree(staged, ignore_errors=True)
+            if staged is not None:
+                shutil.rmtree(staged, ignore_errors=True)
             raise
+        # A failed spawn is returned as a job, but no runner ever used its inputs.
+        if staged is not None and job["state"] == "failed" and job["started"] is None:
+            shutil.rmtree(staged, ignore_errors=True)
         return {"job": job, "run_id": plan.run_id}
 
     # ------------------------------------------------------------------ live state
