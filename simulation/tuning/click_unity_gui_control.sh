@@ -12,7 +12,7 @@
 set -Eeuo pipefail
 action="${1:?connect or reset}"
 where="${2:-virtual}"
-repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+repo_root="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 helper=sdu-apex-x11tools
 docker image inspect "$helper" >/dev/null 2>&1 ||
   docker build -q -t "$helper" "$repo_root/simulation/tuning/x11-click-helper" >/dev/null

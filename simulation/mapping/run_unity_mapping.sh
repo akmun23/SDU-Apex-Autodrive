@@ -8,7 +8,7 @@
 # done. Both tracks write map.pgm and map.yaml into the run directory by
 # default, leaving the organisers' maps in place.
 set -euo pipefail
-repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+repo_root="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "${repo_root}/docker/host/select_host_docker_daemon.sh"
 if [[ $# -ne 1 ]]; then
   echo "Usage: run_unity_mapping.sh {iros|icra}" >&2

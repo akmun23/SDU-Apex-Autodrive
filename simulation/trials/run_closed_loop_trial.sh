@@ -17,7 +17,7 @@
 #   SDU_APEX_MPC_HORIZON             prediction stages of 25 ms (default 30)
 #   SDU_APEX_TRIAL_CPU_ISOLATION     "false" disables the detected CPU profile
 set -euo pipefail
-repo_root="$(cd -- "$(dirname -- "$0")/../.." && pwd)"
+repo_root="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 cd "$repo_root"
 source docker/host/select_host_docker_daemon.sh
 if [[ $# -ne 2 ]]; then

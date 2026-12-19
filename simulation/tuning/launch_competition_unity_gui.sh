@@ -11,7 +11,7 @@
 # ROS samples in competition.launch.py; never use a fixed startup sleep.
 set -Eeuo pipefail
 
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+repo_root="$(CDPATH= cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$repo_root/docker/host/select_host_docker_daemon.sh"
 image="${SDU_APEX_IMAGE:-sdu-apex-autodrive:competition}"
 controller="${SDU_APEX_CONTAINER:-sdu_apex_autodrive_competition}"

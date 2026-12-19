@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Local graphical tuner; reaps only containers launched by this session.
 set -Eeuo pipefail
-repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+repo="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 export SDU_APEX_TUNER_SESSION="$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
 controller=sdu_apex_autodrive_competition
 sim=sdu_apex_sim_iros_gui
