@@ -131,36 +131,38 @@ class Params:
                 files.setdefault(file.stem, (component, file))
         return files
 
-    def _read(self, ident: str) -> dict[str, Any]:
+    def profiles(self) -> list[dict[str, Any]]:
+        return [self._profile(ident, component, file, detailed=False)
+                for ident, (component, file) in self._files().items()]
+
+    def profile(self, ident: str) -> dict[str, Any]:
         found = self._files().get(ident) if isinstance(ident, str) else None
         if found is None:
             raise ApiError(404, "unknown_profile", "This parameter profile does not exist.")
-        component, file = found
+        return self._profile(ident, *found, detailed=True)
+
+    def _profile(self, ident: str, component: str, file: Path, *, detailed: bool) -> dict[str, Any]:
         text = file.read_text(encoding="utf-8")
         document = yaml.safe_load(text)
-        sections = {node: entry["ros__parameters"] for node, entry in document.items()
+        sections = {node: dict(entry["ros__parameters"]) for node, entry in document.items()
                     if isinstance(entry, dict) and isinstance(entry.get("ros__parameters"), dict)}
-        return {"id": ident, "name": ident.replace("_", " "), "component": component,
-                "component_label": COMPONENTS[component][0], "path": display_path(self.root, str(file)),
-                "node_names": list(sections), "sections": sections, "notes": comments(text)}
-
-    def profiles(self) -> list[dict[str, Any]]:
-        return [{key: value for key, value in self.profile(ident).items() if key not in ("groups", "parameters")}
-                for ident in self._files()]
-
-    def profile(self, ident: str) -> dict[str, Any]:
-        profile = self._read(ident)
-        tuned = {key: (group, label) for group, pairs in tuned_groups(self.root) for key, label in pairs}
-        order = [group for group, _ in tuned_groups(self.root)]
-        sections = {node: dict(parameters) for node, parameters in profile["sections"].items()}
         defaults = set()
-        if profile["component"] == "mpc":
-            # Optional tuner parameters the file leaves unset run at the tuner's default.
+        if component == "mpc":
             present = {key for parameters in sections.values() for key in parameters}
             for key, value in tuner_constants(self.root)["OPTIONAL_DEFAULTS"].items():
                 if key not in present:
-                    sections[profile["node_names"][0]][key] = value
+                    sections[next(iter(sections))][key] = value
                     defaults.add(key)
+        summary = {"id": ident, "name": ident.replace("_", " "), "path": display_path(self.root, str(file)),
+                   "component": component, "component_label": COMPONENTS[component][0],
+                   "node_names": list(sections), "count": sum(map(len, sections.values()))}
+        if not detailed:
+            return summary
+
+        groups = tuned_groups(self.root)
+        tuned = {key: (group, label) for group, pairs in groups for key, label in pairs}
+        order = [group for group, _ in groups]
+        notes = comments(text)
         records = []
         for node, parameters in sections.items():
             for key, value in parameters.items():
@@ -172,8 +174,8 @@ class Params:
                 records.append({
                     "node": node, "key": key, "value": value, "type": kind, "group": group,
                     "label": label or sentence(stem), "unit": None if label else unit,
-                    "description": profile["notes"].get((node, key)),
-                    "overlayable": profile["component"] == "mpc" and kind in ("int", "float"), "tuned": key in tuned,
+                    "description": notes.get((node, key)),
+                    "overlayable": component == "mpc" and kind in ("int", "float"), "tuned": key in tuned,
                     "default": key in defaults,
                 })
         prefixes = [record["key"].split("_")[0] for record in records if record["group"] is None]
@@ -184,8 +186,7 @@ class Params:
         names = sorted({record["group"] for record in records}, key=lambda g: (g not in order, order.index(g) if g in order else 0, g == "General", g))
         rank = {name: index for index, name in enumerate(names)}
         records.sort(key=lambda record: rank[record["group"]])
-        return {key: profile[key] for key in ("id", "name", "path", "component", "component_label", "node_names")} \
-            | {"count": len(records), "groups": names, "parameters": records}
+        return summary | {"groups": names, "parameters": records}
 
     def diff(self, a: str, b: str) -> dict[str, Any]:
         left, right = self.profile(a), self.profile(b)

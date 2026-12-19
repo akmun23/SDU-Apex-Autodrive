@@ -64,13 +64,22 @@ def call(app, method, path, body=None):
     return status, json.loads(payload)
 
 
-def test_http_contract(params, tmp_path):
+def test_http_contract(params, tmp_path, monkeypatch):
     router = Router()
     register_all(router)
     app = SimpleNamespace(params=params, router=router, server_port=8700, token="fixture", web=tmp_path, workspace=tmp_path)
-    status, body = call(app, "GET", "/api/params")
+    with monkeypatch.context() as patch:
+        def no_details(_):
+            pytest.fail("The profile index should not parse parameter comments.")
+
+        patch.setattr("apex_studio.sim.params.comments", no_details)
+        status, body = call(app, "GET", "/api/params")
     assert status == 200 and {item["id"] for item in body["profiles"]} >= {"mpc_practice", "sensor_odometry", "gpu_amcl_cpp_params"}
-    assert call(app, "GET", "/api/params/mpc_practice")[1]["groups"]
+    for record in body["profiles"]:
+        status, detail = call(app, "GET", f"/api/params/{record['id']}")
+        assert status == 200 and detail.pop("groups")
+        assert len(detail.pop("parameters")) == record["count"]
+        assert detail == record
     assert call(app, "GET", "/api/params/missing")[0] == 404
     status, body = call(app, "GET", "/api/params/diff?a=mpc_practice&b=mpc_competition")
     assert status == 200 and body["rows"]
