@@ -1,6 +1,5 @@
 #include "f1tenth_localization/sensor_packet_assembler.hpp"
 
-#include <algorithm>
 #include <iterator>
 
 namespace f1tenth_localization
@@ -27,11 +26,13 @@ void SensorPacketAssembler::update_packet(int64_t source_stamp_ns, Update && upd
   if (source_stamp_ns <= 0) {
     return;
   }
-  auto & packet = pending_[source_stamp_ns];
+  auto ready = pending_.try_emplace(source_stamp_ns).first;
+  auto & packet = ready->second;
   packet.stamp_ns = source_stamp_ns;
   update(packet);
 
-  process_ready_packets();
+  // Only the packet updated above can become complete.
+  if (packet.complete()) emit_ready_packet(ready);
   if (pending_.size() > kMaximumPendingPackets) {
     ++packet_coherence_fault_count_;
     pending_.erase(pending_.begin());
@@ -77,12 +78,8 @@ void SensorPacketAssembler::add_imu_sample(
   });
 }
 
-void SensorPacketAssembler::process_ready_packets()
+void SensorPacketAssembler::emit_ready_packet(std::map<int64_t, SensorPacket>::iterator ready)
 {
-  const auto ready = std::find_if(pending_.begin(), pending_.end(),
-      [](const auto & entry) {return entry.second.complete();});
-  if (ready == pending_.end()) return;
-
   const SensorPacket packet = ready->second;
   const auto depth = static_cast<std::uint64_t>(std::distance(pending_.begin(), ready));
   pending_.erase(pending_.begin(), std::next(ready));

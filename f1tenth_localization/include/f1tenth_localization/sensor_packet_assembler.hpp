@@ -57,7 +57,7 @@ public:
   std::uint64_t packet_coherence_fault_count() const noexcept;
 
 private:
-  void process_ready_packets();
+  void emit_ready_packet(std::map<int64_t, SensorPacket>::iterator ready);
 
   template<typename Update>
   void update_packet(int64_t source_stamp_ns, Update && update);
