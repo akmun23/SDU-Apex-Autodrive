@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
+from subprocess import TimeoutExpired
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -82,9 +84,37 @@ def test_live_follows_a_run_from_start_to_a_ready_map(app):
     assert done["progress"]["lap_count"] == 1
 
 
-def test_import_tidies_the_grid_and_adds_it_to_the_catalog(app):
-    finished_run(app)
-    added = app.mapping.import_map({"run_id": "icra-run", "name": "icra-own"})
+def test_import_retries_after_partial_cleanup_and_adds_the_grid_to_the_catalog(app, monkeypatch):
+    folder = finished_run(app)
+    raw = (folder / "map.pgm").read_bytes()
+    stale = folder / "tidy"
+    stale.mkdir()
+    (stale / "map.pgm").write_bytes(b"unfinished old import")
+    body = {"run_id": "icra-run", "name": "icra-own"}
+    attempted = []
+    encoded = json.dumps(body).encode()
+    headers = {"Origin": f"http://127.0.0.1:{app.server_port}", "Content-Type": "application/json",
+               "X-Apex-Token": app.token, "Content-Length": str(len(encoded))}
+
+    def interrupted(args, **kwargs):
+        output = Path(args[-1])
+        attempted.append(output)
+        output.mkdir()
+        (output / "map.pgm").write_bytes(b"incomplete")
+        raise TimeoutExpired(args, kwargs["timeout"])
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mapping.subprocess, "run", interrupted)
+        status, _, payload = local_request(app, "POST", "/api/mapping/import", headers, encoded)
+        assert status == 504 and b"tidy_timeout" in payload
+    assert len(attempted) == 1 and not attempted[0].parent.exists()
+    assert not (folder / "imported.json").exists()
+    assert not (app.workspace / "maps/icra-own.yaml").exists()
+    status, _, payload = local_request(app, "POST", "/api/mapping/import", headers, encoded)
+    assert status == 200
+    added = json.loads(payload)
+    assert (folder / "map.pgm").read_bytes() == raw
+    assert (stale / "map.pgm").read_bytes() == b"unfinished old import"
     assert added["map"]["id"] == "workspace-icra-own" and added["report"]["pixels_changed"] == 1
     assert "free_thresh: 0.196" in (app.workspace / "maps/icra-own.yaml").read_text()
     assert app.mapping.live()["active"] is False

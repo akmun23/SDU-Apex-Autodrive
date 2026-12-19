@@ -9,6 +9,7 @@ import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from apex_studio.maps.catalog import IMPORT_NAME
@@ -138,18 +139,23 @@ class Mapping:
         run_dir = self.directory / run_id
         if _json(run_dir, "report.json").get("result") != "completed_laps" or not (run_dir / "map.yaml").is_file():
             raise ApiError(409, "map_unavailable", "This run did not finish a lap, so it has no map to add.")
-        tidy = run_dir / "tidy"
-        if not tidy.exists():
-            result = subprocess.run([sys.executable, str(self.root / TIDY), "--map", str(run_dir / "map.yaml"),
-                                     "--output-dir", str(tidy)], capture_output=True, text=True, timeout=TIDY_TIMEOUT_S, check=False)
+        # A failed cleaner must not leave output that a retry could mistake for a complete map.
+        with TemporaryDirectory(prefix="apex-map-import-") as work:
+            tidy = Path(work) / "tidy"
+            try:
+                result = subprocess.run([sys.executable, str(self.root / TIDY), "--map", str(run_dir / "map.yaml"),
+                                         "--output-dir", str(tidy)], capture_output=True, text=True,
+                                        timeout=TIDY_TIMEOUT_S, check=False)
+            except subprocess.TimeoutExpired as exc:
+                raise ApiError(504, "tidy_timeout", "Map cleanup timed out. Try importing the map again.") from exc
             if result.returncode:
-                shutil.rmtree(tidy, ignore_errors=True)
                 raise ApiError(400, "tidy_failed", (result.stderr.strip().splitlines() or ["The map could not be tidied."])[-1])
-        image = read_bounded(tidy, "map.pgm", 4 << 20)
-        metadata = read_bounded(tidy, "map.yaml", 4096).decode()
+            image = read_bounded(tidy, "map.pgm", 4 << 20)
+            metadata = read_bounded(tidy, "map.yaml", 4096).decode()
+            report = _json(tidy, "report.json")
         added = self.app.maps.import_map({"name": name, "image": base64.b64encode(image).decode(), "yaml": metadata})
         (run_dir / "imported.json").write_text(json.dumps({"name": name}) + "\n")
-        return {**added, "report": _json(tidy, "report.json")}
+        return {**added, "report": report}
 
 
 def _options(app: StudioServer, req: Request) -> dict:
