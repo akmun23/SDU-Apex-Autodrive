@@ -16,7 +16,8 @@ source "$repo_root/docker/host/select_host_docker_daemon.sh"
 image="${SDU_APEX_IMAGE:-sdu-apex-autodrive:competition}"
 controller="${SDU_APEX_CONTAINER:-sdu_apex_autodrive_competition}"
 sim="${SDU_APEX_SIM_CONTAINER:-sdu_apex_sim_iros_gui}"
-simulator_image='autodriveecosystem/autodrive_roboracer_sim@sha256:749fbef07942109d18497cbcf6ffe9452e06ae487f2bfc915e92440bc4b4663d'
+simulator_image="$(awk '$1 == "iros" {print $2; exit}' "$repo_root/simulation/unity_images.tsv")"
+[[ -n "$simulator_image" ]] || { echo 'No Unity image configured for iros.' >&2; exit 2; }
 # Unity's CPU pool, and optional extra `docker run` environment for experiments:
 # SDU_APEX_SIM_EXTRA_ENV="__GL_SYNC_TO_VBLANK=0 vblank_mode=0".
 sim_cpus="${SDU_APEX_SIM_CPUS:-12-15}"
