@@ -87,19 +87,9 @@ struct MpcControlTimePrediction {
     MpcPathProjection_t projection{};
     MpcModelState_t plant_state{};
     bool plant_state_valid{};
-    MpcModelState_t plant_handoff_state{};
-    bool plant_handoff_state_valid{};
-    int64_t plant_handoff_stamp_ns{};
-    double plant_handoff_progress_m{};
     double progress_m{};
     double age_s{};
     int64_t plant_source_stamp_ns{};
-    bool sensor_state_fused{};
-    double plant_to_sensor_s{};
-    std::size_t command_changes_used{};
-    std::array<int64_t, kMpcCommandHistoryCapacity + 1>
-        command_event_stamps_ns{};
-    std::size_t command_event_stamp_count{};
 };
 
 MpcControlTimeStatus predict_to_control_time(
