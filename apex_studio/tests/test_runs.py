@@ -327,3 +327,47 @@ def test_recording_directional_error_uses_truth_heading_and_omits_ambiguous_pair
     np.testing.assert_allclose(split['left']['signed_m'], [np.sin(np.pi/18), 1], atol=5e-6)
     assert split['left']['p95_abs_m'] == pytest.approx(np.percentile([np.sin(np.pi/18), 1], 95))
     assert split['forward']['signed_median_m'] == pytest.approx((np.cos(np.pi/18) + 2)/2)
+
+
+def test_recording_and_replay_map_is_pinned_to_both_sealed_assets(app, tmp_path):
+    run = app.runs.find("finished")
+    manifest = run.directory / "run_manifest.json"
+    original = json.loads(manifest.read_bytes())
+    repo = tmp_path / "atlas"
+    shutil.copytree(REPO / "f1tenth_planning/maps", repo / "f1tenth_planning/maps")
+    shutil.copytree(REPO / "f1tenth_planning/trajectories", repo / "f1tenth_planning/trajectories")
+    app.maps.repo = repo
+
+    path = "runs/finished"
+    analysis = get(app, path + "/recording-analysis")
+    current = get(app, path)["recorded_map"]
+    assert current == analysis["map"] and current["id"] == "practice"
+    assert analysis["ground_truth"]["frame"] == "world"
+    assert [current["width_px"], current["height_px"]] == [105, 312]
+    expected = original["runtime"]["map"]
+    assert current["version"] == expected["image"]["sha256"] + expected["yaml"]["sha256"]
+    root = "/api/maps/practice/image"
+    for theme in ("light", "dark"):
+        base = local_request(app, "GET", f"{root}?theme={theme}")
+        checked = local_request(app, "GET", f"{root}?theme={theme}&version={current['version']}")
+        assert checked[0] == 200 and checked[2] == base[2] and checked[2].startswith(b"\x89PNG")
+
+    pinned = f"{root}?version={current['version']}"
+    local_map = repo / "f1tenth_planning/maps"
+    for asset, change in (
+        ("practice.yaml", lambda data: data.replace(b"-3.68", b"-3.67")),
+        ("practice.pgm", lambda data: data[:-1] + bytes([data[-1] ^ 1])),
+    ):
+        file = local_map / asset
+        raw = file.read_bytes()
+        file.write_bytes(change(raw))
+        assert local_request(app, "GET", pinned)[0] == 404
+        assert local_request(app, "GET", root)[0] == 200
+        assert get(app, path)["recorded_map"] is None
+        file.write_bytes(raw)
+
+    original["sealed_before_launch"] = False
+    manifest.write_text(json.dumps(original))
+    updated = get(app, path + "/recording-analysis")
+    assert updated["map"] is None and updated["estimate"] == analysis["estimate"]
+    assert updated["tracking"] == analysis["tracking"]

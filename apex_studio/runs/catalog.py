@@ -368,6 +368,17 @@ class Runs:
         return self.maps.reference(raw if isinstance(raw, str) else "", track,
                                    trajectory.get("sha256") or manifest.get("trajectory_sha256"), known)
 
+    def recorded_map(self, manifest: dict):
+        if manifest.get("sealed_before_launch") is not True:
+            return None
+        runtime = _mapping(manifest.get("runtime"))
+        track = runtime.get("track")
+        spec = _mapping(runtime.get("map"))
+        hashes = [_mapping(spec.get(key)).get("sha256") for key in ("image", "yaml")]
+        if not isinstance(track, str) or not all(isinstance(d, str) and re.fullmatch(r"[a-f0-9]{64}", d) for d in hashes):
+            return None
+        return self.maps.recorded_map(track, "".join(hashes))
+
     def catalog(self, active: set[str]) -> dict:
         references = self.maps.racelines()
         lines = {item["id"]: item for item in references}
@@ -422,6 +433,7 @@ class Runs:
                       size_bytes=sum(f["size"] for f in files if run.bag is None or f["name"] != run.bag.name)
                       + bag.get("size_bytes", 0))
         if detail:
+            record["recorded_map"] = self.recorded_map(manifest)
             if run.source == "imported" and bag and bag["duration_s"] is None:
                 try:
                     details = self.bag(run)

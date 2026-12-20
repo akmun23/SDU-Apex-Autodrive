@@ -141,7 +141,8 @@ export function trajectory(run, signal) {
       api.get(runApi(run.id, '/path', { source, max_points: 4000 }), { signal: scope }), reference,
     ]), ([data, { map, line }]) => {
       lapsFor(data.lap);
-      readout.textContent = data.frame ? `Frame ${data.frame}` : '';
+      readout.textContent = data.frame === 'map' && !map ? 'Map coordinates · no verified map background'
+        : data.frame ? `Frame ${data.frame}` : '';
       if (!data.x.length) return card({ body: unavailable('No recorded poses', 'Choose a different pose source.') });
       replay = playback(data, line ? [referenceLayer(line)] : [], map, line, scope);
       replay.update(lap, metric);

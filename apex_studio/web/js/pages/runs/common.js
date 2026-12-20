@@ -72,12 +72,9 @@ export function facts(rows) {
 }
 
 export async function referenceData(run, signal) {
-  const id = run.reference.id, mapId = run.reference.map_id ?? run.track;
-  const [maps, line] = await Promise.all([
-    mapId ? api.get('/api/maps', { signal }).then((data) => data.maps) : [],
-    id ? api.get(`/api/racelines/${encodeURIComponent(id)}`, { signal }) : null,
-  ]);
-  return { map: maps.find((entry) => entry.id === mapId), line };
+  const id = run.reference.id;
+  const line = id ? await api.get(`/api/racelines/${encodeURIComponent(id)}`, { signal }).catch(() => null) : null;
+  return { map: run.recorded_map, line };
 }
 
 export function referenceLayer(line, values = line.v, unit = 'm/s', name = 'Reference speed') {

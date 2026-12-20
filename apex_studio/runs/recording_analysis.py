@@ -222,6 +222,7 @@ def analyze_recording(runs, run, override=None):
         else:
             yaw_offset = transform[2] if tp['transform_source'] else 0.0
             localization = _localization(estimate, truth, exy, txy, epoch, yaw_offset)
-        return dict(reference=reference, reference_reason=reference_reason, estimate=ep, ground_truth=tp, map=None,
+        return dict(reference=reference, reference_reason=reference_reason, estimate=ep, ground_truth=tp,
+                    map=runs.recorded_map(manifest),
                     tracking=tracking, localization=localization,
                     notes=['All usable samples are eligible, including warm-up and stops. Chart time is elapsed recorder time; only native ROS Header time is used for pairing.'])

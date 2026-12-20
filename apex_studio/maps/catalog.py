@@ -68,6 +68,18 @@ def _pixels(root: Path, rel: str, stamp: FileVersion) -> np.ndarray:
     return decode_pgm(read_bounded(root, rel, MAX_PGM, expected_version=stamp))[0]
 
 
+@lru_cache(maxsize=64)
+def _asset_sha(root: Path, rel: str, stamp: FileVersion, limit: int) -> str:
+    return hashlib.sha256(read_bounded(root, rel, limit, expected_version=stamp)).hexdigest()
+
+
+def _map_version(root, image, stamp, cfg, metadata):
+    yaml_stamp = _signature(root, metadata)
+    if _config(root, metadata, yaml_stamp) != cfg:
+        raise FileChangedError("Map metadata changed during selection.")
+    return _asset_sha(root, image, stamp, MAX_PGM) + _asset_sha(root, metadata, yaml_stamp, MAX_YAML)
+
+
 @lru_cache(maxsize=24)
 def _png(root: Path, rel: str, stamp: FileVersion, cfg: tuple, theme: str) -> bytes:
     pixels = _pixels(root, rel, stamp)
@@ -227,7 +239,7 @@ class MapCatalog:
         self._write = threading.Lock()
 
     def refresh(self) -> None:
-        for cache in (_config, _pixels, _png, _line, _racing_map_digest):
+        for cache in (_config, _pixels, _png, _line, _racing_map_digest, _asset_sha):
             cache.cache_clear()
 
     def _maps(self):
@@ -270,18 +282,32 @@ class MapCatalog:
                 return item, image, metadata
         raise ApiError(400, "unknown_map", "Choose a listed map.")
 
-    def image(self, ident: str, theme: str) -> bytes:
+    def _map_assets(self, ident, version):
+        for item, root, rel, stamp, cfg, metadata in self._maps():
+            if item["id"] != ident:
+                continue
+            try:
+                if version is None or _map_version(root, rel, stamp, cfg, metadata) == version:
+                    yield item, root, rel, stamp, cfg
+            except (ApiError, OSError, ValueError):
+                continue
+
+    def recorded_map(self, ident, version):
+        """Locate the original map without trusting the recording's file paths."""
+        return next((dict(item, version=version) for item, *_ in self._map_assets(ident, version)), None)
+
+    def image(self, ident: str, theme: str, version: str | None = None) -> bytes:
         if theme not in PALETTES:
             raise ApiError(400, "invalid_theme", "Choose dark or light.")
-        for item, root, rel, stamp, cfg, _ in self._maps():
-            if item["id"] == ident:
-                try:
-                    data = _png(root, rel, stamp, tuple(cfg[k] for k in ("negate", "occupied_thresh", "free_thresh")), theme)
-                except FileChangedError:
-                    continue
-                if len(data) <= IMAGE_LIMIT:
-                    return data
+        for _, root, rel, stamp, cfg in self._map_assets(ident, version):
+            try:
+                data = _png(root, rel, stamp, tuple(cfg[k] for k in ("negate", "occupied_thresh", "free_thresh")), theme)
+            except (ApiError, OSError, ValueError):
+                continue
+            if len(data) <= IMAGE_LIMIT:
+                return data
         raise ApiError(404, "map_not_found", "Map image is unavailable.")
+
 
     @staticmethod
     def _locate(data: dict[str, np.ndarray], maps: list) -> str | None:
@@ -483,7 +509,7 @@ class MapCatalog:
 
 
 def _image(app: StudioServer, req: Request) -> Response:
-    return Response(app.maps.image(req.params["id"], req.query.get("theme", "dark")), "image/png")
+    return Response(app.maps.image(req.params["id"], req.query.get("theme", "dark"), req.query.get("version")), "image/png")
 
 
 def register(router: Router) -> None:

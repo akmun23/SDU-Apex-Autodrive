@@ -115,7 +115,8 @@ export function bagAnalysis(data, signal) {
       notes.map((note) => h('p', { class: 'bag-unavailable' }, note))) }),
     [...groups].map(([frame, layers]) => routeMap(layers, signal,
       frame === 'map' ? 'Paths on the track' : `Path in “${frame || 'unknown'}” coordinates`,
-      frame === 'map' ? 'Paths shown here share the track coordinate frame. Use the legend to distinguish the plan, actual and estimated paths.'
+      frame === 'map' ? (map ? 'Walls are from the exact map identified in the run manifest. '
+        : 'No verified map background is available. ') + 'The paths share the track coordinate frame.'
         : 'Recorded pose frame. Positions from different frames cannot be compared directly.',
       frame === 'map' ? map : null, frame === 'map' ? peaks : [])),
     h('div', { class: 'run-two' },
