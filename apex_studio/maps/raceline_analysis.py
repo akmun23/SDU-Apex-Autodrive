@@ -135,8 +135,8 @@ def compare(first: tuple[dict, dict[str, np.ndarray]], second: tuple[dict, dict[
     """Both lines on one 500-point arc grid of the first; the second is started at the point nearest the first's start."""
     (record_a, data_a), (record_b, data_b) = first, second
     a = Line(data_a)
-    shifted = {key: np.roll(value, -int(np.argmin(np.hypot(data_b["x"] - a.x[0], data_b["y"] - a.y[0]))))
-               for key, value in data_b.items() if key != "s"}
+    shift = -int(np.argmin(np.hypot(data_b["x"] - a.x[0], data_b["y"] - a.y[0])))
+    shifted = {key: np.roll(value, shift) for key, value in data_b.items() if key != "s"}
     ds = np.hypot(np.diff(shifted["x"], append=shifted["x"][0]), np.diff(shifted["y"], append=shifted["y"][0]))
     b = Line({**shifted, "s": np.cumsum(ds) - ds})
     grid = np.linspace(0, a.length, GRID, endpoint=False)
