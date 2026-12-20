@@ -492,7 +492,7 @@ class Runs:
     def topic(self, run: Run, name: str, field: str, limit: int) -> dict:
         with self._data_lock:
             bag, stamp = self._recording(run)
-            topics = [t for t in bag.recording.topics.values() if t.name == name and bags.supported(t)]
+            topics = [t for t in bag.recording.topics.values() if t.name == name and t.decoder is not None]
             if len(topics) != 1:
                 raise ApiError(404, "topic_unavailable", "A decodable topic with that name is unavailable.")
             try:
@@ -517,7 +517,7 @@ class Runs:
             raise ApiError(400, "invalid_pose_source", "Choose map_pose, ground_truth, odom or ekf.")
         with self._data_lock:
             bag, stamp = self._recording(run)
-            names = {t.name for t in bag.recording.topics.values() if t.count and bags.supported(t)}
+            names = {t.name for t in bag.recording.topics.values() if t.count and t.decoder is not None}
             try:
                 for name in POSE_TOPICS[source]:
                     if name in names:
