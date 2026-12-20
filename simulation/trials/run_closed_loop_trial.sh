@@ -273,7 +273,7 @@ env AUTODRIVE_REBUILD=0 SDU_APEX_MPC_PARAMETER_OVERLAY="$mpc_overlay" \
   SDU_APEX_MAP_YAML="$map" SDU_APEX_TRAJECTORY_FILE="$trajectory" \
   simulation/trials/launch_development_controller.sh >"$run_dir/controller.log" 2>&1 &
 controller_job=$!
-env SDU_APEX_RUN_ID="$run_id" \
+env SDU_APEX_RUN_ID="$run_id" SDU_APEX_RECORDER_CONTAINER="$recorder" \
   simulation/trials/record_trial_rosbag.sh >"$run_dir/recorder.log" 2>&1 &
 recorder_job=$!
 wait_log() {
