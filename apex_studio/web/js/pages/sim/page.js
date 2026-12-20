@@ -8,7 +8,7 @@ import { badge, button, card, checklist, modal, skeleton } from '../../ui/primit
 import { field, number, select, switch as toggle, textInput } from '../../ui/form.js';
 import { tabs } from '../../ui/tabs.js';
 import { delta, deltaTone, fixed, link, outcomeBadge, runHref } from '../runs/common.js';
-import { LAPS, LOGS, PRESETS, clock, lapChips, outline, planText, racelineOptions, requestBody, startBlock, trackRacelines } from './model.js';
+import { LAPS, LOGS, PRESETS, clock, lapChips, outline, planText, racelineOptions, requestBody, startBlock } from './model.js';
 
 const DISMISSED = 'apex-sim-dismissed';
 const stateLabels = { preparing: 'Preparing', building: 'Building', starting: 'Starting', driving: 'Driving',
@@ -157,7 +157,7 @@ function liveSession({ reference, root, onDismiss, onStop }) {
 
 export default function sim({ query, signal, setTitle }) {
   setTitle('Run Unity');
-  const form = { track: 'practice', laps: 6, raceline: '', overlay: '', runId: '', timeout: 240, native: false, lto: false,
+  const form = { track: 'practice', laps: 6, raceline: query.get('raceline') ?? '', overlay: '', runId: '', timeout: 240, native: false, lto: false,
     horizon: 30, isolation: true, sensorDelay: 0, sensorAge: 0, actuatorDelay: 0 };
   const state = { options: null, live: { active: false, job_id: null }, planError: '', dismissed: sessionStorage.getItem(DISMISSED) };
   let optionsToken = 0, planToken = 0, planTimer, pollTimer, session, config = null;
@@ -176,6 +176,14 @@ export default function sim({ query, signal, setTitle }) {
     layout);
 
   const reference = () => state.options?.tracks.find(({ id }) => id === form.track)?.reference_lap_s ?? null;
+  const defaultLine = () => state.options?.racelines.find(({ id, map_id }) => id === form.track && map_id === form.track)?.id ?? '';
+  const lineIssue = () => {
+    if (!form.raceline || !state.options) return '';
+    const selected = state.options.racelines.find(({ id }) => id === form.raceline);
+    if (!selected) return 'The selected raceline is no longer available. Choose a line for this track.';
+    if (selected.map_id !== form.track) return 'The selected raceline does not belong to this Unity track. Choose a compatible line.';
+    return '';
+  };
 
   async function loadOptions(refresh = false) {
     const token = ++optionsToken;
@@ -188,18 +196,14 @@ export default function sim({ query, signal, setTitle }) {
       state.options = options;
       if (!appliedInitialLink) {
         appliedInitialLink = true;
-        const wanted = options.racelines.find(({ id }) => id === query.get('raceline'));
+        const wanted = options.racelines.find(({ id }) => id === form.raceline);
         if (options.overlays.some(({ id }) => id === query.get('overlay'))) form.overlay = query.get('overlay');
         if (wanted?.map_id && wanted.map_id !== form.track && options.tracks.some(({ id }) => id === wanted.map_id)) {
           form.track = wanted.map_id;
-          form.raceline = wanted.id;
           return loadOptions();
         }
-        if (wanted) form.raceline = wanted.id;
       }
-      if (!trackRacelines(options, form.track).some(({ id }) => id === form.raceline)) {
-        form.raceline = options.racelines.find(({ id }) => id === form.track)?.id ?? '';
-      }
+      if (!form.raceline) form.raceline = defaultLine();
       if (!config) {
         config = buildConfig();
         configHost.replaceChildren(config.el);
@@ -226,6 +230,13 @@ export default function sim({ query, signal, setTitle }) {
   function schedulePlan() {
     clearTimeout(planTimer);
     const token = ++planToken;
+    if (lineIssue()) {
+      state.planError = '';
+      planning = false;
+      config?.showPlan(null);
+      config?.syncStart();
+      return;
+    }
     planning = true;
     config?.syncStart();
     planTimer = setTimeout(async () => {
@@ -264,8 +275,8 @@ export default function sim({ query, signal, setTitle }) {
       return h('button', {
         type: 'button', class: 'sim-track', role: 'radio', dataset: { track: track.id }, onclick: () => {
           if (form.track === track.id) return;
+          if (!lineIssue()) form.raceline = '';
           form.track = track.id;
-          form.raceline = '';
           ++planToken;
           clearTimeout(planTimer);
           // Keep the new track selection visible while its own checks load.
@@ -296,6 +307,12 @@ export default function sim({ query, signal, setTitle }) {
     const planNotes = h('div', { class: 'sim-plan-notes' });
     const reason = h('p', { class: 'sim-block', role: 'status' });
     const start = button({ label: 'Start trial', icon: 'play', variant: 'primary', onclick: () => startTrial() });
+    const useDefault = button({ label: 'Use track default', size: 'small', onclick: () => {
+      form.raceline = defaultLine();
+      config.refresh();
+      schedulePlan();
+    } });
+    useDefault.hidden = true;
     const latencyWarning = h('p', { class: 'sim-warning', hidden: true }, icon('warning', 15),
       'Injected delays make this run incomparable with standard runs.');
     const syncLatency = () => { latencyWarning.hidden = ![form.sensorDelay, form.sensorAge, form.actuatorDelay].some((value) => value > 0); };
@@ -338,7 +355,7 @@ export default function sim({ query, signal, setTitle }) {
             h('div', { class: 'filter-pills' }, presets)), lapsNote),
         field({ label: 'Raceline', input: racelineSelect, hint: 'The track reference is selected by default.' }),
         latencyWarning,
-        h('div', { class: 'sim-start' }, start, reason),
+        h('div', { class: 'sim-start' }, start, reason, useDefault),
         optional),
     });
 
@@ -347,6 +364,7 @@ export default function sim({ query, signal, setTitle }) {
       refresh() {
         tiles.forEach((tile) => tile.setAttribute('aria-checked', String(tile.dataset.track === form.track)));
         const lines = racelineOptions(state.options, form.track, form.raceline);
+        if (lineIssue()) lines.unshift({ value: form.raceline, label: 'Selected raceline unavailable for this track', disabled: true });
         racelineSelect.replaceChildren(select({ options: lines.length ? lines : [{ value: '', label: 'Track default' }],
           value: form.raceline, 'aria-label': 'Raceline',
           onchange: (event) => update({ raceline: event.target.value }) }));
@@ -366,7 +384,7 @@ export default function sim({ query, signal, setTitle }) {
       },
       showPlan(next, revealSettings = false) {
         if (revealSettings) optional.open = true;
-        plan.textContent = next ? planText(next) : state.planError;
+        plan.textContent = next ? planText(next) : lineIssue() || state.planError;
         planNotes.replaceChildren(...(next?.inputs ?? []).map(({ from, to }) => h('p', { class: 'secondary' }, `Copies ${from} to ${to}`)),
           ...(next?.warnings ?? []).map((text) => h('p', { class: 'sim-warning' }, icon('warning', 15), text)));
       },
@@ -374,13 +392,15 @@ export default function sim({ query, signal, setTitle }) {
         const busy = state.live.active || starting;
         el.inert = busy;
         const firstIssue = checking ? null : state.options?.preflight.checks.find(({ status }) => status !== 'ok');
+        const issue = checking ? '' : lineIssue();
         const blocked = busy ? (starting ? 'Starting the trial…' : 'A trial is running.')
-          : checking ? 'Checking the selected track…' : planning ? 'Checking trial settings…'
-          : startBlock({ preflight: state.options?.preflight, planError: state.planError, active: false });
+          : checking ? 'Checking the selected track…' : issue || (planning ? 'Checking trial settings…'
+            : startBlock({ preflight: state.options?.preflight, planError: state.planError, active: false }));
+        useDefault.hidden = !issue || busy;
         const overlay = state.options?.overlays.find(({ id }) => id === form.overlay);
         optionalLabel.textContent = overlay ? ` · ${overlay.name} overlay` : '';
         start.disabled = Boolean(blocked);
-        reason.textContent = firstIssue && !busy && !planning ? [blocked, firstIssue.hint].filter(Boolean).join(' ')
+        reason.textContent = firstIssue && !issue && !busy && !planning ? [blocked, firstIssue.hint].filter(Boolean).join(' ')
           : blocked ?? 'Recording saves automatically.';
         reason.dataset.state = blocked && !busy && !checking && !planning ? 'blocked' : 'ready';
       },
@@ -388,6 +408,7 @@ export default function sim({ query, signal, setTitle }) {
   }
 
   async function startTrial() {
+    if (checking || planning || lineIssue() || starting || state.live.active) return;
     starting = true;
     config.syncStart();
     try {

@@ -84,23 +84,32 @@ class Suites:
                   (python, "sdu_apex_autodrive/verify_runtime_topic_policy.py")),
         ]
 
-    def _jobs(self, suite: str) -> list[dict[str, Any]]:
-        return [job for job in self.app.jobs.list() if job["kind"] == "test" and job["links"].get("suite") == suite]
+    def _jobs(self, suite: str, jobs: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        return [job for job in (self.app.jobs.list() if jobs is None else jobs)
+                if job["kind"] == "test" and job["links"].get("suite") == suite]
 
     def _result(self, job: dict[str, Any]) -> dict[str, Any]:
         counts = None
         if job["state"] not in ("queued", "running"):
             if job["id"] not in self._counts:
-                size = (self.app.jobs.directory / f"{job['id']}.log").stat().st_size
-                self._counts[job["id"]] = parse_counts(self.app.jobs.read_log(job["id"], max(0, size - TAIL), TAIL)["text"])
-            counts = self._counts[job["id"]]
+                try:
+                    size = (self.app.jobs.directory / f"{job['id']}.log").stat().st_size
+                    text = self.app.jobs.read_log(job["id"], max(0, size - TAIL), TAIL)["text"]
+                    self._counts[job["id"]] = parse_counts(text)
+                except FileNotFoundError:
+                    pass  # The job can outlive its archived or removed log.
+                except ApiError as exc:
+                    if exc.status != 404:
+                        raise
+            counts = self._counts.get(job["id"])
         return {"job_id": job["id"], "state": job["state"], "started": job["started"], "ended": job["ended"],
                 "duration_s": _seconds(job["started"], job["ended"]), "exit_code": job["exit_code"], "counts": counts}
 
     def suites(self) -> list[dict[str, Any]]:
         listed = []
+        snapshot = self.app.jobs.list()
         for suite in self._all():
-            jobs = self._jobs(suite.id)
+            jobs = self._jobs(suite.id, snapshot)
             active = next((job["id"] for job in jobs if job["state"] in ("queued", "running")), None)
             history = [self._result(job) for job in jobs[:HISTORY]]
             listed.append({"id": suite.id, "label": suite.label, "component": suite.component, "command": suite.command,

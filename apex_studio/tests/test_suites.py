@@ -89,3 +89,15 @@ def test_last_results_and_history_come_from_the_logs(app):
     reads = app.jobs.reads
     app.suites.suites()
     assert app.jobs.reads == reads
+
+    # Archived logs must not hide other suites or make a finished job disappear.
+    log = app.jobs.directory / f"{second['id']}.log"
+    saved = log.read_text()
+    log.unlink()
+    view = Suites(app)
+    history = next(s for s in view.suites() if s["id"] == "studio-js")["history"]
+    assert history[1]["job_id"] == second["id"] and history[1]["counts"] is None
+    assert history[2]["counts"]["failed"] == 1
+    log.write_text(saved)
+    history = next(s for s in view.suites() if s["id"] == "studio-js")["history"]
+    assert history[1]["counts"]["passed"] == 32

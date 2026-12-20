@@ -2,6 +2,7 @@
 # Local graphical tuner; reaps only containers launched by this session.
 set -Eeuo pipefail
 repo="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "$repo/docker/host/select_host_docker_daemon.sh"
 export SDU_APEX_TUNER_SESSION="$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
 controller=sdu_apex_autodrive_competition
 sim=sdu_apex_sim_iros_gui
