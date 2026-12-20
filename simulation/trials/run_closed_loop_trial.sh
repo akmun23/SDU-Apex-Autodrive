@@ -272,10 +272,23 @@ controller_job=$!
 env SDU_APEX_RUN_ID="$run_id" SDU_APEX_RECORDER_CONTAINER="$recorder" \
   simulation/trials/record_trial_rosbag.sh >"$run_dir/recorder.log" 2>&1 &
 recorder_job=$!
+watcher_job=
+reset_job=
+check_watcher() {
+  if [[ -n "$watcher_job" ]] && ! kill -0 "$watcher_job" 2>/dev/null; then
+    echo "Trial watcher exited during startup; see $run_dir/watcher.log." >&2
+    return 1
+  fi
+}
 wait_log() {
   local log_file="$1" pattern="$2"
   for _ in $(seq 1 240); do
+    check_watcher || return 1
     if [[ -f "$log_file" ]] && rg -q "$pattern" "$log_file"; then return; fi
+    if [[ -n "$reset_job" ]] && ! kill -0 "$reset_job" 2>/dev/null && ! wait "$reset_job"; then
+      echo "Trial reset command failed; see $run_dir/reset.log." >&2
+      return 1
+    fi
     kill -0 "$controller_job" && kill -0 "$recorder_job" || return 1
     sleep 1
   done
@@ -311,6 +324,7 @@ fi
 python3 simulation/trials/sample_host_scheduler.py "${monitor_args[@]}" "$run_dir/host_scheduler.jsonl" \
   >"$run_dir/host_scheduler.log" 2>&1 &
 host_monitor_job=$!
+check_watcher
 env SDU_APEX_SIM_TRACK="$sim_track" SDU_APEX_SIM_MODE=batchmode \
   SDU_APEX_SIM_IMAGE_OVERRIDE="$manifest_sim_image" \
   SDU_APEX_SIM_CONTAINER="$simulator" SDU_APEX_SIM_CPUSET_CPUS="${SDU_APEX_SIM_CPUSET_CPUS:-12-15}" \
@@ -319,6 +333,11 @@ simulator_job=$!
 set +e
 wait "$watcher_job"
 trial_status=$?
+# A killed watcher can bypass its own cleanup and leave these jobs running.
+if (( trial_status >= 128 )); then
+  cleanup
+  trap - EXIT
+fi
 wait "$controller_job" "$recorder_job" "$simulator_job" "$reset_job" 2>/dev/null
 set -e
 echo "Trial $run_id ($track): supervisor exit $trial_status; $run_dir"

@@ -426,14 +426,28 @@ def track_gate_summary(lap, position, margin, reserve, scoring):
     return metrics
 
 
+def read_trial_analysis(run: Path) -> tuple[dict, Path]:
+    """Resolve the report and diagnostics together, preferring explicit exports."""
+    for report_name, diagnostics_name in (
+        ("analysis/report.json", "analysis/diag.jsonl"),
+        ("mpc_run_report.json", "mpc_cycle_detail_diagnostics.jsonl"),
+    ):
+        report, diagnostics = run / report_name, run / diagnostics_name
+        if report.is_file() and diagnostics.is_file():
+            return json.loads(report.read_text()), diagnostics
+    raise FileNotFoundError(
+        f"{run}: no complete report and diagnostics pair. Analyze the run in Studio "
+        "or run summarize_trial.py RUN --keep-export RUN/analysis."
+    )
+
+
 def hairpin_gate(run, track, station_reference=None, scoring=SCORING["competition"]):
     """Score the plan footprint and reserve on the ten flying laps."""
-    analysis = run / "analysis"
-    report = json.loads((analysis / "report.json").read_text())
+    report, diagnostics = read_trial_analysis(run)
     ends = [lap["bag_receipt_end_s"] for lap in report["per_official_lap_tracking"]]
     cutoff = report["summary"].get("scored_through_first_fault_epoch_s")
     scored = []
-    with (analysis / "diag.jsonl").open() as stream:
+    with diagnostics.open() as stream:
         for line in stream:
             record = json.loads(line)
             time = record["bag_receipt_epoch_s"]
@@ -472,6 +486,7 @@ def score(run, track, clearance, world_to_map, plant_step, details, gain, reset_
           replay_dir=None, scan_shift_ns=0, replay_gain=None, scoring=SCORING["competition"]):
     import analyze_trial_rosbag as bag
 
+    report, diagnostics = read_trial_analysis(run)
     data = bag.read_bag(run / "run", {
         bag.GT, bag.IPS, bag.COLLISION, bag.PLANT, bag.ODOM, bag.EKF,
         bag.AMCL_POSE, bag.CURRENT_MAP_POSE, bag.BRIDGE_TIMING,
@@ -491,7 +506,6 @@ def score(run, track, clearance, world_to_map, plant_step, details, gain, reset_
     truth_motion = channels(truth, MOTION)
     truth_motion[:, 1] -= bag.COM_TO_REAR_AXLE_M * truth_motion[:, 2]
 
-    report = json.loads((run / "analysis/report.json").read_text())
     lap_ends = [round(lap["bag_receipt_end_s"] * 1e9) for lap in report["per_official_lap_tracking"]]
     cutoff = report["summary"].get("scored_through_first_fault_epoch_s")
     collision = next((row["bag_time"] for row in data[bag.COLLISION] if row["value"] > 0), None)
@@ -512,7 +526,7 @@ def score(run, track, clearance, world_to_map, plant_step, details, gain, reset_
     anchor_poses = channels(anchors, POSE)
 
     records = []
-    with (run / "analysis/diag.jsonl").open() as stream:
+    with diagnostics.open() as stream:
         for index, line in enumerate(stream):
             record = json.loads(line)
             if cutoff is not None and record["bag_receipt_epoch_s"] > cutoff:
