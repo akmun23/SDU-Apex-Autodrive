@@ -34,8 +34,14 @@ def main() -> int:
     manifest = json.loads((run / "run_manifest.json").read_text())
     runtime = manifest["runtime"]
     trajectory = ROOT / runtime["trajectory"]["path"]
-    export = args.keep_export or Path(tempfile.mkdtemp(prefix="trial_"))
-    export.mkdir(parents=True, exist_ok=True)
+    if args.keep_export is not None:
+        args.keep_export.mkdir(parents=True, exist_ok=True)
+        return summarize(run, trajectory, args.keep_export)
+    with tempfile.TemporaryDirectory(prefix="trial_") as export:
+        return summarize(run, trajectory, Path(export))
+
+
+def summarize(run: Path, trajectory: Path, export: Path) -> int:
     report, cycles, diag = (export / "report.json", export / "cycles.csv",
                             export / "diag.jsonl")
     subprocess.run(
