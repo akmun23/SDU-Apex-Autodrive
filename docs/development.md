@@ -93,7 +93,8 @@ python3 apex_studio/analysis/compare_mpc_state_to_recorded_truth.py RUN1 RUN2 \
 The scorer applies the configured 14–20.5 m window and clearance criteria; use
 the report to distinguish a failed check from missing lap or state evidence.
 
-For a SQLite trial, export `RUN/analysis` with `summarize_trial.py`, then run
+For a SQLite trial, analyze it in Studio (or export `RUN/analysis` with
+`summarize_trial.py`), then run
 [inspect_sqlite_state_gaps.py](../apex_studio/analysis/inspect_sqlite_state_gaps.py)
 with `RUN` to compare recorded state receipts with what MPC consumed. This
 inspector does not accept MCAP; use the standard trial report for MCAP.

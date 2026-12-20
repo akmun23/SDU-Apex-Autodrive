@@ -7,6 +7,7 @@ import bisect
 import json
 import sqlite3
 import struct
+from contextlib import closing
 from pathlib import Path
 
 STATE_TOPICS = ("/odom", "/current_map_pose", "/amcl_pose",
@@ -26,21 +27,27 @@ def analyze(run: Path):
     databases = sorted((run / "run").glob("*.db3"))
     if not databases:
         raise ValueError(f"{run}: state-gap inspection requires a SQLite ROS bag in run/")
-    records = [json.loads(line) for line in (run / "analysis/diag.jsonl").open()]
+    diagnostics = run / "analysis/diag.jsonl"
+    if not diagnostics.is_file():
+        diagnostics = run / "mpc_cycle_detail_diagnostics.jsonl"
+    if not diagnostics.is_file():
+        raise ValueError(f"{run}: export trial diagnostics before inspecting state gaps")
+    with diagnostics.open() as stream:
+        records = [json.loads(line) for line in stream]
     cycles = [record["payload"] for record in records
               if record["payload"].get("state")]
     failures = [record for record in records if record["status"].startswith("rejected")]
     topics = {}
     collision_ns = None
     for database in databases:
-        with sqlite3.connect(database) as connection:
+        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
             for topic_id, name, kind in connection.execute("select id,name,type from topics"):
                 if name in STATE_TOPICS:
                     target = topics.setdefault(name, [])
                     for receipt, data in connection.execute(
-                            "select timestamp,data from messages where topic_id=? order by timestamp",
+                            "select timestamp,substr(data,5,8) from messages where topic_id=?",
                             (topic_id,)):
-                        sec, nsec = struct.unpack_from("<iI", data, 4)
+                        sec, nsec = struct.unpack("<iI", data)
                         target.append((receipt, sec * 1_000_000_000 + nsec))
                 if name.endswith("/collision_count") and kind in ("std_msgs/msg/Float32", "std_msgs/msg/Int32"):
                     for receipt, data in connection.execute(
@@ -84,8 +91,8 @@ def analyze(run: Path):
         if j is not None:
             callback_lag.append((now-odom[j][0])*1.e-6)
     return dict(run=run.name, first_abort_receipt_ns=None if failure_ns == 10**30 else failure_ns,
-                state_topics={topic: dict(last_receipt_ns=samples[-1][0],
-                    last_stamp_ns=samples[-1][1], receipt_gap_ms=distribution([
+                state_topics={topic: dict(last_receipt_ns=samples[-1][0] if samples else None,
+                    last_stamp_ns=samples[-1][1] if samples else None, receipt_gap_ms=distribution([
                         (b[0]-a[0])*1.e-6 for a,b in zip(samples, samples[1:])]))
                     for topic,samples in topics.items()},
                 recorder_to_control_ms=distribution(callback_lag),

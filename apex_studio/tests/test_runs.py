@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import shlex
+import sqlite3
 from pathlib import Path
 import shutil
 from types import SimpleNamespace
@@ -171,3 +172,22 @@ def test_loopback_serves_run_payloads(app, tmp_path):
             connection.close()
             server.shutdown()
             worker.join()
+
+
+def test_sqlite_state_gap_inspector_accepts_studio_export_with_empty_topic(tmp_path):
+    from apex_studio.analysis.inspect_sqlite_state_gaps import analyze
+
+    bag = tmp_path / "run"
+    bag.mkdir()
+    with sqlite3.connect(bag / "recording.db3") as database:
+        database.executescript("""
+            create table topics(id integer, name text, type text);
+            create table messages(topic_id integer, timestamp integer, data blob);
+            insert into topics values (1,'/odom','nav_msgs/msg/Odometry'),
+                                      (2,'/amcl_pose','geometry_msgs/msg/PoseWithCovarianceStamped');
+            insert into messages values (1,2000000000,X'000100000100000000000000');
+        """)
+    (tmp_path / "mpc_cycle_detail_diagnostics.jsonl").touch()
+    topics = analyze(tmp_path)["state_topics"]
+    assert topics["/odom"]["last_stamp_ns"] == 10**9
+    assert topics["/amcl_pose"] == dict(last_receipt_ns=None, last_stamp_ns=None, receipt_gap_ms=None)
