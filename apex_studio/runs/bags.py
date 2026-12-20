@@ -684,6 +684,7 @@ class Bag:
                                       recorder_ns=array((v.ns for v in samples), np.int64),
                                       x=array((v.xy[0] for v in samples), np.float64),
                                       y=array((v.xy[1] for v in samples), np.float64),
+                                      yaw=array((v.fields[2] for v in samples), np.float64),
                                       limited=bool(topic.capped or topic.invalid or len(samples) < len(topic.entries)))
         result = {name: pose for name, pose in result.items() if name not in ambiguous}
         self._stamped_comparison = selected, result

@@ -24,7 +24,36 @@ function routeMap(layers, signal, title, note, map, peaks = []) {
       h('strong', null, `${label}. `), text, Number.isFinite(t_s) ? ` · ${withUnit(t_s, 's', 2)} into the recording` : null))) : null);
 }
 
-function comparison({ title, description, name, color, value, signal }) {
+const mm = (value) => withUnit(Number.isFinite(value) ? value * 1000 : null, 'mm', 1);
+
+function directionalError(value, signal) {
+  const split = value.directional;
+  if (!split) return h('p', { class: 'secondary bag-caption' },
+    'Side and forward errors are unavailable without a usable ground-truth heading.');
+  const direction = (n, positive, negative) => Math.abs(n) < 0.00005
+    ? '0 mm' : `${mm(Math.abs(n))} ${n > 0 ? positive : negative}`;
+  const axes = [
+    ['Sideways', split.left, 'left', 'right', 1],
+    ['Forward / back', split.forward, 'ahead', 'behind', 2],
+  ];
+  return h('details', { class: 'bag-details surface', open: true },
+    h('summary', null, 'Sideways and forward / back error'),
+    h('p', { class: 'secondary bag-caption' },
+      `Measured relative to the car’s true heading, not the raceline. Positive means left or ahead. ${split.samples} of ${value.matched_estimates} matched poses had a usable heading.`),
+    h('div', { class: 'bag-measures' }, facts(axes.flatMap(([label, axis, positive, negative]) => [
+      [`${label} · median bias`, direction(axis.signed_median_m, positive, negative)],
+      [`${label} · P95 absolute error`, mm(axis.p95_abs_m)],
+    ]))),
+    split.t_s.length > 1 ? lineChart({
+      title: 'Signed localization error over time', unit: 'mm', signal, xTime: true,
+      xLabel: 'Recording time (s)',
+      series: axes.map(([name, axis, , , color]) => ({
+        name, x: split.t_s, y: axis.signed_m.map((v) => v * 1000), color, mode: 'points',
+      })),
+    }).el : null);
+}
+
+function comparison({ title, description, name, color, value, signal, localization = false }) {
   const children = [h('p', { class: 'secondary' }, description)];
   if (Number.isInteger(value?.eligible_estimates) && Number.isInteger(value?.matched_estimates)) {
     const matched = value.matched_estimates, eligible = value.eligible_estimates;
@@ -37,11 +66,11 @@ function comparison({ title, description, name, color, value, signal }) {
     return card({ title, body: h('div', { class: 'bag-comparison' }, children) });
   }
 
-  const mm = (value) => withUnit(Number.isFinite(value) ? value * 1000 : null, 'mm', 1);
   children.push(h('div', { class: 'bag-measures' }, facts([
     ['Typical · median', mm(value.median_m)], ['95th percentile', mm(value.p95_m)],
     ['Largest observed', mm(value.max_m)], ['Compared samples', value.samples],
   ])));
+  if (localization) children.push(directionalError(value, signal));
   children.push(h('p', { class: 'secondary bag-caption' }, value.method));
   const series = value.t_s && value.error_m ? [{
     name, x: value.t_s, y: value.error_m.map((v) => Number.isFinite(v) ? v * 1000 : null), color, mode: 'points',
@@ -96,6 +125,6 @@ export function bagAnalysis(data, signal) {
       name: 'Distance to the raceline', color: tracking?.source === 'estimate' ? 1 : 2, value: tracking, signal }),
       comparison({ title: 'Localization · estimate vs true position',
         description: 'Distance between estimated and true positions at matching times. Smaller means more accurate localization.',
-        name: 'Position error', color: 1, value: localization, signal })),
+        name: 'Position error', color: 1, value: localization, signal, localization: true })),
     data.notes?.map((note) => h('p', { class: 'secondary bag-caption' }, note)));
 }

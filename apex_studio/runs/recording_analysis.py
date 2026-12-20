@@ -126,7 +126,27 @@ def _unique_stamps(raw):
     return stamps[count == 1], positive[first[count == 1]]
 
 
-def _localization(estimate, truth, estimate_xy, truth_xy, epoch):
+def _directional_error(yaw_a, yaw_b, weight, delta, times, yaw_offset):
+    # Interpolate on the circle. An antipodal pair has no unique shorter arc.
+    arc = np.arctan2(np.sin(yaw_b - yaw_a), np.cos(yaw_b - yaw_a))
+    valid = np.isfinite(arc) & (np.abs(arc) < math.pi - 1e-12)
+    yaw = yaw_a[valid] + weight[valid]*arc[valid] + yaw_offset
+    if not len(yaw):
+        return None
+    dx, dy = delta[valid].T
+    c, s = np.cos(yaw), np.sin(yaw)
+    forward, left = c*dx + s*dy, -s*dx + c*dy
+    picks = _sample(len(yaw))
+
+    def stats(error):
+        return dict(signed_m=columns(error[picks]), signed_median_m=float(np.median(error)),
+                    p95_abs_m=float(np.percentile(np.abs(error), 95)))
+
+    return dict(samples=len(yaw), t_s=columns(times[valid][picks]),
+                forward=stats(forward), left=stats(left))
+
+
+def _localization(estimate, truth, estimate_xy, truth_xy, epoch, truth_yaw_offset=0.0):
     for raw in (estimate, truth):
         headers = raw['stamps'][raw['stamps'] > 0]
         if np.any(np.diff(headers) < 0):
@@ -161,10 +181,14 @@ def _localization(estimate, truth, estimate_xy, truth_xy, epoch):
     points = a + weight[:, None]*(b - a)
     chosen = left[sampled]
     ordering = np.argsort(estimate['recorder_ns'][chosen], kind='stable')
-    error = np.linalg.norm(estimate_xy[chosen] - points, axis=1)
-    answer = _summary(error[ordering], (estimate['recorder_ns'][chosen][ordering] - epoch) / 1e9,
-                      source='estimate', method=LOC_METHOD, xy=points[ordering])
-    return dict(answer, matched_estimates=len(chosen), matched_truth=len(np.unique(np.r_[lo, hi])),
+    delta = (estimate_xy[chosen] - points)[ordering]
+    times = (estimate['recorder_ns'][chosen][ordering] - epoch) / 1e9
+    answer = _summary(np.linalg.norm(delta, axis=1), times, source='estimate', method=LOC_METHOD, xy=points[ordering])
+    yaw = truth.get('yaw')
+    directional = None if yaw is None else _directional_error(
+        yaw[right_samples[lo]][ordering], yaw[right_samples[hi]][ordering],
+        weight[ordering], delta, times, truth_yaw_offset)
+    return dict(answer, directional=directional, matched_estimates=len(chosen), matched_truth=len(np.unique(np.r_[lo, hi])),
                 eligible_estimates=len(left_clock), eligible_truth=len(right_clock))
 
 
@@ -196,7 +220,8 @@ def analyze_recording(runs, run, override=None):
         elif ep['frame'] != 'map' or tp['frame'] != 'map':
             localization = dict(status='unavailable', reason='The estimate and Unity ground truth are not in a verified common map frame. Ground truth is shown separately.', method=LOC_METHOD)
         else:
-            localization = _localization(estimate, truth, exy, txy, epoch)
+            yaw_offset = transform[2] if tp['transform_source'] else 0.0
+            localization = _localization(estimate, truth, exy, txy, epoch, yaw_offset)
         return dict(reference=reference, reference_reason=reference_reason, estimate=ep, ground_truth=tp, map=None,
                     tracking=tracking, localization=localization,
                     notes=['All usable samples are eligible, including warm-up and stops. Chart time is elapsed recorder time; only native ROS Header time is used for pairing.'])

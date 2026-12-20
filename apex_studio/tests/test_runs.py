@@ -306,3 +306,24 @@ def test_recording_localization_matches_native_time_cautiously():
     assert _localization(estimate, duplicate, exy, txy[[0, 1, 1, 2]], 2 * 10**9)["matched_estimates"] == 1
     rewound = native([0, 100_000_000, 25_000_000])
     assert _localization(estimate, rewound, exy, txy[[0, 2, 1]], 2 * 10**9)["status"] == "unavailable"
+
+
+def test_recording_directional_error_uses_truth_heading_and_omits_ambiguous_pairs():
+    from apex_studio.runs.recording_analysis import _localization
+
+    offsets = np.arange(4, dtype=np.int64) * 20_000_000 + 10**9
+    truth = dict(stamps=offsets, yaw=np.radians([170, -170, 10, np.nan]))
+    estimate = dict(stamps=offsets[[0, 0, 1, 2]] + [0, 10**7, 10**7, 10**7],
+                    recorder_ns=offsets)
+    exy = np.array([[0, -1], [1, -2], [3, 0], [4, 0]])
+    txy = np.zeros((4, 2))
+    loc = _localization(estimate, truth, exy, txy, 10**9, truth_yaw_offset=np.pi/2)
+    assert loc['matched_estimates'] == 4
+    np.testing.assert_allclose(loc['error_m'], [1, np.sqrt(5), 3, 4], atol=5e-6)
+    split = loc['directional']
+    assert split['samples'] == 2  # Exact endpoint and wrapped heading; not 180° or missing.
+    np.testing.assert_allclose(split['t_s'], [0, .02])
+    np.testing.assert_allclose(split['forward']['signed_m'], [np.cos(np.pi/18), 2], atol=5e-6)
+    np.testing.assert_allclose(split['left']['signed_m'], [np.sin(np.pi/18), 1], atol=5e-6)
+    assert split['left']['p95_abs_m'] == pytest.approx(np.percentile([np.sin(np.pi/18), 1], 95))
+    assert split['forward']['signed_median_m'] == pytest.approx((np.cos(np.pi/18) + 2)/2)
