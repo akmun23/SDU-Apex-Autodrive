@@ -130,7 +130,7 @@ def _finite_number(value: Any) -> float | None:
         number = float(value)
     except (TypeError, ValueError):
         return None
-    return number if number == number and abs(number) != float("inf") else None
+    return number if math.isfinite(number) else None
 
 
 def _first_collision_time(rows: list[dict[str, Any]]) -> float | None:
@@ -325,16 +325,20 @@ def _cycle_row(
     termination = termination if isinstance(termination, str) else "not_run"
     candidate_controls = payload.get("candidate_controls")
     nominal_controls = payload.get("nominal_controls")
-    deltas = []
+    max_delta = None
     if (isinstance(candidate_controls, list) and isinstance(nominal_controls, list) and
             len(candidate_controls) == len(nominal_controls)):
         for candidate, seed in zip(candidate_controls, nominal_controls):
             if not isinstance(candidate, list) or not isinstance(seed, list):
                 continue
+            candidate_size, seed_size = len(candidate), len(seed)
             for index in range(2):
-                value, initial = coordinate(candidate, index), coordinate(seed, index)
+                value = _finite_number(candidate[index]) if index < candidate_size else None
+                initial = _finite_number(seed[index]) if index < seed_size else None
                 if value is not None and initial is not None:
-                    deltas.append(abs(value - initial))
+                    delta = abs(value - initial)
+                    if max_delta is None or delta > max_delta:
+                        max_delta = delta
 
     def matches(field, value):
         actual = _finite_number(drive.get(field))
@@ -389,7 +393,7 @@ def _cycle_row(
         "source_trials": solver.get("source_exact_nlp_source_trials"),
         "kkt_converged": solver.get("source_exact_nlp_kkt_converged"),
         "objective": _finite_number(solver.get("source_exact_nlp_original_cost_final")),
-        "nominal_candidate_control_delta_inf": max(deltas, default=None),
+        "nominal_candidate_control_delta_inf": max_delta,
         "corridor_slack_m": _finite_number(
             solver.get("source_exact_nlp_original_minimum_corner_margin_m")),
         "physical_clearance_m": _finite_number(
