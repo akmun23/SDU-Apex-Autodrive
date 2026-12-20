@@ -72,6 +72,19 @@ if [[ -n "${SDU_APEX_TRIAL_AMCL_OVERLAY:-}" ]]; then
   esac
   amcl_overlay="$override"
 fi
+mpc_overlay="${SDU_APEX_MPC_PARAMETER_OVERLAY:-}"
+if [[ -n "$mpc_overlay" ]]; then
+  [[ -f "$mpc_overlay" ]] || { echo 'Missing MPC overlay' >&2; exit 2; }
+  mpc_overlay="$(realpath -- "$mpc_overlay")"
+  case "$mpc_overlay" in
+    "$repo_root"/*) ;;
+    *) echo 'MPC parameter overlay must be inside the repository bind mount.' >&2; exit 2 ;;
+  esac
+fi
+trial_timeout_s="${SDU_APEX_TRIAL_WALL_TIMEOUT_S:-240}"
+[[ "$trial_timeout_s" =~ ^[1-9][0-9]*$ ]] || {
+  echo 'SDU_APEX_TRIAL_WALL_TIMEOUT_S must be a positive integer' >&2; exit 2;
+}
 # This profile belongs to the trial supervisor, which owns all three containers.
 # Reserve complete physical cores; never assume this numbering on another host.
 trial_cpu_topology_supported() {
@@ -120,8 +133,8 @@ if ! flock -n "$trial_lock_fd"; then
   exit 73
 fi
 mkdir -p live_runs
-if [[ -n "$amcl_overlay" && "$(realpath -- live_runs)" != "$repo_root/"* ]]; then
-  echo 'AMCL overlay snapshots require live_runs inside the repository bind mount' >&2
+if [[ ( -n "$amcl_overlay" || -n "$mpc_overlay" ) && "$(realpath -- live_runs)" != "$repo_root/"* ]]; then
+  echo 'Parameter overlay snapshots require live_runs inside the repository bind mount' >&2
   exit 2
 fi
 touch live_runs/COLCON_IGNORE
@@ -192,10 +205,9 @@ PY_AMCL_OVERLAY
   fi
   set -- "$@" --config "amcl_overlay=$amcl_overlay"
 fi
-mpc_overlay="${SDU_APEX_MPC_PARAMETER_OVERLAY:-}"
 if [[ -n "$mpc_overlay" ]]; then
-  [[ -f "$mpc_overlay" ]] || { echo 'Missing MPC overlay' >&2; exit 2; }
   cp -- "$mpc_overlay" "$run_dir/mpc_overlay.yaml"
+  mpc_overlay="$run_dir/mpc_overlay.yaml"
   set -- "$@" --config "overlay=$mpc_overlay"
 fi
 # Record the actual worker parameter, including the runtime default and overlay.
@@ -237,7 +249,7 @@ python3 apex_studio/analysis/write_run_manifest.py --run-id "$run_id" \
   --simulator-container "$simulator" --controller-container "$controller" \
   --map "$map" --trajectory "$trajectory" "$@" \
   --initial-pose "$initial_pose" \
-  --supervisor "simulation/trials/supervise_trial_containers.sh $controller $simulator $recorder mpc-lap-$total_laps 180" \
+  --supervisor "simulation/trials/supervise_trial_containers.sh $controller $simulator $recorder mpc-lap-$total_laps $trial_timeout_s" \
   --diagnostics on --ros-executor-threads 4 \
   --openmp-threads "${OMP_NUM_THREADS:-8}" \
   --jacobian-workers "$jacobian_workers"
@@ -280,7 +292,7 @@ env SDU_APEX_WATCH_STALL_TIMEOUT_S=30 \
   SDU_APEX_MPC_RUNTIME_AFFINITY_CPUS="$runtime_affinity" \
   SDU_APEX_WATCH_MIN_DISTANCE_PER_LAP_M="$min_lap_distance_m" \
   simulation/trials/supervise_trial_containers.sh "$controller" "$simulator" "$recorder" \
-  "mpc-lap-$total_laps" "${SDU_APEX_TRIAL_WALL_TIMEOUT_S:-240}" >"$run_dir/watcher.log" 2>&1 &
+  "mpc-lap-$total_laps" "$trial_timeout_s" >"$run_dir/watcher.log" 2>&1 &
 watcher_job=$!
 wait_log "$run_dir/watcher.log" WATCHER_READY
 # A reset pulse makes the live modules start from a clean spawn state.
