@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Iterable
 import json
 import shutil
 import subprocess
@@ -50,18 +51,21 @@ class Mapping:
         self.directory: Path = app.workspace / "mapping"
 
     def options(self) -> dict[str, Any]:
-        return {"tracks": [{"id": ident, "label": meta["label"], "preflight": self.preflight(ident)}
+        preflight = self._preflights(TRACKS)
+        return {"tracks": [{"id": ident, "label": meta["label"], "preflight": preflight[ident]}
                            for ident, meta in TRACKS.items()]}
 
     def preflight(self, track: str) -> dict[str, Any]:
         if track not in TRACKS:
             raise ApiError(400, "invalid_track", "Choose a listed track.")
+        return self._preflights((track,))[track]
+
+    def _preflights(self, tracks: Iterable[str]) -> dict[str, dict[str, Any]]:
         inherited, running, active = simulator_state(self.app)
         busy = active & {"trial", "analysis-docker", "mapping", "optimizer"}
         idle = trial_lock_free() and not busy
         free = shutil.disk_usage(self.directory).free
-        checks = [
-            inherited("docker"), inherited(TRACKS[track]["image"]),
+        shared = [
             check("trial_lock", "Simulator is free", idle,
                    "The simulator is free" if idle else "A trial, mapping run or optimizer job is running",
                    "Wait for the running job to finish or stop it from Jobs.", fail=True),
@@ -71,7 +75,12 @@ class Mapping:
             check("disk", "Free disk space", free >= MIN_FREE_BYTES, f"{free / (1 << 30):.1f} GiB free",
                    "Free at least 5 GiB before recording a mapping run.", fail=True),
         ]
-        return {"ok": all(item["status"] == "ok" for item in checks), "checks": checks}
+
+        results = {}
+        for track in tracks:
+            checks = [inherited("docker"), inherited(TRACKS[track]["image"]), *shared]
+            results[track] = {"ok": all(item["status"] == "ok" for item in checks), "checks": checks}
+        return results
 
     def start(self, body: dict[str, Any]) -> dict[str, Any]:
         if unknown := set(body) - FIELDS:

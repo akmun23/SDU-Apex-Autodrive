@@ -24,73 +24,38 @@ echo "The simulator may already be connected or may connect while this starts."
 
 python3 sdu_apex_autodrive/verify_runtime_topic_policy.py
 
-mpc_parameter_overlay=""
-if [[ -n "${SDU_APEX_MPC_PARAMETER_OVERLAY:-}" ]]; then
-  if [[ ! -f "${SDU_APEX_MPC_PARAMETER_OVERLAY}" ]]; then
-    echo "MPC parameter overlay does not exist: ${SDU_APEX_MPC_PARAMETER_OVERLAY}" >&2
-    exit 1
+# Resolve a CLI override against the same checkout mounted into the container.
+# Validate ROS overlays before checking containment, as in the direct launcher.
+resolve_mounted_file() {
+  local result="$1" value="$2" missing="$3" outside="$4" node="${5:-}" host_path
+  printf -v "$result" '%s' ""
+  [[ -n "$value" ]] || return 0
+  if [[ ! -f "$value" ]]; then
+    printf '%s\n' "$missing" >&2
+    return 1
   fi
-  overlay_host_path="$(realpath -- "${SDU_APEX_MPC_PARAMETER_OVERLAY}")"
-  python3 -c 'from pathlib import Path; import sys; from apex_studio.analysis.write_run_manifest import validate_mpc_overlay; validate_mpc_overlay(Path(sys.argv[1]))' "$overlay_host_path"
-  case "${overlay_host_path}" in
-    "${repo_root}"/*)
-      mpc_parameter_overlay="/workspace/src/${overlay_host_path#"${repo_root}"/}"
-      ;;
-    *)
-      echo "MPC parameter overlay must be inside the repository bind mount." >&2
-      exit 1
-      ;;
-  esac
-fi
-
-actuator_parameter_overlay=""
-if [[ -n "${SDU_APEX_ACTUATOR_PARAMETER_OVERLAY:-}" ]]; then
-  if [[ ! -f "${SDU_APEX_ACTUATOR_PARAMETER_OVERLAY}" ]]; then
-    echo "Actuator parameter overlay does not exist: ${SDU_APEX_ACTUATOR_PARAMETER_OVERLAY}" >&2
-    exit 1
+  host_path="$(realpath -- "$value")"
+  if [[ -n "$node" ]]; then
+    python3 -c 'from pathlib import Path; import sys; from apex_studio.analysis.write_run_manifest import validate_node_overlay; validate_node_overlay(Path(sys.argv[1]), sys.argv[2])' "$host_path" "$node"
   fi
-  overlay_host_path="$(realpath -- "${SDU_APEX_ACTUATOR_PARAMETER_OVERLAY}")"
-  case "${overlay_host_path}" in
-    "${repo_root}"/*)
-      actuator_parameter_overlay="/workspace/src/${overlay_host_path#"${repo_root}"/}"
-      ;;
-    *)
-      echo "Actuator parameter overlay must be inside the repository bind mount." >&2
-      exit 1
-      ;;
+  case "$host_path" in
+    "$repo_root"/*) printf -v "$result" '%s' "/workspace/src/${host_path#"$repo_root"/}" ;;
+    *) printf '%s\n' "$outside" >&2; return 1 ;;
   esac
-fi
+}
 
-odom_parameter_overlay=""
-if [[ -n "${SDU_APEX_ODOM_PARAMETER_OVERLAY:-}" ]]; then
-  if [[ ! -f "${SDU_APEX_ODOM_PARAMETER_OVERLAY}" ]]; then
-    echo "SDU_APEX_ODOM_PARAMETER_OVERLAY does not exist: ${SDU_APEX_ODOM_PARAMETER_OVERLAY}" >&2
-    exit 1
-  fi
-  overlay_host_path="$(realpath -- "${SDU_APEX_ODOM_PARAMETER_OVERLAY}")"
-  case "${overlay_host_path}" in
-    "${repo_root}"/*)
-      odom_parameter_overlay="/workspace/src/${overlay_host_path#"${repo_root}"/}"
-      ;;
-    *)
-      echo "SDU_APEX_ODOM_PARAMETER_OVERLAY must be inside the repository bind mount." >&2
-      exit 1
-      ;;
-  esac
-fi
-
-amcl_parameter_overlay=""
-if [[ -n "${SDU_APEX_AMCL_PARAMETER_OVERLAY:-}" ]]; then
-  [[ -f "$SDU_APEX_AMCL_PARAMETER_OVERLAY" ]] || {
-    echo 'AMCL parameter overlay does not exist' >&2; exit 1;
-  }
-  overlay_host_path="$(realpath -- "$SDU_APEX_AMCL_PARAMETER_OVERLAY")"
-  python3 -c 'from pathlib import Path; import sys; from apex_studio.analysis.write_run_manifest import validate_node_overlay; validate_node_overlay(Path(sys.argv[1]), "gpu_amcl_cpp")' "$overlay_host_path"
-  case "$overlay_host_path" in
-    "$repo_root"/*) amcl_parameter_overlay="/workspace/src/${overlay_host_path#"$repo_root"/}" ;;
-    *) echo 'AMCL parameter overlay must be inside the repository bind mount' >&2; exit 1 ;;
-  esac
-fi
+resolve_mounted_file mpc_parameter_overlay "${SDU_APEX_MPC_PARAMETER_OVERLAY:-}" \
+  "MPC parameter overlay does not exist: ${SDU_APEX_MPC_PARAMETER_OVERLAY:-}" \
+  'MPC parameter overlay must be inside the repository bind mount.' mpc_controller_node
+resolve_mounted_file actuator_parameter_overlay "${SDU_APEX_ACTUATOR_PARAMETER_OVERLAY:-}" \
+  "Actuator parameter overlay does not exist: ${SDU_APEX_ACTUATOR_PARAMETER_OVERLAY:-}" \
+  'Actuator parameter overlay must be inside the repository bind mount.'
+resolve_mounted_file odom_parameter_overlay "${SDU_APEX_ODOM_PARAMETER_OVERLAY:-}" \
+  "SDU_APEX_ODOM_PARAMETER_OVERLAY does not exist: ${SDU_APEX_ODOM_PARAMETER_OVERLAY:-}" \
+  'SDU_APEX_ODOM_PARAMETER_OVERLAY must be inside the repository bind mount.'
+resolve_mounted_file amcl_parameter_overlay "${SDU_APEX_AMCL_PARAMETER_OVERLAY:-}" \
+  'AMCL parameter overlay does not exist' \
+  'AMCL parameter overlay must be inside the repository bind mount' gpu_amcl_cpp
 
 ros_domain_args=()
 if [[ -n "${ROS_DOMAIN_ID:-}" ]]; then
@@ -122,31 +87,12 @@ if [[ -n "${SDU_APEX_CPUSET_CPUS:-}" ]]; then
   controller_cpuset_args=(--cpuset-cpus "${SDU_APEX_CPUSET_CPUS}")
 fi
 
-map_yaml_override=""
-trajectory_file_override=""
-for path_setting in SDU_APEX_MAP_YAML SDU_APEX_TRAJECTORY_FILE; do
-  path_value="${!path_setting:-}"
-  [[ -n "${path_value}" ]] || continue
-  if [[ ! -f "${path_value}" ]]; then
-    echo "${path_setting} does not name an existing file: ${path_value}" >&2
-    exit 1
-  fi
-  resolved_path="$(realpath -- "${path_value}")"
-  case "${resolved_path}" in
-    "${repo_root}"/*)
-      container_path="/workspace/src/${resolved_path#"${repo_root}"/}"
-      if [[ "${path_setting}" == SDU_APEX_TRAJECTORY_FILE ]]; then
-        trajectory_file_override="${container_path}"
-      else
-        map_yaml_override="${container_path}"
-      fi
-      ;;
-    *)
-      echo "${path_setting} must be inside the repository bind mount." >&2
-      exit 1
-      ;;
-  esac
-done
+resolve_mounted_file map_yaml_override "${SDU_APEX_MAP_YAML:-}" \
+  "SDU_APEX_MAP_YAML does not name an existing file: ${SDU_APEX_MAP_YAML:-}" \
+  'SDU_APEX_MAP_YAML must be inside the repository bind mount.'
+resolve_mounted_file trajectory_file_override "${SDU_APEX_TRAJECTORY_FILE:-}" \
+  "SDU_APEX_TRAJECTORY_FILE does not name an existing file: ${SDU_APEX_TRAJECTORY_FILE:-}" \
+  'SDU_APEX_TRAJECTORY_FILE must be inside the repository bind mount.'
 
 build_mounted_source=1
 if [[ "${AUTODRIVE_REBUILD:-1}" == "1" ]]; then
