@@ -11,6 +11,9 @@ log-*
 .pytest_cache
 artifacts
 live_runs
+# Host outputs are not runtime image inputs.
+bags
+practice-native-*
 # Host workflows are used from the checkout or a /workspace/src bind mount.
 simulation
 docker/competition
