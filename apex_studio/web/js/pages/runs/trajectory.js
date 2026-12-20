@@ -28,7 +28,6 @@ function playback(data, layers, map, line, signal) {
       Math.hypot(data.x[i] - data.x[indices[j - 1]], data.y[i] - data.y[indices[j - 1]]) > 3)),
   });
   const full = geometry(all);
-  const origin = line && compatible ? { x: line.x[0], y: line.y[0], kind: 'start', label: 'Start / finish' } : null;
   const view = mapView({ map: compatible ? map : null, layers: [...baseLayers, full], signal,
     title: 'Trajectory replay', cropToTrack: true });
   const readout = h('div');
@@ -44,7 +43,7 @@ function playback(data, layers, map, line, signal) {
     const { x, y, yaw, t_s, lap, speed: vehicleSpeed, metrics: values } = data;
     scrub.value = i;
     scrub.setAttribute('aria-valuetext', withUnit(t_s[n], 'seconds'));
-    view.setMarkers([origin, { x: x[n], y: y[n], yaw: yaw[n], kind: 'car' }].filter(Boolean));
+    view.setMarkers([{ x: x[n], y: y[n], yaw: yaw[n], kind: 'car' }]);
     readout.replaceChildren(facts([
       ['Recorder time', withUnit(t_s[n], 's')], ['Lap', lap[n] || '—'],
       ['Speed', withUnit(vehicleSpeed[n], 'm/s', 2)], ['Target', withUnit(values?.target_u_mps?.[n], 'm/s', 2)],
@@ -114,7 +113,8 @@ function playback(data, layers, map, line, signal) {
       } else return;
       event.preventDefault();
     },
-  }, view.el, controls, card({ title: 'Replay sample', body: readout }),
+  }, view.el, controls, !line ? h('p', { class: 'secondary' }, 'Recorded raceline unavailable. Showing the driving path only.') : null,
+  card({ title: 'Replay sample', body: readout }),
   !compatible && line ? mapView({ map, layers, signal, title: 'Reference raceline' }).el : null);
   return { el, update };
 }

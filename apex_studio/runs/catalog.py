@@ -42,6 +42,12 @@ def _mapping(value: Any) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def recorded_reference_sha(manifest: dict) -> str | None:
+    trajectory = _mapping(_mapping(manifest.get("runtime")).get("trajectory"))
+    value = trajectory.get("sha256") or manifest.get("trajectory_sha256")
+    return value if isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) else None
+
+
 def _dict_list(value: Any) -> list[dict]:
     return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
 
@@ -434,6 +440,7 @@ class Runs:
                       + bag.get("size_bytes", 0))
         if detail:
             record["recorded_map"] = self.recorded_map(manifest)
+            record["reference"]["recorded_sha256"] = recorded_reference_sha(manifest)
             if run.source == "imported" and bag and bag["duration_s"] is None:
                 try:
                     details = self.bag(run)

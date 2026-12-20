@@ -146,7 +146,7 @@ function progressHeat(run, signal) {
       mapLayer.breakAt = mapLayer.values.map((value) => !Number.isFinite(value));
     }
     panel.replaceChildren(bars.el, line ? mapView({ map, signal: scope, title: 'Progress bins on reference',
-      cropToTrack: true, layers: [mapLayer] }).el : card({ body: unavailable('Reference unavailable', 'A raceline is required to locate the progress bins.') }));
+      cropToTrack: true, layers: [mapLayer] }).el : card({ body: unavailable('Reference unavailable', 'The raceline used in this run is required to locate the progress bins.') }));
   }
   const el = h('div', { class: 'run-stack' }, h('div', { class: 'run-toolbar surface' },
     selectField('Progress-bin metric', Object.entries(heatMetrics).map(([key, [label]]) => [key, label]),

@@ -10,7 +10,7 @@ from apex_studio.core.paths import ApiError, read_bounded
 from apex_studio.core.telemetry import columns
 from apex_studio.maps.catalog import MAX_CSV, parse_raceline
 from apex_studio.runs import bags
-from apex_studio.runs.catalog import GROUND_TRUTH_TOPIC, _mapping
+from apex_studio.runs.catalog import GROUND_TRUTH_TOPIC, _mapping, recorded_reference_sha
 
 ESTIMATE = '/current_map_pose'
 TRUTH = GROUND_TRUTH_TOPIC
@@ -72,10 +72,8 @@ def _path(raw, topic, epoch, transform=None, source=None):
 
 
 def _reference(runs, manifest):
-    runtime = _mapping(manifest.get('runtime'))
-    original = _mapping(runtime.get('trajectory'))
-    sha = original.get('sha256') or manifest.get('trajectory_sha256')
-    if not isinstance(sha, str) or len(sha) != 64:
+    sha = recorded_reference_sha(manifest)
+    if sha is None:
         return None, None, 'This recording does not identify its run raceline by SHA-256.'
     try:
         record, path = runs.reference(manifest)

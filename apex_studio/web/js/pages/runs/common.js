@@ -72,9 +72,9 @@ export function facts(rows) {
 }
 
 export async function referenceData(run, signal) {
-  const id = run.reference.id;
-  const line = id ? await api.get(`/api/racelines/${encodeURIComponent(id)}`, { signal }).catch(() => null) : null;
-  return { map: run.recorded_map, line };
+  const { id, recorded_sha256: expected } = run.reference;
+  const line = id && expected ? await api.get(`/api/racelines/${encodeURIComponent(id)}`, { signal }).catch(() => null) : null;
+  return { map: run.recorded_map, line: line?.sha256 === expected && expected ? line : null };
 }
 
 export function referenceLayer(line, values = line.v, unit = 'm/s', name = 'Reference speed') {

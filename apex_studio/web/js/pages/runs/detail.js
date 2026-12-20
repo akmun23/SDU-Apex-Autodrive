@@ -101,7 +101,7 @@ export default function runDetail({ params, signal, navigate, setTitle }) {
               onclick: analyze }) : null,
             run.analysis.report ? h('a', { class: 'button button-secondary button-small', download: 'mpc_run_report.json',
               href: runApi(run.id, '/report') }, 'Download report JSON') : null,
-            run.reference.id ? link('Open reference in Maps', `#/maps/${encodeURIComponent(run.reference.map_id ?? run.track ?? '')}?lines=${encodeURIComponent(run.reference.id)}`) : null)),
+            run.reference.id && run.reference.recorded_sha256 ? link('Find in current raceline catalog', `#/maps/${encodeURIComponent(run.reference.map_id ?? run.track ?? '')}?lines=${encodeURIComponent(run.reference.id)}`) : null)),
         h('div', { class: 'run-meta' }, outcomeBadge(run.outcome.kind),
           badge(run.track ? trackName(run.track) : run.source === 'imported' ? 'Imported' : 'Track unknown'),
           h('time', { datetime: started, title: 'Started' }, dateTime(started)),

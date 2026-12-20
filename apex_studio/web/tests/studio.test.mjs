@@ -388,3 +388,22 @@ test('optimizer separates verified improvements, active work and newest attempt'
   assert.deepEqual(workStatus({ ...run, log_limited: true }), []);
   assert.match(workStatus({ ...run, phase: 'unknown' })[0], /^Last recorded/);
 });
+
+test('recorded reference geometry requires the run digest and keeps the map on mismatch', async (t) => {
+  const { referenceData } = await import('../js/pages/runs/common.js');
+  const recordedMap = { id: 'practice', version: 'pinned-map' };
+  const expected = 'a'.repeat(64), replacement = 'b'.repeat(64);
+  const reference = { id: 'practice', sha256: expected };
+  const run = { reference, recorded_map: recordedMap };
+  const line = { id: 'practice', sha256: replacement, x: [1, 2] };
+  const request = t.mock.method(globalThis, 'fetch', async (path) => {
+    assert.equal(path, '/api/racelines/practice');
+    return Response.json(line);
+  });
+  assert.deepEqual(await referenceData(run), { map: recordedMap, line: null });
+  assert.equal(request.mock.callCount(), 0); // Catalog SHA is not recording evidence.
+  reference.recorded_sha256 = expected;
+  assert.deepEqual(await referenceData(run), { map: recordedMap, line: null });
+  line.sha256 = expected;
+  assert.deepEqual(await referenceData(run), { map: recordedMap, line });
+});

@@ -70,7 +70,7 @@ export function overview(run, signal) {
   const progress = run.fault?.progress_m;
   const addMap = Number.isFinite(progress) && run.reference.id;
   const pendingMap = addMap ? loadInto(mapHost, referenceData(run, signal), ({ map, line }) => {
-    if (!line) return unavailable('Reference unavailable', 'A raceline is required to locate the failure.');
+    if (!line) return unavailable('Reference unavailable', 'The raceline used in this run is required to locate the failure.');
     const at = nearestIndex(line.s, ((progress % line.length_m) + line.length_m) % line.length_m);
     return mapView({ map, signal, layers: [referenceLayer(line)],
       markers: [{ x: line.x[at], y: line.y[at], kind: 'failure', label: 'Failure' }] }).el;

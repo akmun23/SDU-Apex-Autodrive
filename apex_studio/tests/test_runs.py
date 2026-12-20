@@ -340,7 +340,9 @@ def test_recording_and_replay_map_is_pinned_to_both_sealed_assets(app, tmp_path)
 
     path = "runs/finished"
     analysis = get(app, path + "/recording-analysis")
-    current = get(app, path)["recorded_map"]
+    detail = get(app, path)
+    assert detail["reference"]["recorded_sha256"] == analysis["reference"]["sha256"]
+    current = detail["recorded_map"]
     assert current == analysis["map"] and current["id"] == "practice"
     assert analysis["ground_truth"]["frame"] == "world"
     assert [current["width_px"], current["height_px"]] == [105, 312]
@@ -371,3 +373,10 @@ def test_recording_and_replay_map_is_pinned_to_both_sealed_assets(app, tmp_path)
     updated = get(app, path + "/recording-analysis")
     assert updated["map"] is None and updated["estimate"] == analysis["estimate"]
     assert updated["tracking"] == analysis["tracking"]
+
+    # A legacy path can resolve in the catalog without authenticating an overlay.
+    original["runtime"]["trajectory"].pop("sha256")
+    original.pop("trajectory_sha256", None)
+    manifest.write_text(json.dumps(original))
+    assert get(app, path)["reference"]["recorded_sha256"] is None
+    assert get(app, path + "/recording-analysis")["reference"] is None
