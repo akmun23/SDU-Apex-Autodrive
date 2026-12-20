@@ -64,7 +64,8 @@ python3 f1tenth_mpc/util/bench_cases.py build/f1tenth_mpc/mpc_sqp_bench "$(dirna
 Keep inputs and CPU placement identical for comparisons. `MPC_OVERRIDE` applies
 comma-separated weight and margin overrides, and `MPC_THREADS` sets the Jacobian
 worker count. Use `--compare` or `--quality` with a saved baseline to compare
-timing or solution quality. For QP parity, install `osqp==1.0.4` and run
+timing or solution quality. The saved baseline must contain exactly the same
+case names. For QP parity, install `osqp==1.0.4` and run
 `python3 f1tenth_mpc/util/check_qp_reference.py --solver build/f1tenth_mpc/mpc_qp_check`.
 
 ### Competition disturbance bench

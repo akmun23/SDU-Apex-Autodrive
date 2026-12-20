@@ -134,7 +134,7 @@ class Optimizer:
             if key != ident:
                 continue
             if sha is not None:
-                rows = OptimizerObserver(self.workspace, folder).snapshot()["witnesses"]
+                rows = OptimizerObserver(self.workspace, folder).snapshot(witness_name=name)["witnesses"]
                 if not any(r["verified"] and r["witness"] == name and r["witness_sha"] == sha for r in rows):
                     break
             try:

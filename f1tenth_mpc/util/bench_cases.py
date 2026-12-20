@@ -15,6 +15,7 @@ import argparse
 import concurrent.futures
 import glob
 import json
+import math
 import os
 import queue
 import random
@@ -199,9 +200,12 @@ def run_case(bench, case, iterations, cpus):
 
 def fingerprint(result):
     history = result.get("history", [])
+    controls = result["controls"]
+    if not controls or any(not isinstance(pair, list) or len(pair) != 2 for pair in controls):
+        raise ValueError("solver did not return steering/throttle pairs")
     return {
         "final_cost": result["final_cost"],
-        "controls": [value for pair in result["controls"] for value in pair],
+        "controls": [value for pair in controls for value in pair],
         "iterations": [[h["cost_before"], h["cost_trial"], h["radius"], h["predicted"], h["actual"]]
                        for h in history],
         "model_error": [abs(1. - h["actual"] / h["predicted"]) for h in history
@@ -209,14 +213,33 @@ def fingerprint(result):
     }
 
 
+def finite_numbers(values):
+    return all(type(value) in (int, float) and math.isfinite(value) for value in values)
+
+
+def max_vector_difference(a, b):
+    if not a or len(a) != len(b) or not finite_numbers((*a, *b)):
+        return math.inf
+    differences = [abs(x - y) for x, y in zip(a, b)]
+    return max(differences) if finite_numbers(differences) else math.inf
+
+
 def max_difference(a, b):
-    worst = abs(a["final_cost"] - b["final_cost"])
-    worst = max([worst] + [abs(x - y) for x, y in zip(a["controls"], b["controls"])])
-    if len(a["iterations"]) != len(b["iterations"]):
-        return float("inf")
-    for row_a, row_b in zip(a["iterations"], b["iterations"]):
-        worst = max([worst] + [abs(x - y) for x, y in zip(row_a, row_b)])
-    return worst
+    if not a["iterations"] or len(a["iterations"]) != len(b["iterations"]):
+        return math.inf
+    return max(max_vector_difference([a["final_cost"]], [b["final_cost"]]),
+               max_vector_difference(a["controls"], b["controls"]),
+               *(max_vector_difference(x, y) for x, y in zip(a["iterations"], b["iterations"])))
+
+
+def comparison_baseline(parser, path, names):
+    if path is None:
+        return None
+    with open(path) as source:
+        baseline = json.load(source)
+    if not isinstance(baseline, dict) or set(baseline) != set(names):
+        parser.error(f"{path}: baseline must contain exactly the benchmarked case names")
+    return baseline
 
 
 def main():
@@ -248,6 +271,11 @@ def main():
     if args.drive:
         return drive_study(args, cpus)
     cases = sorted(glob.glob(os.path.join(args.cases, "*.case")))
+    if not cases or args.iterations < 1 or args.repeats < 1:
+        parser.error("benchmark requires .case files, positive iterations and positive repeats")
+    names = [os.path.basename(case) for case in cases]
+    compare = comparison_baseline(parser, args.compare, names)
+    quality = comparison_baseline(parser, args.quality, names)
     first = {p: [] for p in PHASES}
     later = {p: [] for p in PHASES}
     prints = {}
@@ -256,9 +284,11 @@ def main():
         per_later = {p: [] for p in PHASES}
         for repeat in range(args.repeats):
             result = run_case(args.bench, case, args.iterations, cpus)
+            history = result.get("history")
+            if not history:
+                parser.error(f"{case}: solver returned no iterations")
             if repeat == 0:
                 prints[os.path.basename(case)] = fingerprint(result)
-            history = result["history"]
             for phase in PHASES:
                 per_first[phase].append(history[0][phase])
                 if len(history) > 1:
@@ -270,24 +300,24 @@ def main():
     print(f"{len(cases)} cases, {args.repeats} repeats, {args.iterations} iterations")
     print(f"{'phase (mean of case medians, ms)':36s} first iteration   later iterations")
     for phase in PHASES:
-        print(f"{phase:36s} {statistics.mean(first[phase]):14.3f}   {statistics.mean(later[phase]):14.3f}")
+        later_mean = f"{statistics.mean(later[phase]):.3f}" if later[phase] else "n/a"
+        print(f"{phase:36s} {statistics.mean(first[phase]):14.3f}   {later_mean:>14s}")
     if args.save:
-        json.dump(prints, open(args.save, "w"))
-    if args.quality:
-        golden = json.load(open(args.quality))
-        names = [n for n in prints if n in golden]
-        relative = [(prints[n]["final_cost"] - golden[n]["final_cost"]) / abs(golden[n]["final_cost"])
-                    for n in names]
-        control = max(max(abs(x - y) for x, y in zip(prints[n]["controls"], golden[n]["controls"]))
-                      for n in names)
-        error = statistics.mean(e for n in names for e in prints[n]["model_error"])
-        base = statistics.mean(e for n in names for e in golden[n]["model_error"])
+        with open(args.save, "w") as output:
+            json.dump(prints, output)
+    if quality is not None:
+        control = max(max_vector_difference(prints[n]["controls"], quality[n]["controls"]) for n in names)
+        costs = ((prints[n]["final_cost"], quality[n]["final_cost"]) for n in names)
+        relative = [(a - b) / abs(b) if b and finite_numbers((a, b)) else math.inf for a, b in costs]
+        errors, base_errors = ([e for n in names for e in fp[n]["model_error"]] for fp in (prints, quality))
+        if not finite_numbers((control, *relative, *errors, *base_errors)):
+            parser.error("--quality requires matching finite control vectors, finite model errors and finite relative costs")
+        error, base = (f"{statistics.mean(e):.4f}" if e else "n/a" for e in (errors, base_errors))
         print(f"final cost vs {args.quality}: mean {statistics.mean(relative):+.3e}, "
               f"worst {max(relative):+.3e}, best {min(relative):+.3e}; largest control difference "
-              f"{control:.3e}; mean model error {error:.4f} (saved {base:.4f})")
-    if args.compare:
-        golden = json.load(open(args.compare))
-        worst = max(max_difference(prints[name], golden[name]) for name in prints if name in golden)
+              f"{control:.3e}; mean model error {error} (saved {base})")
+    if compare is not None:
+        worst = max(max_difference(prints[name], compare[name]) for name in names)
         print(f"largest absolute difference to {args.compare}: {worst:.3e}")
         if worst != 0:
             sys.exit(1)

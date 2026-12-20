@@ -160,7 +160,7 @@ class OptimizerObserver:
             self.digests[name] = key, digest
             return digest
 
-    def snapshot(self, job=None, metadata=None):
+    def snapshot(self, job=None, metadata=None, *, witness_name=None):
         metadata = metadata or {}
         self._poll()
         summary = receipt(self.workspace, self.folder / "run-summary.json")
@@ -203,6 +203,10 @@ class OptimizerObserver:
             names = self._files()
         except (ApiError, OSError):
             names = []
+        if witness_name is not None:
+            # One archive's digest cannot affect another's verification.
+            # Keep the same bounded directory admission and log checks.
+            names = [name for name in names if name == witness_name]
         self.digests = {name: self.digests[name] for name in names if name in self.digests}
         files = {}
         for name in names:
