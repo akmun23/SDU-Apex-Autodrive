@@ -164,5 +164,8 @@ Build on the controller host. To select a different pair, set
 when running the build command; both paths are relative to Planning. In another
 terminal, `docker/competition/record_competition_mcap.sh` records to `bags/`. For a desktop tuning session, build the image and run
 `simulation/tuning/launch_competition_mpc_tuner.sh`; keep the car stopped when
-applying new weights. [Transport tools](../simulation/transport/) compare
-graphical and batchmode packet timing without mixing their lap results.
+applying new weights. For a graphical-only transport diagnostic, run
+`simulation/transport/capture_unity_transport.sh LABEL [SECONDS]`, then press
+**Connect** in Unity. It writes the bag, packet timing and host load under
+`live_runs/gui_experiments/`. Use the normal Studio trial and replay workflow
+for batchmode; similar packet timing does not establish equivalent driving behavior.
