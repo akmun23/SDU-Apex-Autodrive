@@ -81,7 +81,8 @@ for benchmark exports, state gaps and the estimator gate. The committed
 [lap-time data](data/lap_times.csv) are historical evidence, not regression
 thresholds. For example, the ICRA witness was 8.583 s in the model; the Unity
 trial completed ten scored laps at 8.596–8.650 s (86.24 s total), without
-collision.
+collision. The archived closed-loop CSVs come from `sweep_final_config_2`
+(Competition) and `sweep_pracfinal_config_0` (Practice).
 
 ## Map and prepare a track
 
