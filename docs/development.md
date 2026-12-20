@@ -80,9 +80,12 @@ weights on [Unity trials](workflows.md#run-a-closed-loop-trial).
 ## State-error replay
 
 For frozen odometry comparisons, build `unity_source_plant_eval`
-and use [compare_mpc_state_to_recorded_truth.py](../apex_studio/analysis/compare_mpc_state_to_recorded_truth.py) with the
-reference, map, fitted world-to-map transform and plant library. For the IROS estimator gate, run two separate 11-lap batch trials, then score
-ten flying laps each. Export `RUN/analysis` before scoring:
+and use [compare_mpc_state_to_recorded_truth.py](../apex_studio/analysis/compare_mpc_state_to_recorded_truth.py)
+with the reference, map, fitted world-to-map transform and plant library.
+Analyze the run in Studio or use `summarize_trial.py RUN --keep-export RUN/analysis`.
+The scorer reuses either complete report/diagnostics pair, preferring the
+explicit export when both exist. For the IROS estimator gate, score the ten
+flying laps from each of two separate 11-lap batch trials:
 
 ```bash
 python3 apex_studio/analysis/compare_mpc_state_to_recorded_truth.py RUN1 RUN2 \

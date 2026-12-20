@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import shlex
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 import shutil
 from types import SimpleNamespace
@@ -191,3 +193,46 @@ def test_sqlite_state_gap_inspector_accepts_studio_export_with_empty_topic(tmp_p
     topics = analyze(tmp_path)["state_topics"]
     assert topics["/odom"]["last_stamp_ns"] == 10**9
     assert topics["/amcl_pose"] == dict(last_receipt_ns=None, last_stamp_ns=None, receipt_gap_ms=None)
+
+
+
+def test_clearance_gate_reuses_complete_studio_analysis(tmp_path):
+    run = tmp_path / "run"
+    export = run / "analysis"
+    export.mkdir(parents=True)
+    report = export / "report.json"
+    diagnostics = export / "diag.jsonl"
+    report.write_text(json.dumps({
+        "per_official_lap_tracking": [{"bag_receipt_end_s": t} for t in range(1, 12)],
+        "summary": {"recorded_lap_times_s": [7.0] * 11},
+    }))
+    diagnostics.write_text("".join(json.dumps({
+        "bag_receipt_epoch_s": lap + 0.5,
+        "payload": {"progress_m": 38.95 + 17.5, "solver": {
+            "physical_minimum_corner_clearance_m": 0.065,
+            "desired_clearance_reserve_satisfied": True,
+        }},
+    }) + "\n" for lap in range(1, 11)))
+    output = tmp_path / "gate.json"
+    command = [sys.executable, str(REPO / "apex_studio/analysis/compare_mpc_state_to_recorded_truth.py"),
+               str(run), "--trajectory", str(REPO / "f1tenth_planning/trajectories/competition/raceline.csv"),
+               "--hairpin-gate", "--output", str(output)]
+
+    subprocess.run(command, cwd=tmp_path, check=True, capture_output=True)
+    expected = output.read_bytes()
+    assert json.loads(expected)["runs"][0]["passed"]
+
+    report.rename(run / "mpc_run_report.json")
+    studio_diagnostics = diagnostics.rename(run / "mpc_cycle_detail_diagnostics.jsonl")
+    report.write_text("{")  # An incomplete explicit pair is not selected.
+    subprocess.run(command, cwd=tmp_path, check=True, capture_output=True)
+    assert output.read_bytes() == expected
+
+    shutil.copyfile(studio_diagnostics, diagnostics)
+    result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode != 0 and "JSONDecodeError" in result.stderr
+
+    report.unlink()
+    studio_diagnostics.unlink()
+    result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode != 0 and "no complete report and diagnostics pair" in result.stderr
