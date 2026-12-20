@@ -15,6 +15,9 @@ const stateLabels = { preparing: 'Preparing', building: 'Building', starting: 'S
   finishing: 'Finishing', done: 'Complete', failed: 'Failed', stopped: 'Stopped' };
 const stateTones = { preparing: 'info', building: 'info', starting: 'info', driving: 'info', finishing: 'info',
   done: 'ok', failed: 'bad', stopped: 'warn' };
+const OPTIONAL_ERRORS = new Set(['invalid_run_id', 'run_exists', 'unknown_overlay', 'invalid_wall_timeout_s',
+  'invalid_horizon', 'invalid_sensor_delay', 'invalid_sensor_delay_ms', 'invalid_sensor_min_age_ms',
+  'invalid_actuator_delay_ms', 'invalid_native_tuning', 'invalid_lto', 'invalid_cpu_isolation']);
 const analysisText = { queued: 'Analysis queued…', running: 'Analysis running…', succeeded: 'Analysis ready.',
   failed: 'Analysis failed — see the run logs.', stopped: 'Analysis stopped.' };
 
@@ -41,7 +44,7 @@ function stageList() {
 }
 
 function liveSession({ reference, root, onDismiss, onStop }) {
-  let current = null, base = 0, baseAt = 0, logName = 'watcher', ticker;
+  let current = null, base = 0, baseAt = 0, logName = 'watcher', ticker, resultKey;
   const stages = stageList();
   const title = h('h2', { class: 'section-title' }, 'Live session');
   const runLabel = h('span', { class: 'mono sim-run-id' });
@@ -60,7 +63,8 @@ function liveSession({ reference, root, onDismiss, onStop }) {
     stages.el,
     h('div', { class: 'sim-progress' }, h('div', { class: 'sim-counter', role: 'status' }, lapCount, lapTotal), chips),
     result,
-    h('div', { class: 'sim-logs' }, logTabs, output));
+    h('details', { class: 'sim-log-details' }, h('summary', null, 'Trial logs'),
+      h('div', { class: 'sim-logs' }, logTabs, output)));
 
   function confirmStop() {
     const feedback = h('p', { class: 'dialog-error', role: 'alert', hidden: true });
@@ -77,7 +81,7 @@ function liveSession({ reference, root, onDismiss, onStop }) {
       }
     } });
     const dialog = modal({ title: 'Stop this trial?', body: [h('p', null,
-      'The controller, simulator and recorder containers are stopped. The partial recording is kept in Runs.'), feedback],
+      'The controller, simulator and recorder containers are stopped. Any partial recording is kept.'), feedback],
     actions: [cancel, submit], onClose: (event) => event.currentTarget.remove() });
     root.append(dialog);
     dialog.showModal();
@@ -94,15 +98,25 @@ function liveSession({ reference, root, onDismiss, onStop }) {
     const stopped = live.state === 'stopped';
     const analysis = live.analysis ? analysisText[live.analysis.state] : null;
     const reason = live.outcome?.text && live.outcome.kind !== 'complete' ? live.outcome.text : '';
-    result.replaceChildren(
+    const key = JSON.stringify([live.state, live.outcome, live.analysis, live.run_available, live.recording_available]);
+    if (key === resultKey) return;
+    resultKey = key;
+    result.replaceChildren(...[
       h('div', { class: 'sim-result-head' }, stopped || live.state === 'done' ? null : outcomeBadge(live.outcome?.kind ?? 'incomplete'),
-        h('span', null, stopped ? 'The trial was stopped; the partial recording is kept.'
+        h('span', null, stopped ? 'The trial was stopped.'
           : live.state === 'done' ? 'The trial reached its lap limit.' : reason || 'The trial ended before it finished.')),
       analysis ? h('p', { class: 'sim-analysis', 'data-state': live.analysis.state },
         live.analysis.state === 'running' || live.analysis.state === 'queued' ? h('span', { class: 'sim-spinner', 'aria-hidden': 'true' }) : null,
-        analysis) : h('p', { class: 'secondary' }, 'The final lap time and all telemetry appear in the run report.'),
-      h('div', { class: 'sim-result-actions' }, link('Open run', runHref(live.run_id), 'primary'),
-        button({ label: 'Start another', onclick: onDismiss })));
+        analysis) : null,
+      !live.recording_available ? h('p', { class: 'secondary' }, 'No recording is available for this trial.') : null,
+      h('div', { class: 'sim-result-actions' },
+        live.recording_available ? link('Replay recording', runHref(live.run_id, 'trajectory'), 'primary') : null,
+        live.recording_available ? link('Inspect bag', runHref(live.run_id, 'bag')) : null,
+        live.run_available ? link('Run summary', runHref(live.run_id)) : null,
+        !live.recording_available || live.state === 'failed'
+          ? link('View job log', `#/jobs/${encodeURIComponent(live.job_id)}`, live.recording_available ? 'secondary' : 'primary') : null,
+        button({ label: 'Set up another trial', size: 'small', onclick: onDismiss })),
+    ].filter(Boolean));
     result.hidden = false;
   }
 
@@ -131,8 +145,10 @@ function liveSession({ reference, root, onDismiss, onStop }) {
       h('strong', null, `Lap ${lap.lap}`), h('span', { class: 'mono' }, `${fixed(lap.time)} s`),
       lap.warmup ? h('small', null, 'warm-up') : lap.delta == null ? null : h('small', { class: 'mono', dataset: { tone: deltaTone(lap.delta) } },
         `${delta(lap.delta)} s`))));
-      if (live.active) result.hidden = true;
-      else showResult(live);
+      if (live.active) {
+        result.hidden = true;
+        resultKey = null;
+      } else showResult(live);
       showLog();
     },
     destroy: () => clearInterval(ticker),
@@ -140,38 +156,46 @@ function liveSession({ reference, root, onDismiss, onStop }) {
 }
 
 export default function sim({ query, signal, setTitle }) {
-  setTitle('Simulator');
+  setTitle('Run Unity');
   const form = { track: 'practice', laps: 6, raceline: '', overlay: '', runId: '', timeout: 240, native: false, lto: false,
     horizon: 30, isolation: true, sensorDelay: 0, sensorAge: 0, actuatorDelay: 0 };
   const state = { options: null, live: { active: false, job_id: null }, planError: '', dismissed: sessionStorage.getItem(DISMISSED) };
-  let optionsToken = 0, planToken = 0, planTimer, pollTimer, session, config = null, starting = false;
+  let optionsToken = 0, planToken = 0, planTimer, pollTimer, session, config = null;
+  let starting = false, checking = true, planning = true, appliedInitialLink = false;
   const configHost = h('div', null, skeleton({ lines: 8, label: 'Loading trial options' }));
-  const sideHost = h('div', { class: 'sim-side' }, skeleton({ lines: 6, label: 'Checking the host' }));
+  const sessionHost = h('div', { hidden: true });
+  const readiness = h('div', null, skeleton({ lines: 6, label: 'Checking the host' }));
+  const recheck = button({ label: 'Re-check', icon: 'refresh', size: 'small',
+    onclick: () => { if (!checking) loadOptions(true); } });
+  const sideHost = h('div', { class: 'sim-side' }, sessionHost,
+    card({ title: 'Ready to run?', actions: recheck, body: readiness }));
+  const layout = h('div', { class: 'sim-layout' }, configHost, sideHost);
   const root = h('div', { class: 'sim-page' },
-    h('header', { class: 'page-heading' }, h('h1', null, 'Simulator'),
-      h('p', { class: 'secondary' }, 'Run the controller against Unity in batchmode. The trial drives itself, records a bag and opens in Runs.')),
-    h('p', { class: 'sim-banner' }, icon('power', 16),
-      h('span', null, 'The simulator always runs in batchmode (no graphics). Trials require the ', h('code', null, 'performance'), ' power profile.')),
-    h('div', { class: 'sim-layout' }, configHost, sideHost));
+    h('header', { class: 'page-heading' }, h('h1', null, 'Run Unity'),
+      h('p', { class: 'secondary' }, 'Choose a track, raceline and laps. Unity runs without a window and saves the recording automatically.')),
+    layout);
 
   const reference = () => state.options?.tracks.find(({ id }) => id === form.track)?.reference_lap_s ?? null;
 
   async function loadOptions(refresh = false) {
     const token = ++optionsToken;
+    checking = true;
+    config?.syncStart();
+    renderReadiness();
     try {
       const options = await api.get(`/api/sim/options?track=${form.track}${refresh ? '&refresh=1' : ''}`, { signal });
       if (token !== optionsToken || signal.aborted) return;
-      const first = !state.options;
       state.options = options;
-      if (first) {
+      if (!appliedInitialLink) {
+        appliedInitialLink = true;
         const wanted = options.racelines.find(({ id }) => id === query.get('raceline'));
+        if (options.overlays.some(({ id }) => id === query.get('overlay'))) form.overlay = query.get('overlay');
         if (wanted?.map_id && wanted.map_id !== form.track && options.tracks.some(({ id }) => id === wanted.map_id)) {
           form.track = wanted.map_id;
           form.raceline = wanted.id;
           return loadOptions();
         }
         if (wanted) form.raceline = wanted.id;
-        if (options.overlays.some(({ id }) => id === query.get('overlay'))) form.overlay = query.get('overlay');
       }
       if (!trackRacelines(options, form.track).some(({ id }) => id === form.raceline)) {
         form.raceline = options.racelines.find(({ id }) => id === form.track)?.id ?? '';
@@ -185,15 +209,26 @@ export default function sim({ query, signal, setTitle }) {
       schedulePlan();
     } catch (error) {
       if (token === optionsToken && !signal.aborted) {
-        configHost.replaceChildren(card({ title: 'Simulator unavailable', body: h('p', { class: 'secondary' }, error.message) }));
+        state.options = null;
+        config = null;
+        configHost.replaceChildren(card({ title: 'Trial setup unavailable',
+          body: h('p', { class: 'secondary' }, error.message) }));
+      }
+    } finally {
+      if (token === optionsToken && !signal.aborted) {
+        checking = false;
+        config?.syncStart();
+        renderReadiness();
       }
     }
   }
 
   function schedulePlan() {
     clearTimeout(planTimer);
+    const token = ++planToken;
+    planning = true;
+    config?.syncStart();
     planTimer = setTimeout(async () => {
-      const token = ++planToken;
       try {
         const plan = await api.post('/api/sim/plan', requestBody(form));
         if (token !== planToken || signal.aborted) return;
@@ -202,15 +237,15 @@ export default function sim({ query, signal, setTitle }) {
       } catch (error) {
         if (token !== planToken || signal.aborted) return;
         state.planError = error.message;
-        config?.showPlan(null);
+        config?.showPlan(null, OPTIONAL_ERRORS.has(error.code));
       }
+      planning = false;
       config?.syncStart();
     }, 200);
   }
 
   function update(change) {
     Object.assign(form, change);
-    config?.syncStart();
     schedulePlan();
   }
 
@@ -231,6 +266,11 @@ export default function sim({ query, signal, setTitle }) {
           if (form.track === track.id) return;
           form.track = track.id;
           form.raceline = '';
+          ++planToken;
+          clearTimeout(planTimer);
+          // Keep the new track selection visible while its own checks load.
+          tiles.forEach((tile) => tile.setAttribute('aria-checked', String(tile.dataset.track === form.track)));
+          racelineSelect.replaceChildren(h('p', { class: 'secondary' }, 'Loading racelines…'));
           loadOptions();
         },
       }, shape, h('span', { class: 'sim-track-copy' }, h('strong', null, track.label),
@@ -255,7 +295,7 @@ export default function sim({ query, signal, setTitle }) {
     const plan = h('pre', { class: 'sim-plan-text mono' });
     const planNotes = h('div', { class: 'sim-plan-notes' });
     const reason = h('p', { class: 'sim-block', role: 'status' });
-    const start = button({ label: 'Start batch trial', icon: 'play', variant: 'primary', onclick: () => startTrial() });
+    const start = button({ label: 'Start trial', icon: 'play', variant: 'primary', onclick: () => startTrial() });
     const latencyWarning = h('p', { class: 'sim-warning', hidden: true }, icon('warning', 15),
       'Injected delays make this run incomparable with standard runs.');
     const syncLatency = () => { latencyWarning.hidden = ![form.sensorDelay, form.sensorAge, form.actuatorDelay].some((value) => value > 0); };
@@ -267,8 +307,28 @@ export default function sim({ query, signal, setTitle }) {
       lapsNote.textContent = Number.isInteger(form.laps) && form.laps >= LAPS.min
         ? `Lap 1 is the warm-up lap, so ${form.laps - 1} ${form.laps === 2 ? 'lap is' : 'laps are'} scored.` : `Choose ${LAPS.min} to ${LAPS.max} laps.`;
     }
+    const optionalLabel = h('span');
+    const optional = h('details', { class: 'sim-advanced', open: Boolean(form.overlay) },
+      h('summary', null, 'Optional settings', optionalLabel),
+      h('div', { class: 'sim-grid' },
+        field({ label: 'MPC overlay', input: overlaySelect, hint: h('span', null,
+          'Overrides for this run only. ', h('a', { class: 'table-link', href: '#/params' }, 'Edit parameters')) }),
+        field({ label: 'Run name', hint: 'Leave blank to name the recording automatically.', input: textInput({
+          placeholder: `${form.track}-YYYYMMDD-HHMMSS`, value: form.runId, maxlength: 64, 'aria-label': 'Run name',
+          oninput: (event) => update({ runId: event.target.value }) }) }),
+        numeric('Wall timeout (s)', 'timeout', { min: 60, max: 3600, step: 10 }, 'Supervisor limit for the whole trial.'),
+        numeric('Horizon (25 ms stages)', 'horizon', { min: 10, max: 80, step: 1 }, 'Compile-time MPC horizon.'),
+        toggle({ label: 'Native CPU tuning', checked: form.native, onChange: (native) => update({ native }) }),
+        toggle({ label: 'Link-time optimization', checked: form.lto, onChange: (lto) => update({ lto }) }),
+        toggle({ label: 'CPU isolation', checked: form.isolation, onChange: (isolation) => update({ isolation }) })),
+      h('h3', { class: 'sim-subhead' }, 'Development latency injection'),
+      h('div', { class: 'sim-grid' },
+        numeric('Sensor delay (ms)', 'sensorDelay', { min: 0, max: 75, step: 0.5 }),
+        numeric('Sensor minimum age (ms)', 'sensorAge', { min: 0, max: 75, step: 0.5 }, 'Use either delay or minimum age.'),
+        numeric('Actuator delay (ms)', 'actuatorDelay', { min: 0, max: 75, step: 0.5 })),
+      h('details', { class: 'sim-plan' }, h('summary', null, 'Command preview'), plan, planNotes));
     const el = card({
-      title: 'Configuration',
+      title: 'Trial setup',
       body: h('div', { class: 'sim-form' },
         h('div', { class: 'sim-section' }, h('span', { class: 'field-label' }, 'Track'),
           h('div', { class: 'sim-tracks', role: 'radiogroup', 'aria-label': 'Track' }, tiles)),
@@ -276,26 +336,10 @@ export default function sim({ query, signal, setTitle }) {
           h('div', { class: 'sim-laps-row' }, button({ label: 'Fewer laps', icon: 'minus', size: 'icon', variant: 'secondary', onclick: bump(-1) }),
             lapsInput, button({ label: 'More laps', icon: 'plus', size: 'icon', variant: 'secondary', onclick: bump(1) }),
             h('div', { class: 'filter-pills' }, presets)), lapsNote),
-        h('div', { class: 'sim-section sim-pair' },
-          field({ label: 'Raceline', input: racelineSelect, hint: 'Defaults to the track reference.' }),
-          field({ label: 'MPC overlay', input: overlaySelect, hint: h('span', null, 'Overrides for this run only. ', h('a', { class: 'table-link', href: '#/params' }, 'Edit parameters')) })),
-        field({ label: 'Run name', hint: 'Letters, digits, hyphens and underscores.', input: textInput({
-          placeholder: `${form.track}-YYYYMMDD-HHMMSS`, maxlength: 64, 'aria-label': 'Run name',
-          oninput: (event) => update({ runId: event.target.value }) }) }),
-        h('details', { class: 'sim-advanced' }, h('summary', null, 'Advanced'),
-          h('div', { class: 'sim-grid' },
-            numeric('Wall timeout (s)', 'timeout', { min: 60, max: 3600, step: 10 }, 'Supervisor limit for the whole trial.'),
-            numeric('Horizon (25 ms stages)', 'horizon', { min: 10, max: 80, step: 1 }, 'Compile-time MPC horizon.'),
-            toggle({ label: 'Native CPU tuning', checked: form.native, onChange: (native) => update({ native }) }),
-            toggle({ label: 'Link-time optimization', checked: form.lto, onChange: (lto) => update({ lto }) }),
-            toggle({ label: 'CPU isolation', checked: form.isolation, onChange: (isolation) => update({ isolation }) })),
-          h('h3', { class: 'sim-subhead' }, 'Development latency injection'),
-          h('div', { class: 'sim-grid' },
-            numeric('Sensor delay (ms)', 'sensorDelay', { min: 0, max: 75, step: 0.5 }),
-            numeric('Sensor minimum age (ms)', 'sensorAge', { min: 0, max: 75, step: 0.5 }, 'Use either delay or minimum age.'),
-            numeric('Actuator delay (ms)', 'actuatorDelay', { min: 0, max: 75, step: 0.5 })), latencyWarning),
-        h('details', { class: 'sim-plan' }, h('summary', null, 'Plan — exact command and environment'), plan, planNotes),
-        h('div', { class: 'sim-start' }, start, reason)),
+        field({ label: 'Raceline', input: racelineSelect, hint: 'The track reference is selected by default.' }),
+        latencyWarning,
+        h('div', { class: 'sim-start' }, start, reason),
+        optional),
     });
 
     return {
@@ -303,18 +347,25 @@ export default function sim({ query, signal, setTitle }) {
       refresh() {
         tiles.forEach((tile) => tile.setAttribute('aria-checked', String(tile.dataset.track === form.track)));
         const lines = racelineOptions(state.options, form.track, form.raceline);
-        racelineSelect.replaceChildren(select({ options: lines, value: form.raceline, 'aria-label': 'Raceline',
+        racelineSelect.replaceChildren(select({ options: lines.length ? lines : [{ value: '', label: 'Track default' }],
+          value: form.raceline, 'aria-label': 'Raceline',
           onchange: (event) => update({ raceline: event.target.value }) }));
+        const overlays = state.options.overlays.map((item) => ({
+          value: item.id, label: `${item.name} · ${item.keys.length} parameters`,
+        }));
+        if (form.overlay && !overlays.some(({ value }) => value === form.overlay)) {
+          overlays.push({ value: form.overlay, label: 'Selected overlay is unavailable' });
+        }
         overlaySelect.replaceChildren(select({ value: form.overlay, 'aria-label': 'MPC overlay',
-          options: [{ value: '', label: 'None — track defaults' }, ...state.options.overlays.map((item) => ({
-            value: item.id, label: `${item.name} · ${item.keys.length} parameters` }))],
-        onchange: (event) => update({ overlay: event.target.value }) }));
+          options: [{ value: '', label: 'None — track defaults' }, ...overlays],
+          onchange: (event) => update({ overlay: event.target.value }) }));
         el.querySelector('input[aria-label="Run name"]').placeholder = `${form.track}-YYYYMMDD-HHMMSS`;
         syncLaps();
         syncLatency();
         this.syncStart();
       },
-      showPlan(next) {
+      showPlan(next, revealSettings = false) {
+        if (revealSettings) optional.open = true;
         plan.textContent = next ? planText(next) : state.planError;
         planNotes.replaceChildren(...(next?.inputs ?? []).map(({ from, to }) => h('p', { class: 'secondary' }, `Copies ${from} to ${to}`)),
           ...(next?.warnings ?? []).map((text) => h('p', { class: 'sim-warning' }, icon('warning', 15), text)));
@@ -322,10 +373,16 @@ export default function sim({ query, signal, setTitle }) {
       syncStart() {
         const busy = state.live.active || starting;
         el.inert = busy;
-        const blocked = startBlock({ preflight: state.options?.preflight, planError: state.planError, active: busy });
+        const firstIssue = checking ? null : state.options?.preflight.checks.find(({ status }) => status !== 'ok');
+        const blocked = busy ? (starting ? 'Starting the trial…' : 'A trial is running.')
+          : checking ? 'Checking the selected track…' : planning ? 'Checking trial settings…'
+          : startBlock({ preflight: state.options?.preflight, planError: state.planError, active: false });
+        const overlay = state.options?.overlays.find(({ id }) => id === form.overlay);
+        optionalLabel.textContent = overlay ? ` · ${overlay.name} overlay` : '';
         start.disabled = Boolean(blocked);
-        reason.textContent = blocked ?? '';
-        reason.dataset.state = blocked ? 'blocked' : 'ready';
+        reason.textContent = firstIssue && !busy && !planning ? [blocked, firstIssue.hint].filter(Boolean).join(' ')
+          : blocked ?? 'Recording saves automatically.';
+        reason.dataset.state = blocked && !busy && !checking && !planning ? 'blocked' : 'ready';
       },
     };
   }
@@ -359,28 +416,35 @@ export default function sim({ query, signal, setTitle }) {
     state.dismissed = state.live.job_id;
     sessionStorage.setItem(DISMISSED, state.dismissed);
     renderSide();
+    configHost.querySelector('.sim-track[aria-checked="true"]')?.focus();
     loadOptions(true);
   }
 
   function renderSide() {
-    const { live, options } = state;
-    if (live.job_id && (live.active || live.job_id !== state.dismissed)) {
+    const { live } = state;
+    const visible = Boolean(live.job_id && (live.active || live.job_id !== state.dismissed));
+    layout.dataset.session = String(visible);
+    sessionHost.hidden = !visible;
+    if (visible) {
       if (session?.jobId() !== live.job_id) {
         session?.destroy();
         session = liveSession({ reference, root, onDismiss: dismiss, onStop: stopTrial });
-        sideHost.replaceChildren(session.el);
+        sessionHost.replaceChildren(session.el);
       }
       session.update(live);
-      return;
+    } else {
+      session?.destroy();
+      session = null;
+      sessionHost.replaceChildren();
     }
-    session?.destroy();
-    session = null;
-    if (!options) return;
-    sideHost.replaceChildren(card({
-      title: 'Pre-flight', subtitle: 'Checked before every trial. Nothing is changed on this machine.',
-      actions: button({ label: 'Re-check', icon: 'refresh', size: 'small', onclick: () => loadOptions(true) }),
-      body: checklist(options.preflight.checks),
-    }));
+  }
+
+  function renderReadiness() {
+    // Keep the focused Re-check control mounted while the results reload.
+    recheck.setAttribute('aria-disabled', String(checking));
+    readiness.replaceChildren(checking ? h('p', { class: 'secondary', role: 'status' }, 'Checking the selected track…')
+      : state.options ? checklist(state.options.preflight.checks)
+      : h('p', { class: 'secondary' }, 'Could not check trial setup. Select Re-check to try again.'));
   }
 
   async function poll() {

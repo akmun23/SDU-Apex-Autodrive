@@ -227,10 +227,10 @@ class Sim:
             check("topic_policy", "Runtime topic policy", policy_ok, policy,
                    "Fix the reported runtime input policy violation before running a trial.", fail=True),
             check("runs_dir", "Recordings folder", writable and recorded,
-                   "live_runs is writable and shown in Runs" if writable and recorded
+                   "live_runs is writable and shown in Recordings" if writable and recorded
                    else "Studio is not reading the folder that trials write to" if not recorded
                    else "live_runs is not writable",
-                   "Start Studio without --runs-dir so new trials appear in Runs.", fail=True),
+                   "Open Studio with ./apex (without --runs-dir) to show these trial recordings.", fail=True),
             check("disk", "Free disk space", free >= MIN_FREE_BYTES, f"{free / (1 << 30):.1f} GiB free",
                    "Free at least 5 GiB before recording a trial.", fail=True),
         ]
@@ -371,6 +371,16 @@ class Sim:
             index = FINISHING
         reason = outcome["text"] or (RUNNER_EXIT.get(job["exit_code"], "") if state == "failed" else "")
         analysis = next((j for j in jobs if j["kind"] == "analysis-docker" and j.get("links", {}).get("run_id") == run_id), None)
+        run_available = recording_available = False
+        if finished and not shutting_down:
+            try:
+                run = self.app.runs.find(run_id)
+                # A custom --runs-dir may contain a different run with the
+                # same ID as an older job. Match the directory, not just its ID.
+                run_available = run.source == "trial" and run.directory == run_dir.parent.resolve() / run_id
+                recording_available = run_available and bool(self.app.runs.checked_bag_parts(run))
+            except (ApiError, OSError, RuntimeError):
+                pass  # An early failure may have produced neither a run nor a recording.
 
         def stage_state(position: int) -> str:
             if state == "done" or position < index:
@@ -382,6 +392,7 @@ class Sim:
         return {
             "active": not finished or shutting_down, "job_id": job["id"], "run_id": run_id,
             "track": links.get("track"), "state": state, "stage_index": index,
+            "run_available": run_available, "recording_available": recording_available,
             "stages": [{"id": ident, "label": label, "state": stage_state(position)}
                        for position, (ident, label) in enumerate(STAGES)],
             "elapsed_s": elapsed_seconds(job["started"], job["ended"]),

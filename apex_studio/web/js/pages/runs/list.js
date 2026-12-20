@@ -3,9 +3,9 @@ import { h } from '../../core/dom.js';
 import { dateTime } from '../../core/format.js';
 import { trackReady } from '../../core/store.js';
 import { sparkline } from '../../charts/sparkline.js';
-import { button, card, kpi } from '../../ui/primitives.js';
+import { button, card } from '../../ui/primitives.js';
 import { table } from '../../ui/table.js';
-import { outcomeBadge, outcomes, byteSize, delta, deltaTone, fixed, link, loadInto, pills, referenceDelta,
+import { outcomeBadge, outcomes, byteSize, delta, deltaTone, link, loadInto, pills, referenceDelta,
   runHref, short, trackName, unavailable, withUnit } from './common.js';
 
 export function listTable(runs, navigate) {
@@ -73,41 +73,28 @@ export function listTable(runs, navigate) {
 }
 
 export default function runsPage({ signal, setTitle, navigate }) {
-  setTitle('Runs');
+  setTitle('Recordings');
   const body = h('div', { class: 'run-stack' });
   const ready = loadInto(body, api.get('/api/runs', { signal }), ({ runs }) => {
     const complete = runs.filter((run) => run.outcome.kind === 'complete').length;
     return h('div', { class: 'run-stack' },
-      h('header', { class: 'run-page-heading' }, h('h1', null, 'Runs'),
+      h('header', { class: 'run-page-heading' }, h('h1', null, 'Recordings'),
         h('p', { class: 'secondary' }, `${runs.length} recordings · ${complete} complete · ${runs.filter((run) => run.analysis.report).length} analyzed`)),
-      runs.length ? listTable(runs, navigate) : card({ body: unavailable('No runs yet', 'Record a simulation trial to inspect telemetry here.',
-        link('Open Simulator', '#/sim', 'primary')) }));
+      runs.length ? listTable(runs, navigate) : card({ body: unavailable('No recordings yet', 'Unity trials save their recordings here automatically.',
+        link('Run Unity', '#/sim', 'primary')) }));
   }, signal, 'Runs unavailable');
   trackReady(signal, ready);
   return body;
 }
 
-export function latestRuns({ runs, tracks }) {
-  if (!runs.length) return h('div', { class: 'full-width' }, card({ title: 'Latest runs',
-    body: unavailable('No runs yet', 'Record a simulation trial to see it here.', link('Open Runs', '#/runs')) }));
-  const tiles = Object.entries(tracks).flatMap(([track, data]) => {
-    const best = runs.filter((run) => run.track === track && Number.isFinite(run.best_lap_s))
-      .reduce((winner, run) => !winner || run.best_lap_s < winner.best_lap_s ? run : winner, null);
-    if (!best) return [];
-    const change = Number.isFinite(data.reference_lap_s) ? best.best_lap_s - data.reference_lap_s : null;
-    return [kpi({ label: `${trackName(track)} best`, value: fixed(best.best_lap_s), unit: 's',
-      hint: `Reference ${withUnit(data.reference_lap_s, 's')}`, delta: Number.isFinite(change) ? `${delta(change)} s` : null, tone: deltaTone(change) })];
-  });
-  return h('div', { class: 'full-width run-stack' }, tiles.length ? h('div', { class: 'run-kpis' }, tiles) : null,
-    card({ title: 'Latest runs', actions: link('View all runs', '#/runs'), body: table({ sort: false, rows: runs.slice(0, 5), columns: [
+export function latestRuns({ runs }) {
+  return card({ title: 'Latest recordings', actions: runs.length ? link('All recordings', '#/runs') : null, body:
+    runs.length ? table({ sort: false, rows: runs.slice(0, 5), columns: [
       { key: 'id', label: 'Run ID', render: (id) => h('a', { href: runHref(id), class: 'table-link mono' }, id) },
       { key: 'track', label: 'Track', render: trackName },
       { key: 'outcome', label: 'Outcome', render: ({ kind }) => outcomeBadge(kind) },
       { key: 'best_lap_s', label: 'Best lap', numeric: true, render: (value) => withUnit(value, 's') },
-      { key: 'delta', label: 'Δ vs reference', numeric: true, render: (_, run) => {
-        const change = referenceDelta(run);
-        return Number.isFinite(change) ? h('span', { class: 'run-delta', dataset: { tone: deltaTone(change) } }, `${delta(change)} s`) : '—';
-      } },
-      { key: 'trend', label: 'Lap trend', render: (_, run) => sparkline(run.laps.map((lap) => lap.time_s)) },
-    ] }) }));
+      { key: 'replay', label: 'Replay', render: (_, run) => run.bag.files?.length
+        ? link('Replay', runHref(run.id, 'trajectory')) : '—' },
+    ] }) : unavailable('No recordings yet', 'The recording appears here after your first Unity trial.') });
 }

@@ -202,6 +202,35 @@ def test_live_completed_trial_reports_laps_and_analysis_progress(app, tmp_path):
     assert [lap["time_s"] for lap in live["laps"]] == [5.751, 4.831, 4.813, 4.807, 4.810]
     assert all(stage["state"] == "done" for stage in live["stages"])
     assert live["analysis"] == {"job_id": "analysis-1", "state": "running"}
+    assert live["run_available"] and not live["recording_available"]
+
+
+def test_replay_links_require_a_finished_recording(app, tmp_path):
+    job = start_trial(app)
+    run_dir = tmp_path / "live_runs/live"
+    shutil.copytree(FIXTURES / "finished/run", run_dir / "run")
+
+    def live():
+        status, _, data = local_request(app, "GET", "/api/sim/live")
+        assert status == 200
+        return json.loads(data)
+
+    active = live()
+    assert active["active"] and not active["recording_available"]
+    job.update(state="stopped", ended="2026-12-04T10:01:00+00:00", exit_code=130)
+    finished = live()
+    assert not finished["active"] and finished["run_available"] and finished["recording_available"]
+
+    other = tmp_path / "other_runs"
+    shutil.copytree(run_dir, other / "live")
+    original_runs, app.runs = app.runs, Runs(other, tmp_path, app.maps)
+    unrelated = live()
+    assert not unrelated["run_available"] and not unrelated["recording_available"]
+
+    app.runs = original_runs
+    shutil.rmtree(run_dir)
+    missing = live()
+    assert not missing["run_available"] and not missing["recording_available"]
 
 
 def finished_trial(app, tmp_path, *, auto="1", metadata=True, run_id="done"):
