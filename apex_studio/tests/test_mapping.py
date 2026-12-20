@@ -36,7 +36,7 @@ def app(tmp_path, monkeypatch):
         repository=SimpleNamespace(root=REPO), system=system, router=router, server_port=8700, token="fixture", state=state)
     namespace.mapping = mapping.Mapping(namespace)
     monkeypatch.setattr(mapping, "trial_lock_free", lambda: True)
-    monkeypatch.setattr(mapping, "shutil", Mock(wraps=mapping.shutil, disk_usage=lambda _: SimpleNamespace(free=12 << 30)))
+    monkeypatch.setattr(mapping, "shutil", Mock(wraps=mapping.shutil, disk_usage=Mock(return_value=SimpleNamespace(free=12 << 30))))
     return namespace
 
 
@@ -122,6 +122,26 @@ def test_import_retries_after_partial_cleanup_and_adds_the_grid_to_the_catalog(a
     with pytest.raises(ApiError) as error:
         app.mapping.import_map({"run_id": "icra-run", "name": "icra-own"})
     assert error.value.code == "map_exists"
+
+
+def test_mapping_options_uses_one_readiness_snapshot(app, monkeypatch):
+    snapshot = Mock(wraps=app.system.snapshot)
+    jobs = Mock(wraps=app.jobs.list)
+    lock = Mock(return_value=True)
+    monkeypatch.setattr(app.system, "snapshot", snapshot)
+    monkeypatch.setattr(app.jobs, "list", jobs)
+    monkeypatch.setattr(mapping, "trial_lock_free", lock)
+    app.state.checks = checks(simulator_icra={"status": "fail", "detail": "missing"})
+
+    status, _, payload = local_request(app, "GET", "/api/mapping/options?refresh=1")
+    assert status == 200
+    app.system.refresh.assert_called_once_with()
+    for probe in (snapshot, jobs, lock, mapping.shutil.disk_usage):
+        probe.assert_called_once()
+    iros, icra = (row["preflight"] for row in json.loads(payload)["tracks"])
+    assert iros["ok"] and not icra["ok"]
+    assert iros["checks"][0] == icra["checks"][0]
+    assert iros["checks"][2:] == icra["checks"][2:]
 
 
 def test_endpoints_are_registered(app):
