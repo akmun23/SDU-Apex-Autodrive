@@ -99,7 +99,10 @@ The map cleaner removes isolated cells and sets the free threshold so unknown
 outfield stays outside the track. Use `mode: trinary`, `negate: 0`,
 `occupied_thresh: 0.65`, and `free_thresh` in 0.05–0.25 (usually 0.196).
 For offline work, the [map tools](../f1tenth_planning/map_tools/) can rebuild a grid
-from a ROS bag or create a steering- and footprint-checked geometric seed.
+from a ROS bag or create a steering- and footprint-checked geometric seed. If
+the extracted centerline exceeds the steering limit, the standalone seed tool
+tries one curvature reshaping and checks it against the occupied map cells
+(requires `libgeos_c`). This is not a signed optimizer witness.
 
 ## Optimizer
 
