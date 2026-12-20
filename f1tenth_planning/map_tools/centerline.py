@@ -67,12 +67,15 @@ def skeleton_cycle(free):
                 if dr and dc and ((r,c+dc) in nodes or (r+dr,c) in nodes):
                     continue
                 graph.add_edge((r,c),p)
-    # Iteratively remove spurs without touching the central closed-loop core.
-    changed=True
-    while changed:
-        leaves=[n for n,d in graph.degree if d<=1]
-        changed=bool(leaves)
-        graph.remove_nodes_from(leaves)
+    # Peel the same 2-core without rescanning every surviving node per layer.
+    leaves = [node for node, degree in graph.degree if degree <= 1]
+    while leaves:
+        node = leaves.pop()
+        # A queued leaf can become isolated, but never gains neighbors.
+        neighbor = next(iter(graph[node]), None)
+        graph.remove_node(node)
+        if neighbor is not None and graph.degree[neighbor] == 1:
+            leaves.append(neighbor)
     if len(graph)<12:
         raise ValueError('No closed free-space centerline found.')
     # For a normal racetrack the 2-core is a single loop. If noisy branch cycles
