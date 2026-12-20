@@ -227,11 +227,13 @@ class Optimizer:
         return self.maps.import_raceline(dict(name=name, kind="candidates", csv=csv))
 
     def _history(self, ident):
-        """The earlier search's log and unverified drafts, which the optimizer reuses from beside its input."""
-        folder = next(out for key, _, out, _ in _runs(self.workspace) if key == ident)
+        """Copy available scheduling hints; the staged witness is re-proved independently."""
+        folder = next((out for key, _, out, _ in _runs(self.workspace) if key == ident), None)
+        if folder is None:
+            return None, {}
         try:
             log = read_bounded(self.workspace, str(folder / "run.jsonl"), TEXT_LIMIT, follow_links=False)
-        except (ApiError, OSError):
+        except (ApiError, OSError, ValueError):
             log = None
         drafts = {}
         try:
@@ -239,11 +241,14 @@ class Optimizer:
                 with os.scandir(fd) as entries:
                     names = [e.name for e in islice(entries, MAX_PENDING) if PENDING.fullmatch(e.name)
                              and e.is_file(follow_symlinks=False)]
-            for name in names:
+        except (ApiError, OSError):
+            names = []
+        for name in names:
+            try:
                 drafts[name] = read_bounded(self.workspace, str(folder / "pending" / name), WITNESS_LIMIT,
                                             follow_links=False)
-        except (ApiError, OSError):
-            pass
+            except (ApiError, OSError, ValueError):
+                continue
         return log, drafts
 
     def start(self, body):

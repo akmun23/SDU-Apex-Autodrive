@@ -96,6 +96,8 @@ class MappingSupervisor(Node):
         elapsed = time.monotonic()-self.started
         if self.collisions is not None and self.collisions > 0:
             return "collision", 3
+        if (self.output / "simulator_exited").is_dir():
+            return "simulator_exited", 2
         if elapsed > self.timeout:
             return "timeout", 2
         if elapsed > 20 and time.monotonic()-self.last_progress > 15:

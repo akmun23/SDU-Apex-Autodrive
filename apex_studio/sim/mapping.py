@@ -30,6 +30,7 @@ MAP_PREFIX = "/mapping/map"
 TIDY_TIMEOUT_S = 60
 RESULTS = {"completed_laps": "The lap is complete.", "collision": "The car collided with a wall.",
            "timeout": "The run exceeded its time limit.", "stalled": "The car stopped moving.",
+           "simulator_exited": "Unity exited before mapping finished. See the simulator log.",
            "interrupted": "The run was interrupted."}
 
 

@@ -32,7 +32,7 @@ simulator="${SDU_APEX_SIM_CONTAINER:-sdu_apex_sim_${track}}"
 output="${SDU_APEX_MAPPING_OUTPUT:-${repo_root}/live_runs/${track}_mapping_$(date +%Y%m%d_%H%M%S)}"
 mkdir -p -- "$output"
 output="$(realpath -- "$output")"
-for marker in stop_requested report.json .report.json.tmp; do
+for marker in stop_requested simulator_exited report.json .report.json.tmp; do
   if [[ -e "$output/$marker" || -L "$output/$marker" ]]; then
     echo "Mapping output already in use; choose a fresh directory: $output" >&2
     exit 2
@@ -58,6 +58,7 @@ trap 'exit 143' TERM
 echo "Mapping output: $output"
 env SDU_APEX_SIM_TRACK="$track" SDU_APEX_SIM_MODE=batchmode SDU_APEX_SIM_CONTAINER="$simulator" \
   "${repo_root}/simulation/trials/launch_unity_player.sh" >"$output/simulator.log" 2>&1 &
+simulator_pid=$!
 docker run --rm --name "$container" \
   --network=host --ipc=host --privileged --gpus all \
   -e NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics,display \
@@ -71,10 +72,30 @@ docker run --rm --name "$container" \
     exec ros2 launch sdu_apex_autodrive mapping.launch.py "map_prefix:=${SDU_APEX_MAPPING_MAP_PREFIX}"
   ' > >(tee "$output/runtime.log") 2>&1 &
 runner_pid=$!
+simulator_failed_at=
+simulator_status=0
 while kill -0 "$runner_pid" 2>/dev/null; do
-  if [[ -e "$output/stop_requested" ]]; then
+  if [[ -n "$simulator_failed_at" ]]; then
+    # The supervisor needs up to eight seconds to finalize its recorder,
+    # then saves the partial map, trace and report. Allow even the ordinary
+    # stall detector (20s from launch) if the failure marker could not be created.
+    if (( SECONDS - simulator_failed_at >= 30 )); then
+      echo "Mapping runtime did not finalize after simulator exit; see $output/runtime.log." >&2
+      kill "$runner_pid" 2>/dev/null || true
+      exit "$((simulator_status == 0 ? 2 : simulator_status))"
+    fi
+  elif [[ -e "$output/stop_requested" ]]; then
     docker stop --timeout 0 "$simulator" >/dev/null 2>&1 || true
     break
+  elif ! kill -0 "$simulator_pid" 2>/dev/null; then
+    wait "$simulator_pid" || simulator_status=$?
+    # Don't interrupt a normal finish racing the launcher exit.
+    [[ ! -e "$output/stop_requested" ]] || continue
+    echo "Mapping simulator exited (status $simulator_status); see $output/simulator.log." >&2
+    simulator_failed_at=$SECONDS
+    if ! mkdir -- "$output/simulator_exited"; then
+      echo "Could not signal simulator exit to the mapping runtime; waiting for its own verdict." >&2
+    fi
   fi
   sleep 0.1
 done
@@ -86,5 +107,8 @@ if [[ -f "$output/report.json" ]]; then
   python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(json.dumps(r,indent=2)); sys.exit(0 if r["result"]=="completed_laps" else 3)' "$output/report.json"
 else
   echo "Mapping runtime ended without a report; see $output/runtime.log" >&2
+  if [[ -n "$simulator_failed_at" ]]; then
+    exit "$((simulator_status == 0 ? 2 : simulator_status))"
+  fi
   exit "$((runtime_status == 0 ? 2 : runtime_status))"
 fi

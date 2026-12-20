@@ -311,9 +311,19 @@ class MapCatalog:
 
     def line(self, ident: str) -> tuple[dict, dict[str, np.ndarray]]:
         """A raceline's catalog record and its full-resolution columns."""
+        return self._select_lines(ident)[0]
+
+    def _select_lines(self, *idents: str) -> list[tuple[dict, dict[str, np.ndarray]]]:
+        # Resolve all requested lines in one catalog pass, keeping the first
+        # match in catalog order and the request's order in the result.
+        remaining = set(idents)
+        found = {}
         for record, data in self._lines():
-            if record["id"] == ident:
-                return record, data
+            if (ident := record["id"]) in remaining:
+                found[ident] = (record, data)
+                remaining.remove(ident)
+                if not remaining:
+                    return [found[ident] for ident in idents]
         raise ApiError(404, "raceline_not_found", "Raceline does not exist.")
 
     def raceline(self, ident: str) -> dict[str, Any]:
@@ -325,7 +335,7 @@ class MapCatalog:
         return analyze(*self.line(ident))
 
     def compare(self, first: str, second: str) -> dict[str, Any]:
-        return compare(self.line(first), self.line(second))
+        return compare(*self._select_lines(first, second))
 
     def _publish(self, directory: Path, files: dict[str, bytes], what: str) -> None:
         """Create new files together without replacing anything; a failure leaves none of them behind."""

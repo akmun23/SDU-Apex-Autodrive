@@ -123,6 +123,48 @@ def test_cli_baseline_continue_download_and_tamper(app, tmp_path):
     request(app, dict(INPUT, resume=dict(resume, witness="orphan.npz")), status=409)
 
 
+@pytest.mark.parametrize("problem", ["draft", "log", "vanished"])
+def test_continue_skips_unreadable_optional_context(app, tmp_path, monkeypatch, problem):
+    folder = tmp_path / "cli"
+    pending = folder / "pending"
+    pending.mkdir(parents=True)
+    (folder / FILE).write_bytes(DATA)
+    log = line(ATTEMPT).encode()
+    if problem == "log":
+        # Keep the verified witness event visible while overflowing the
+        # whole-log copy limit with subsequent search events.
+        event = line(dict(event="phase", reason="candidate retry")).encode()
+        log += event * (optimizer.TEXT_LIMIT // len(event) + 1)
+    (folder / "run.jsonl").write_bytes(log)
+    (pending / "a-empty.pending.npz").touch()
+    (pending / "b-large.pending.npz").write_bytes(b"x" * (optimizer.WITNESS_LIMIT + 1))
+    (pending / "c-good.pending.npz").write_bytes(b"draft")
+
+    seed = request(app)["seeds"][0]
+    resume = {k: seed[k] for k in ("run", "witness", "witness_sha")}
+    if problem == "vanished":
+        original = app.optimizer.witness
+
+        def witness_then_move(*args):
+            data = original(*args)
+            folder.rename(tmp_path / ".moved")
+            return data
+
+        monkeypatch.setattr(app.optimizer, "witness", witness_then_move)
+    result = request(app, dict(INPUT, resume=resume), status=202)
+    copy = tmp_path / optimizer.ROOT / result["id"] / "resume"
+    assert (copy / "resume.npz").read_bytes() == DATA
+    if problem == "draft":
+        assert (copy / "run.jsonl").read_bytes() == log
+    else:
+        assert not (copy / "run.jsonl").exists()
+    if problem == "vanished":
+        assert not (copy / "pending").exists()
+    else:
+        assert {p.name: p.read_bytes() for p in (copy / "pending").iterdir()} == {"c-good.pending.npz": b"draft"}
+    assert app.jobs.start.call_args.args[2][-2:] == ["--resume-witness", str(copy / "resume.npz")]
+
+
 def test_symlinks_and_path_escape(app, tmp_path):
     root = tmp_path / optimizer.ROOT
     folder = root / "example"
