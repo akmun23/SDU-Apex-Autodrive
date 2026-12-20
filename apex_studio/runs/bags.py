@@ -5,7 +5,7 @@ import bisect
 from contextlib import contextmanager
 import ctypes
 from dataclasses import dataclass, field, replace
-from functools import lru_cache
+from functools import cached_property, lru_cache
 import io
 import json
 import math
@@ -85,6 +85,19 @@ class Topic:
     first_ns: int | None = None
     last_ns: int | None = None
     array_fields: int = 0
+
+    @cached_property
+    def decoder(self) -> str | None:
+        if self.encoding != 'cdr':
+            return None
+        if self.type in (ODE, POSE, COV):
+            return self.type.rsplit('/', 1)[-1]
+        if self.type.startswith('std_msgs/msg/'):
+            kind = self.type.removeprefix('std_msgs/msg/')
+            if kind in SCALARS or kind == 'Float64MultiArray':
+                return kind
+            if kind == 'String' and self.name == '/mpc/diagnostics':
+                return 'JSON'
 
     def before(self, ns):
         """Actual recorded sample at or before cursor, not interpolated truth."""
@@ -173,21 +186,8 @@ def capabilities(topic, kind, encoding):
     return '', ''
 
 
-def decoder_name(topic: Topic) -> str | None:
-    if topic.encoding != 'cdr':
-        return None
-    if topic.type in (ODE, POSE, COV):
-        return topic.type.rsplit('/', 1)[-1]
-    if topic.type.startswith('std_msgs/msg/'):
-        kind = topic.type.removeprefix('std_msgs/msg/')
-        if kind in SCALARS or kind == 'Float64MultiArray':
-            return kind
-        if kind == 'String' and topic.name == '/mpc/diagnostics':
-            return 'JSON'
-
-
 def fields_for(topic: Topic) -> tuple[str, ...]:
-    kind = decoder_name(topic)
+    kind = topic.decoder
     if topic.type in (ODE, POSE, COV) and kind:
         return POSE_FIELDS + (TWIST_FIELDS if topic.type == ODE else ())
     if kind == 'Float64MultiArray':
@@ -197,12 +197,8 @@ def fields_for(topic: Topic) -> tuple[str, ...]:
     return ('data',) if kind else ()
 
 
-def supported(topic: Topic) -> bool:
-    return decoder_name(topic) is not None
-
-
 def decode(topic: Topic, payload: memoryview, ns: int) -> Sample:
-    kind = decoder_name(topic)
+    kind = topic.decoder
     if len(payload) < 4 or len(payload) > (MAX_STRING + 8 if kind != 'JSON' else 64 * 1024):
         raise BagError('Unsupported CDR payload size.')
     mode = int.from_bytes(payload[:2], 'big')
@@ -569,9 +565,7 @@ def _read_bag(files, cancel, *, selected=None, table_only=False):
         if budget.count>MAX_MESSAGES: raise BagError('Message limit exceeded; choose a smaller bag.')
         topic.first_ns = ns if topic.first_ns is None else min(ns, topic.first_ns)
         topic.last_ns = ns if topic.last_ns is None else max(ns, topic.last_ns)
-        if not supported(topic):
-            return
-        if selected is not None and topic.name != selected:
+        if (selected is not None and topic.name != selected) or topic.decoder is None:
             return
         limit = MAX_SERIES_SAMPLES if selected is not None else 1 if table_only else MAX_SAMPLES
         total = MAX_SERIES_SAMPLES if selected is not None else MAX_BAG_SAMPLES
@@ -630,22 +624,23 @@ class Bag:
             first, last = topic.first_ns, topic.last_ns
             rate = (topic.count - 1) * 1e9 / (last - first) if first is not None and last > first else None
             result.append(dict(name=topic.name, type=topic.type, count=topic.count,
-                               first_ns=first, last_ns=last, rate_hz=rate, decodable=supported(topic),
-                               decoder=decoder_name(topic), fields=list(fields_for(topic))))
+                               first_ns=first, last_ns=last, rate_hz=rate, decodable=topic.decoder is not None,
+                               decoder=topic.decoder, fields=list(fields_for(topic))))
         return result
 
     def _series(self, name: str, *, pose: bool) -> tuple[np.ndarray, dict[str, np.ndarray], str]:
         import numpy as np
 
         declared = [t for t in self.recording.topics.values()
-                    if t.name == name and supported(t) and (t.type in (ODE, POSE, COV)) == pose]
+                    if t.name == name and t.decoder is not None and (t.type in (ODE, POSE, COV)) == pose]
         if len(declared) != 1:
             raise BagError('Topic is unavailable or has ambiguous message types.')
         if not declared[0].count:
             return np.empty(0, dtype=np.int64), {key: np.empty(0) for key in fields_for(declared[0])}, ''
         topics = _read_bag(self.files, None, selected=name).topics
         topic = topics[(name, declared[0].type, declared[0].encoding)]
-        samples = [v for v in topic.entries if v.ns <= np.iinfo(np.int64).max
+        max_ns = np.iinfo(np.int64).max
+        samples = [v for v in topic.entries if v.ns <= max_ns
                    and (not pose or v.xy is not None)]
         frame = samples[0].frame if pose and samples else ''
         samples = [v for v in samples if v.frame == frame]
