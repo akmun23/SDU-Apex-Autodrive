@@ -48,13 +48,18 @@ def tidy(pixels: np.ndarray, resolution: float, max_area_m2: float) -> tuple[np.
     removed = dict.fromkeys(CLASSES, 0)
     for name, value in CLASSES.items():
         labels, count = ndimage.label(tidy_pixels == value, structure=CONNECTIVITY)
-        areas = ndimage.sum(np.ones_like(labels), labels, range(1, count + 1))
-        for index in np.flatnonzero(np.asarray(areas) < limit) + 1:
-            region = labels == index
+        areas = np.bincount(labels.ravel(), minlength=count + 1)
+        boxes = ndimage.find_objects(labels, count)
+        for index in np.flatnonzero(areas[1:] < limit) + 1:
+            # One pixel of padding contains the whole 8-connected ring.
+            window = tuple(slice(max(0, axis.start - 1), min(size, axis.stop + 1))
+                           for axis, size in zip(boxes[index - 1], labels.shape))
+            region = labels[window] == index
             ring = ndimage.binary_dilation(region, structure=CONNECTIVITY) & ~region
-            around = tidy_pixels[ring]
+            view = tidy_pixels[window]
+            around = view[ring]
             if around.size:
-                tidy_pixels[region] = np.bincount(around, minlength=256).argmax()
+                view[region] = np.bincount(around, minlength=256).argmax()
                 removed[name] += 1
     return tidy_pixels, removed
 
