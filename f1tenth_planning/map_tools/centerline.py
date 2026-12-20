@@ -121,7 +121,9 @@ class Track:
         L=float(p[-1]); n=max(80,int(math.ceil(L/spacing)))
         # Periodic cubic spline in arclength; modest smoothing of pixel-grid artifacts.
         try:
-            tck,_=splprep([xy[:,0],xy[:,1]],u=p[:-1]/L,per=True,s=(smoothing**2)*len(xy),k=3)
+            # FITPACK treats its last sample as the periodic endpoint.
+            closed = np.vstack([xy, xy[0]])
+            tck,_=splprep(closed.T,u=p/L,per=True,s=(smoothing**2)*len(xy),k=3)
             dense=np.stack(splev(np.linspace(0,1,4*n,endpoint=False),tck),axis=-1)
         except (ValueError,TypeError):
             dense=xy
@@ -142,6 +144,15 @@ class Track:
         heading=np.arctan2(ddy,ddx)
         kappa=(ddx*csy(s,2)-ddy*csx(s,2))/np.maximum((ddx*ddx+ddy*ddy)**1.5,1.e-12)
         return cls(sampled,s,L,heading,kappa,cKDTree(sampled))
+
+    def reversed(self):
+        # Keep the seam and geometry fixed; only change the travel direction.
+        indices = np.r_[0, np.arange(len(self.s)-1, 0, -1)]
+        xy = self.xy[indices]
+        s = np.r_[0., self.length - self.s[indices[1:]]]
+        h = self.heading[indices]
+        heading = np.arctan2(-np.sin(h), -np.cos(h))
+        return Track(xy, s, self.length, heading, -self.kappa[indices], cKDTree(xy))
 
     def at(self, s):
         q=float(s)%self.length

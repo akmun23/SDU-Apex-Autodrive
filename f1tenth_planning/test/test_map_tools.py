@@ -36,9 +36,9 @@ def test_tidy_map_preserves_boundaries_and_repairs_speck(tmp_path):
 
 
 def test_mapped_raceline_only_writes_a_feasible_baseline(tmp_path):
-    def build(track):
+    def build(track, output=None, direction="auto"):
         return cli('f1tenth_planning/map_tools/generate_geometric_raceline.py', '--map',
-                   f'f1tenth_planning/maps/{track}.yaml', '--output-dir', tmp_path / track)
+                   f'f1tenth_planning/maps/{track}.yaml', '--output-dir', tmp_path / (output or track), '--direction', direction)
 
     result = build('practice')
     assert result.returncode == 0, result.stderr
@@ -46,6 +46,14 @@ def test_mapped_raceline_only_writes_a_feasible_baseline(tmp_path):
     assert report['steering_check']['within_source_steering_limit']
     assert report['minimum_signed_footprint_clearance_m'] >= 0
     assert all((tmp_path / 'practice' / f).is_file() for f in ('initial_raceline.csv', 'map.png'))
+    opposite = {"clockwise": "counterclockwise", "counterclockwise": "clockwise"}
+    reversed_run = build("practice", "reverse", opposite[report["direction"]])
+    assert reversed_run.returncode == 0, reversed_run.stderr
+    forward = np.loadtxt(tmp_path / "practice/initial_raceline.csv", delimiter=",")
+    backward = np.loadtxt(tmp_path / "reverse/initial_raceline.csv", delimiter=",")
+    indices = np.r_[0, np.arange(len(forward)-1, 0, -1)]
+    np.testing.assert_array_equal(backward[:, 1:3], forward[indices, 1:3])
+    np.testing.assert_array_equal(backward[:, 4], -forward[indices, 4])
     result = build('competition')
     assert result.returncode == 2 and 'rad steering' in result.stderr
     assert not list((tmp_path / 'competition').glob('*'))

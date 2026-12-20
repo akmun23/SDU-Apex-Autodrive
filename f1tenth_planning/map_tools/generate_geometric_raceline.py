@@ -277,7 +277,7 @@ def build(args: argparse.Namespace) -> dict:
         chosen = args.direction
         direction_reason = "explicit --direction selection"
     if _signed_direction(track.xy) != chosen:
-        track = Track.from_xy(track.xy[::-1].copy(), spacing=spacing)
+        track = track.reversed()
 
     max_abs_kappa = float(np.max(np.abs(track.kappa)))
     max_steering = math.atan(STEERING_WHEELBASE_M * max_abs_kappa)
