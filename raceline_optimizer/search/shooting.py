@@ -142,14 +142,16 @@ def projection(z,model,road,poll,reserve,*,clearance_goal=None,wall_guide_by_hol
         e=residual(z,y,road.winding);f=residual_vector(e,c,guide)
         cost=float(f@f);err=float(np.max(abs(e)/SCALES))
         iterations+=1
-        if observe is not None:
-            observe(iterations,err,float(np.min(c)))
+        handoff=observe(iterations,err,float(np.min(c))) if observe is not None else False
         # A dynamically exact input still needs to try the distributed goal.
         # This is not a qualification threshold; the caller checks the exact
         # trace even when the soft objective stalls below its requested goal.
         soft_satisfied=wall_guide_by_hold is None or np.all(c>=guide-1.e-10)
         if err<=1.e-10 and min(c)>=threshold and soft_satisfied:
             why='target local residual'
+            break
+        if handoff:
+            why='sidecar handoff'
             break
         if try_qualify is not None and try_qualify(z,err):
             why='qualified progress checkpoint'

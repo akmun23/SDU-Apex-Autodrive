@@ -11,8 +11,8 @@ import { table } from '../../ui/table.js';
 import { detailHref, toBase64 } from '../maps/model.js';
 import { referenceLayer } from '../runs/common.js';
 import {
-  COUNTERCLOCKWISE_MAP, describeSearch, exportBody, fixed, lapProgress, lineUrl, margin, phaseLabels, searchDelay, seedChoices, seedKey, seedLabel, shownWitness, startBody,
-  verifiedWitnesses,
+  COUNTERCLOCKWISE_MAP, describeSearch, exportBody, fixed, improvement, lapProgress, lineUrl, margin, phaseLabels, searchDelay, seedChoices, seedKey, seedLabel, shownWitness, startBody,
+  recentAttempts, verifiedWitnesses, workStatus,
 } from './model.js';
 
 const base = '/api/optimizer';
@@ -23,6 +23,24 @@ const numeric = (key, label, render = (v) => v ?? '—') => ({ key, label, numer
 const lap = numeric('lap_s', 'Lap (s)', (v) => fixed(v));
 const extra = numeric('extra_mm', 'Extra (mm)', margin);
 const proof = { key: 'witness_sha', label: 'SHA-256', render: sha };
+const disclosure = (label, ...body) => h('details', { class: 'surface opt-disclosure' },
+  h('summary', null, label), h('div', { class: 'opt-stack' }, body));
+
+function recent(run) {
+  const rows = recentAttempts(run);
+  return rows.length ? h('ol', { class: 'opt-feed' }, rows.map((row) => h('li', null,
+    h('strong', null, row.verified ? (row.kind === 'verified_margin'
+      ? `${margin(row.extra_mm)} mm extra clearance at ${fixed(row.lap_s)} s`
+      : row.kind === 'verified_distributed_margin' ? `Clearance by sector verified at ${fixed(row.lap_s)} s`
+      : `${fixed(row.lap_s)} s verified`)
+      : row.solver === 'sidecar handoff' ? 'Main attempt handed over' : 'No verified lap from this attempt'),
+    h('span', { class: 'secondary' }, [row.lane,
+      !row.verified && Number.isFinite(row.target_ms) ? `target ${fixed(row.target_ms / 1000)} s` : '',
+      Number.isFinite(row.paid_s) ? `${fixed(row.paid_s, 1)} s elapsed` : '',
+    ].filter(Boolean).join(' · ')))))
+    : note('Completed attempts and verified alternatives will appear here, newest first.');
+}
+
 
 function graphicSlot() {
   const el = h('div', { class: 'opt-graphic' });
@@ -120,39 +138,51 @@ export default function optimizer({ signal, setTitle }) {
           field({ label: 'Wall-clock budget (s)', input: budget,
             hint: 'At least 1 s, including build and replay. The optimizer reserves time for final proof.' }),
           field({ label: 'Evaluation workers', input: workers,
-            hint: '1–16 parallel workers inside each candidate. Candidates are still evaluated one at a time.' }),
+            hint: 'Up to 16 workers. The optimizer can try another candidate alongside the main search.' }),
           power,
           field({ label: 'Starting point', input: seed }), upload)),
       h('div', { class: 'opt-actions' }, start, advisory), error) });
   const picker = select({ options: [], onchange: () => { selected = picker.value; refresh(); } });
-  const selection = field({ label: 'Search runs', input: picker });
+  const selection = field({ label: 'Search run', input: picker });
+  const setupPanel = disclosure('Set up a search', setup);
   const metrics = h('div', { class: 'opt-kpis' });
   const quiet = note();
-  const header = h('div'), candidates = h('div'), witnesses = h('div'), output = h('div');
+  const header = h('div'), candidates = h('div'), witnesses = h('div'), output = h('div'),
+    recentHost = h('div'), tech = h('div');
   const chart = graphicSlot();
   const lineChoice = select({ options: [], onchange: () => { picked = lineChoice.value; showLine(current); } });
   const lineStatus = note();
+  const overlay = h('input', { type: 'checkbox', onchange: () => showLine(current) });
+  const overlayLabel = h('label', { class: 'opt-actions' }, overlay, 'Show first verified line');
   const lineHost = h('div');
   const sectors = h('div');
-  const racelineCard = card({ title: 'Raceline on the map', subtitle: 'Path of a verified witness, coloured by planned speed. Pick another verified witness to compare.',
-    body: h('div', { class: 'opt-stack' }, field({ label: 'Witness', input: lineChoice }), lineStatus, lineHost, sectors) });
+  const racelineCard = card({ title: 'Raceline on the map', subtitle: 'The best verified line is shown by default. Colour shows planned speed.',
+    body: h('div', { class: 'opt-stack' }, field({ label: 'Verified line', input: lineChoice }), overlayLabel, lineStatus, lineHost, disclosure('Wall clearance by sector', sectors)) });
   const exported = h('p', { class: 'opt-note', role: 'status', hidden: true });
-  const results = h('div', { class: 'opt-stack', hidden: true }, header, quiet, metrics, chart.el, racelineCard,
-    card({ title: 'Candidates', subtitle: 'Extra clearance is measured above the 50 mm wall requirement. A timeout leaves the target’s feasibility open.',
-      body: candidates }),
-    card({ title: 'Witnesses', subtitle: 'Each witness is input to a fresh replay. Export raceline replays it again and writes the controller CSV for the Simulator. Verification requires a matching log entry and file hash.',
-      body: h('div', { class: 'opt-stack' }, exported, witnesses) }), output);
+  const archive = disclosure('Verified files and export', exported, witnesses);
+  const diagnostics = disclosure('Technical details and logs', tech, chart.el,
+    card({ title: 'All main attempts · newest first', body: candidates }), output);
+  diagnostics.addEventListener('toggle', () => showLog(diagnostics.open ? current?.job_id : null));
+  const results = h('div', { class: 'opt-stack', hidden: true }, header, quiet, metrics,
+    card({ title: 'Recent activity · newest first', body: recentHost }), racelineCard, archive, diagnostics);
   const el = h('div', { class: 'opt-page opt-stack' },
     h('header', { class: 'page-heading' }, h('h1', null, 'Optimizer'),
-      h('p', { class: 'secondary' }, 'Find faster laps in the offline source model. Unity lap times come from Simulator trials.')),
-    setup, connection, selection, results);
+      h('p', { class: 'secondary' }, 'Find and verify racelines. Follow the active search or open a previous run.')),
+    connection, setupPanel, selection, results);
+
 
   async function showLine(run) {
     const row = run && shownWitness(run, picked);
     reconcile(sectors, JSON.stringify([row?.witness_sha, row?.clearance, row?.widest_sectors]), () => sectorTable(row));
     const item = maps.find((m) => m.id === (run?.map_id || map.value));
     const source = row && `${run.id}/${row.witness}/${row.witness_sha}`;
-    if (row && `${source}/${item?.id}` === shownKey) return;
+    const initial = run?.initial;
+    const canOverlay = Boolean(initial && row && initial.witness_sha !== row.witness_sha);
+    overlayLabel.hidden = !canOverlay;
+    const overlayRow = canOverlay && overlay.checked ? initial : null;
+    const key = `${source}/${item?.id}/${overlayRow?.witness_sha ?? ''}`;
+    if (row) lineChoice.value = row.witness;
+    if (row && key === shownKey) return;
     const ticket = ++lineEpoch;
     shownKey = null;
     lineChoice.disabled = !row;
@@ -162,21 +192,29 @@ export default function optimizer({ signal, setTitle }) {
       view = viewMap = null;
       return;
     }
-    lineChoice.value = row.witness;
     try {
       if (!item) throw new Error('The map of this search is not in Maps & lines.');
       if (!lines.has(source)) lines.set(source, api.get(lineUrl(run.id, row), { signal }));
       const path = await lines.get(source);
+      let comparison = null;
+      let comparisonError = false;
+      if (overlayRow) {
+        const firstKey = `${run.id}/${overlayRow.witness}/${overlayRow.witness_sha}`;
+        if (!lines.has(firstKey)) lines.set(firstKey, api.get(lineUrl(run.id, overlayRow), { signal }));
+        try { comparison = await lines.get(firstKey); }
+        catch { lines.delete(firstKey); comparisonError = true; }
+      }
       if (ticket !== lineEpoch || signal.aborted) return;
       const layers = [referenceLayer(path, path.speed, 'm/s', 'Planned speed')];
+      if (comparison) layers.unshift({ ...referenceLayer(comparison, comparison.speed, '', 'First verified line'), values: null, dash: [6, 4], color: 1 });
       if (view && viewMap === item.id) view.setLayers(layers);
       else {
         view = mapView({ map: item, layers, signal, title: 'Witness raceline', cropToTrack: true });
         viewMap = item.id;
         lineHost.replaceChildren(view.el);
       }
-      shownKey = `${source}/${item.id}`;
-      lineStatus.textContent = `${row.witness} · ${fixed(row.lap_s)} s · ${margin(row.extra_mm)} mm above the 50 mm requirement`;
+      shownKey = comparisonError ? null : key;
+      lineStatus.textContent = `${fixed(row.lap_s)} s · ${margin(row.extra_mm)} mm above the 50 mm requirement${comparisonError ? ' · Could not load the first verified line.' : ''}`;
     } catch (reason) {
       lines.delete(source);
       if (ticket !== lineEpoch || signal.aborted) return;
@@ -208,8 +246,9 @@ export default function optimizer({ signal, setTitle }) {
     if (current.direction) direction.value = current.direction;
     renderSeeds(seedKey({ ...row, run: current.id }));
     chooseSeed();
+    setupPanel.open = true;
     budget.focus();
-    setup.scrollIntoView({ block: 'nearest' });
+    setupPanel.scrollIntoView({ block: 'nearest' });
   }
 
   function controls() {
@@ -290,7 +329,7 @@ export default function optimizer({ signal, setTitle }) {
     logJob = id;
     output.replaceChildren();
     if (id) {
-      log = logview({ label: 'Optimizer job log',
+      log = logview({ label: 'Raw optimizer log',
         fetch: (offset) => api.get(`/api/jobs/${encodeURIComponent(id)}/log?offset=${offset}`, { signal }) });
       output.append(log);
     }
@@ -298,39 +337,57 @@ export default function optimizer({ signal, setTitle }) {
 
   function render(run) {
     const changed = run?.id !== current?.id;
-    if (changed) picked = undefined;
+    if (changed) { picked = undefined; overlay.checked = false; }
     current = run;
     results.hidden = !run;
-    showLog(run?.job_id);
-    if (!run) return;
-    const { points, series, count } = lapProgress(run);
+    showLog(diagnostics.open ? run?.job_id : null);
+    if (!run) { setupPanel.open = true; return; }
+    if (changed) setupPanel.open = false;
+    const { points, series } = lapProgress(run);
     const { id, phase, job_id: job, best, elapsed_s: elapsed, budget_s: limit } = run;
     const active = ['running', 'queued'].includes(run.job_state);
+    const status = workStatus(run);
+    const pendingHandoff = best && (run.proof_updates ?? []).some((row) => row.kind === 'verified_direct_sidecar'
+      && row.witness_sha === best.witness_sha) && best.witness_sha !== run.promoted?.witness_sha;
     reconcile(header, JSON.stringify([id, phase, run.job_state, stopping, best, run.proposal, run.baseline,
-      run.last_target_ms, run.stop, run.failure]), () => card({ title: 'Search progress',
+      run.last_target_ms, run.stop, run.failure, status, run.promoted, pendingHandoff, run.log_limited]), () => card({ title: 'Search progress',
       actions: h('div', { class: 'opt-actions' }, badge(phaseLabels[phase], phase === 'failed' ? 'bad' : active ? 'info' : 'neutral'),
-        job ? h('a', { href: '#/jobs/' + encodeURIComponent(job) }, 'Job details') : null,
         active ? button({ label: stopping === job ? 'Stopping…' : 'Stop', icon: 'stop',
           disabled: stopping === job || run.job_state !== 'running', onclick: () => stop(job) })
           : best ? button({ label: 'Continue from best', onclick: () => resume(best) }) : null),
-      body: details(run) }));
+      body: h('div', { class: 'opt-stack' },
+        note(status.length ? status.join(' · ') : describeSearch(run)),
+        run.promoted ? note(active
+          ? `Last recorded handoff: accepted the verified ${fixed(run.promoted.lap_s)} s parallel result.`
+          : `Accepted parallel result: ${fixed(run.promoted.lap_s)} s.`) : null,
+        pendingHandoff ? note(active
+          ? 'The fastest verified line came from the parallel search. The log does not yet show a handoff.'
+          : 'The fastest verified line came from the parallel search. No handoff was recorded.') : null,
+        run.log_limited ? note(`The structured log exceeded the display limit. The latest status or best lap may be missing. See ${job ? 'the raw job log' : 'run.jsonl in the search folder'} for newer events.`) : null) }));
+    reconcile(tech, JSON.stringify([run.id, run.note, run.proposal, run.baseline, run.last_target_ms, run.stop]),
+      () => details(run));
+    reconcile(recentHost, JSON.stringify(recentAttempts(run)), () => recent(run));
     quiet.hidden = !active || !run.logged_at;
-    quiet.textContent = `Last log entry ${ago(run.logged_at * 1000)}. One attempt, such as a clearance search, can work for many minutes before it logs.`;
-    const clock = `${fixed(elapsed, 1)} / ${limit ?? '—'}`;
-    reconcile(metrics, JSON.stringify([best, clock, count]), () => [
-      kpi({ label: 'Best verified lap', value: fixed(best?.lap_s), unit: 's' }),
-      kpi({ label: 'Extra above 50 mm', value: margin(best?.extra_mm), unit: 'mm' }),
-      kpi({ label: 'Elapsed / budget', value: clock, unit: 's' }),
-      kpi({ label: 'Verified candidates / attempts', value: count }),
+    quiet.textContent = `Last log entry ${ago(run.logged_at * 1000)}. A quiet log does not tell us whether the current attempt is stalled.`;
+    const clock = limit == null ? fixed(elapsed, 1) : `${fixed(elapsed, 1)} / ${limit}`;
+    const delta = improvement(run.initial, best);
+    const timeHint = delta && `First: ${fixed(run.initial.lap_s)} s · ${delta.timeMs
+      ? `${Math.abs(delta.timeMs)} ms ${delta.timeMs > 0 ? 'faster' : 'slower'}` : 'same time'}`;
+    const marginHint = delta && `First: ${margin(run.initial.extra_mm)} mm · ${delta.extraMm
+      ? `${fixed(Math.abs(delta.extraMm))} mm ${delta.extraMm > 0 ? 'more' : 'less'}` : 'same clearance'}`;
+    reconcile(metrics, JSON.stringify([best, clock, timeHint, marginHint, limit]), () => [
+      kpi({ label: 'Best verified lap', value: fixed(best?.lap_s), unit: 's', hint: timeHint }),
+      kpi({ label: 'Extra above 50 mm', value: margin(best?.extra_mm), unit: 'mm', hint: marginHint }),
+      kpi({ label: limit == null ? 'Elapsed' : 'Elapsed / budget', value: clock, unit: 's' }),
     ]);
     chart.set(JSON.stringify([id, points]), () => lineChart({
       title: 'Verified laps over time', xLabel: 'Elapsed wall time (s)', unit: 's', series: [series], markers: points,
       status: points.length ? null : 'No verified laps with elapsed times yet.',
     }), changed);
     reconcile(lineChoice, JSON.stringify([id, run.witnesses]), () => verifiedWitnesses(run).map((row) => option(row.witness,
-      `${row.witness} · ${fixed(row.lap_s)} s`)));
+      `${fixed(row.lap_s)} s · ${margin(row.extra_mm)} mm${row.witness === best?.witness ? ' · Best' : ''}`)));
     showLine(run);
-    reconcile(candidates, JSON.stringify([id, run.candidates]), () => attempts(run.candidates));
+    reconcile(candidates, JSON.stringify([id, run.candidates]), () => attempts([...run.candidates].reverse()));
     reconcile(witnesses, JSON.stringify([id, run.witnesses]), () => table({
       rows: run.witnesses, empty: note('No witness files yet.'), columns: [
         { key: 'witness', label: 'File' }, { key: 'verified', label: 'Status', render: (ok) =>

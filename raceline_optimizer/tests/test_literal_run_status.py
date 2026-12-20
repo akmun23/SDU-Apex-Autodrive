@@ -159,7 +159,8 @@ def test_same_clock_prefers_wider_verified_line():
     assert runner.preferred_result(speed, dict(wide, lap_s=4.775)) is speed
 
 
-def test_direct_sidecar_rearms_from_current_verified_parent(tmp_path, monkeypatch):
+@pytest.mark.parametrize('proof_ready', [False, True])
+def test_direct_sidecar_rearms_from_current_verified_parent(tmp_path, monkeypatch, proof_ready):
     from raceline_optimizer.proposals.portfolio_lane import LaneTerminal
     from raceline_optimizer.proposals import portfolio_lane
     x = np.zeros((21, 21))
@@ -169,7 +170,7 @@ def test_direct_sidecar_rearms_from_current_verified_parent(tmp_path, monkeypatc
     grid = SimpleNamespace(resolution=.05, origin=(0., 0.), yaw=0., free=np.zeros((3, 3), bool))
     authority = SimpleNamespace(grid=grid, map_digest='a'*64,
                                 route=SimpleNamespace(winding=-1, sha256='b'*64, gates=()))
-    proofs, launches, kernels = [], [], []
+    proofs, launches, kernels, targets = [], [], [], []
 
     def prove(witness, *_a, **_kw):
         clock = sum(witness.ticks)
@@ -177,9 +178,16 @@ def test_direct_sidecar_rearms_from_current_verified_parent(tmp_path, monkeypatc
         return dict(lap_s=clock*.001, extra_mm=.9, trace=np.full((2, 21), clock), clearance_profile={})
 
     def advance(q, ticks, goal, _lim):
-        if goal == 4807:  # no later sidecar child needed for this test
+        if goal == 4805:  # Stop this deterministic chain after its second proof.
             return None
-        return q, (*ticks[:-1], goal-sum(ticks[:-1]))
+        staged = list(ticks)
+        remaining = sum(ticks) - goal
+        for i in reversed(range(len(staged))):
+            take = min(remaining, staged[i] - 1)
+            staged[i] -= take
+            remaining -= take
+        assert remaining == 0
+        return q, tuple(staged)
 
     class Lane:
         active = False
@@ -187,7 +195,7 @@ def test_direct_sidecar_rearms_from_current_verified_parent(tmp_path, monkeypatc
         def start(self, request, identity):
             assert not self.active and kernels[-1] + request.workers == 4
             i = len(launches)
-            parent_clock, goal = [(4890, 4850), (4810, 4809)][i]
+            parent_clock, goal = [(4890, 4850), (4810, 4809), (4809, 4807)][i]
             assert sum(request.ticks) == goal
             assert identity['parent'] == runner.trace_identity(dict(trace=np.full((2, 21), parent_clock)))
             launches.append(goal)
@@ -196,6 +204,8 @@ def test_direct_sidecar_rearms_from_current_verified_parent(tmp_path, monkeypatc
         def drain(self):
             if not self.active or len(kernels) == 1:
                 return [], None
+            if sum(self.request.ticks) == 4807 and len(kernels) < 3:
+                return [], None
             self.active = False
             result = dict(event='result', q=self.request.q, ticks=self.request.ticks,
                           info=dict(last_defect=0., solver='target local residual'))
@@ -203,15 +213,29 @@ def test_direct_sidecar_rearms_from_current_verified_parent(tmp_path, monkeypatc
 
         close = drain
 
-    def kernel(*_args, workers):
+    def kernel(_library, ticks, *, workers):
         kernels.append(workers)
+        targets.append(sum(ticks))
         return SimpleNamespace(raw=None)
 
-    def project(q, *_args, observe, **_opts):
-        observe(128, 99.*runner.TOL, .051)
-        if len(kernels) == 1:
+    def project(q, *_args, observe, remember, **_opts):
+        remember(q)
+        n = len(kernels)
+        if n == 1:
+            assert not observe(128, 99.*runner.TOL, .051)
             return q, dict(last_defect=0., solver='target local residual', iterations=129)
-        observe(129, 99.*runner.TOL, .051)
+        if n == 2:
+            assert not observe(128, 99.*runner.TOL, .051)  # 4850 < 4890, but not < 4810.
+            if proof_ready:
+                defect = runner.TOL / 10  # Proof-ready, but above projection's own target.
+                assert observe(129, defect, .051)
+                return q, dict(last_defect=defect, solver='sidecar handoff', iterations=129)
+            assert observe(129, 99.*runner.TOL, .051)
+            return q, dict(last_defect=99.*runner.TOL, solver='sidecar handoff', iterations=129)
+        if n == 3 and not proof_ready:
+            assert observe(1, 99.*runner.TOL, .051)
+            return q, dict(last_defect=99.*runner.TOL, solver='sidecar handoff', iterations=1)
+        assert not observe(1, 99.*runner.TOL, .051)
         raise TimeoutError()
 
     monkeypatch.setattr(portfolio_lane, 'PortfolioLane', Lane)
@@ -228,6 +252,22 @@ def test_direct_sidecar_rearms_from_current_verified_parent(tmp_path, monkeypatc
     runner.save_durable_witness(source, w)
     assert runner.run(tmp_path, tmp_path/'map', tmp_path/'yaml', out, 'clockwise', None, 360., source, workers=4) == 0
     rows = [json.loads(line) for line in (out/'run.jsonl').read_text().splitlines()]
-    assert launches == [4850, 4809] and proofs == [4890, 4810, 4850, 4809]
-    assert [row['lap_s'] for row in rows if row['event'] == 'direct_sidecar_promoted'] == [4.809]
-    assert rows[-1]['best']['lap_s'] == pytest.approx(4.809)
+    assert launches == [4850, 4809, 4807]
+    assert [row['target_ms'] for row in rows if row['event'] == 'direct_attempt_start'] == targets
+    assert any(row['event'] == 'direct_attempt_progress' and row['stage'] == 'verifying' for row in rows)
+    promoted = [row['lap_s'] for row in rows if row['event'] == 'direct_sidecar_promoted']
+    if proof_ready:
+        assert proofs == [4890, 4810, 4850, 4809, 4730, 4807]
+        assert promoted == [] and rows[-1]['best']['lap_s'] == pytest.approx(4.730)
+    else:
+        from raceline_optimizer.search.drafts import direct_draft_spec, load_draft
+        assert targets == [4810, 4730, 4769, 4767]
+        assert proofs == [4890, 4810, 4850, 4809, 4807]
+        assert promoted == pytest.approx([4.809, 4.807])
+        assert rows[-1]['best']['lap_s'] == pytest.approx(4.807)
+        checkpoint = next(row for row in rows if row['event'] == 'direct_pending_saved' and row['target_ms'] == 4730)
+        trace = runner.trace_identity(dict(trace=np.full((2, 21), 4810)))
+        exact = advance(None, w.ticks, 4730, None)[1]
+        ident, name = direct_draft_spec('c'*64, 'a'*64, 'b'*64, trace, exact)
+        assert checkpoint['parent'] == trace and checkpoint['file'] == name
+        assert load_draft(out/'pending'/name, ident)[1] == exact

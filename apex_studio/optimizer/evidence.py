@@ -114,6 +114,7 @@ class OptimizerObserver:
         self.workspace, self.folder = workspace, folder
         self.identity = self.stamp = self.logged = None
         self.offset = 0
+        self.limited = False
         self.events = []
         self.digests = {}
 
@@ -125,6 +126,8 @@ class OptimizerObserver:
                         or (info.st_size == self.offset and self.stamp != info.st_ctime_ns)):
                     self.events.clear()
                     self.offset = 0
+                    self.limited = False
+                self.limited |= info.st_size > TEXT_LIMIT
                 self.identity, self.stamp, self.logged = identity, info.st_ctime_ns, info.st_mtime
                 stream.seek(self.offset)
                 data = stream.read(min(info.st_size, TEXT_LIMIT) - self.offset)
@@ -132,6 +135,7 @@ class OptimizerObserver:
                 self.offset += end
                 for line in data[:end].splitlines():
                     if len(self.events) >= 1024:
+                        self.limited = True
                         break
                     if len(line) <= LOG_LIMIT and (event := _object(line)):
                         self.events.append(event)
@@ -165,7 +169,9 @@ class OptimizerObserver:
         self._poll()
         summary = receipt(self.workspace, self.folder / "run-summary.json")
         proposal = baseline = target = paid = note = None
+        sidecar = foreground = promoted = initial = None
         candidates, proofs, claims = [], [], {}
+        sidecar_proofs = {}
         for event in self.events:
             kind = event.get("event")
             if kind == "proposal":
@@ -177,21 +183,40 @@ class OptimizerObserver:
                 paid = _number(row.get("paid_s"))
                 baseline = dict(_proof(row), proof_paid_s=_number(row.get("proof_paid_s")), paid_s=paid)
                 target = _number(event.get("target_ms"))
+                initial = baseline
                 claims.clear()
             elif kind == "candidate":
+                foreground = None
                 target, paid = _number(event.get("target_ms")), _number(event.get("paid_s"))
                 candidates.append(dict(_proof(event.get("verified")), target_ms=target, paid_s=paid,
                                        cut_ms=_number(event.get("cut_ms")), solver=_text(event.get("solver")),
                                        iterations=_number(event.get("iterations")), refused=_text(event.get("refused")),
                                        last_defect=_number(event.get("last_defect"))))
                 if isinstance(event.get("verified"), dict):
+                    initial = initial or candidates[-1]
                     claims.clear()
-            elif kind in ("verified_speed", "verified_margin", "verified_distributed_margin"):
-                proofs.append(_proof(event))
+            elif kind in ("verified_speed", "verified_margin", "verified_distributed_margin", "verified_direct_sidecar"):
+                proofs.append(dict(_proof(event), paid_s=_number(event.get("paid_s")),
+                                   kind=kind, target_ms=_number(event.get("target_ms"))))
+                initial = initial or proofs[-1]
+                if kind == "verified_direct_sidecar":
+                    row = proofs[-1]
+                    sidecar_proofs[row["witness"], row["witness_sha"]] = row
                 if kind == "verified_speed":
                     claims.clear()
                 elif kind == "verified_distributed_margin":
                     claims.update(dict.fromkeys(_sectors(event.get("sectors")), _text(event.get("witness"))))
+            elif kind in ("direct_attempt_start", "direct_attempt_progress"):
+                foreground = dict(target_ms=_number(event.get("target_ms")),
+                                  stage=_text(event.get("stage")))
+            elif kind in ("direct_sidecar_start", "direct_sidecar_stage", "direct_sidecar_progress", "direct_sidecar_terminal"):
+                sidecar = dict(target_ms=_number(event.get("target_ms")), stage=_text(event.get("stage")),
+                               active=kind != "direct_sidecar_terminal")
+            elif kind == "direct_sidecar_promoted":
+                row = _proof(event)
+                earlier = sidecar_proofs.get((row["witness"], row["witness_sha"]))
+                if earlier and all(row[k] == earlier[k] for k in ("lap_s", "extra_mm")):
+                    promoted = earlier
             elif kind == "phase":
                 note = dict(phase=_text(event.get("phase")), reason=_text(event.get("reason")))
             elif kind == "search_redirect":
@@ -223,8 +248,13 @@ class OptimizerObserver:
             if row["verified"]:
                 entry.update(verified=True, lap_s=row["lap_s"], extra_mm=row["extra_mm"], clearance=clearance,
                              widest_sectors=[s for s, name in sorted(claims.items()) if name == row["witness"]])
-        best = min((f for f in files.values() if f["verified"]), key=lambda f: (f["lap_s"], -f["extra_mm"]), default=None)
+        best = min((f for f in files.values() if f["verified"]), key=lambda f: (round(f["lap_s"] * 1000), -f["extra_mm"]), default=None)
         state = job["state"] if job else None
+        wins = [row for row in proofs if row["verified"]]
+        if promoted and not promoted["verified"]:
+            promoted = None
+        if initial:
+            initial = files[initial["witness"]] if initial["verified"] else None
         stop = _text(summary.get("stop"))
         if stop:
             phase = {"search error": "failed", "user interrupted": "stopped"}.get(stop, "finished")
@@ -242,7 +272,8 @@ class OptimizerObserver:
                     workers=_number(summary.get("workers")) or _number(metadata.get("workers")),
                     map_id=_text(metadata.get("map_id")), map_sha256=_text(metadata.get("map_sha256")),
                     direction=_text(metadata.get("direction")), resume_source=_text(metadata.get("resume_source")),
-                    note=note, logged_at=self.logged,
+                    note=note, logged_at=self.logged, log_limited=self.limited, foreground=foreground, sidecar=sidecar,
+                    initial=initial, promoted=promoted, proof_updates=wins,
                     proposal=proposal, baseline=baseline, candidates=candidates, best=best,
                     last_target_ms=_number(summary.get("last_target_ms")) if stop else target,
                     stop=stop, failure=_text(summary.get("failure")), witnesses=list(files.values()))

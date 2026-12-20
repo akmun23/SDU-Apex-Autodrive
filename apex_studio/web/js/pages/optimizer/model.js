@@ -36,9 +36,13 @@ export function searchDelay(runs) {
   return runs.some((run) => ['starting', 'searching'].includes(run.phase)) ? 2000 : 10000;
 }
 
-export function lapProgress({ baseline, candidates }) {
+export function lapProgress({ baseline, candidates, proof_updates = [] }) {
   const verified = candidates.filter((row) => row.verified);
-  const points = [baseline, ...verified].filter((row) => row?.verified && Number.isFinite(row.paid_s))
+  let best = Infinity;
+  const points = [baseline, ...verified, ...proof_updates.filter((row) => row.kind === 'verified_speed' || row.kind === 'verified_direct_sidecar')]
+    .filter((row) => row?.verified && Number.isFinite(row.paid_s) && Number.isFinite(row.lap_s))
+    .sort((a, b) => a.paid_s - b.paid_s || a.lap_s - b.lap_s)
+    .filter((row) => row.lap_s < best && (best = row.lap_s))
     .map((row) => ({ x: row.paid_s, y: row.lap_s }));
   return {
     count: `${verified.length} / ${candidates.length}`, points,
@@ -48,7 +52,47 @@ export function lapProgress({ baseline, candidates }) {
 
 export const fixed = (value, places = 3) => Number.isFinite(value) ? value.toFixed(places) : '—';
 export const margin = (value) => (value > 0 ? '+' : '') + fixed(value, 3);
-export const verifiedWitnesses = (run) => run.witnesses.filter((row) => row.verified);
+export const verifiedWitnesses = (run) => run.witnesses.filter((row) => row.verified)
+  .sort((a, b) => Math.round(a.lap_s * 1000) - Math.round(b.lap_s * 1000) || b.extra_mm - a.extra_mm);
+
+const targetText = (ms) => Number.isFinite(ms) ? ` for ${fixed(ms / 1000)} s` : '';
+
+export function workStatus(run) {
+  if (run.log_limited || run.stop || !['starting', 'searching', 'unknown'].includes(run.phase)
+    || ['failed', 'stopped', 'succeeded'].includes(run.job_state)) return [];
+  const qualifier = run.phase === 'unknown' ? 'Last recorded: ' : '';
+  const rows = [];
+  if (run.foreground) {
+    const action = { preparing: 'preparing', projecting: 'solving', verifying: 'verifying' }[run.foreground.stage];
+    rows.push(`${qualifier}Main search${targetText(run.foreground.target_ms)}${action ? ` · ${action}` : ''}`);
+  }
+  if (run.sidecar?.active) rows.push(`${qualifier}Parallel search${targetText(run.sidecar.target_ms)}`);
+  if (!rows.length && run.note?.phase) {
+    const phase = {
+      speed: 'Looking for a shorter lap', margin: 'Looking for more wall clearance',
+      portfolio: 'Trying different ways to improve speed or clearance',
+      redirect: 'Changing search strategy',
+    }[run.note.phase];
+    if (phase) rows.push(qualifier + phase);
+  }
+  return rows;
+}
+
+export function improvement(initial, best) {
+  if (!initial || !best) return null;
+  const timeMs = Math.round((initial.lap_s - best.lap_s) * 1e3);
+  const extraMm = Math.round((best.extra_mm - initial.extra_mm) * 1e3) / 1e3;
+  return { timeMs: timeMs || 0, extraMm: extraMm || 0 };
+}
+
+export function recentAttempts(run, limit = 5) {
+  return [
+    ...run.candidates.map((row) => ({...row, lane: 'Main search'})),
+    ...(run.proof_updates ?? []).map((row) => ({
+      ...row, lane: row.kind === 'verified_direct_sidecar' ? 'Parallel search' : ['verified_margin', 'verified_distributed_margin'].includes(row.kind) ? 'Clearance search' : 'Alternative search',
+    })),
+  ].sort((a, b) => (b.paid_s ?? -Infinity) - (a.paid_s ?? -Infinity)).slice(0, limit);
+}
 
 /** The witness whose line is drawn: the user's pick while it is still verified, else the best verified one. */
 export function shownWitness(run, picked) {

@@ -117,8 +117,10 @@ tries one curvature reshaping and checks it against the occupied map cells
 
 ## Optimizer
 
-In Studio choose a map and direction, optional verified NPZ, budget and worker
-count. For headless search:
+Open **Set up a search** to choose a map, direction and optional verified NPZ.
+The overview compares the best line to the first verified line. **Recent
+activity** shows the newest results first; replay details and raw output are
+under **Technical details and logs**. For headless search:
 
 ```bash
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \

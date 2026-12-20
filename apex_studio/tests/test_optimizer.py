@@ -269,7 +269,7 @@ def test_clearance_by_sector_and_widest_witness_claims(app, tmp_path):
     names = {key: f"practice-{key}-1.npz" for key in ("orbit", "profile")}
     for name in names.values():
         (folder / name).write_bytes(name.encode())
-    proof = lambda key, extra, **more: dict(witness=names[key], lap_s=4.8, extra_mm=extra, clearance_profile=profile(extra),
+    proof = lambda key, extra, **more: dict(witness=names[key], lap_s=4.800000000000001 if key == "profile" else 4.8, extra_mm=extra, clearance_profile=profile(extra),
                                             witness_sha=hashlib.sha256(names[key].encode()).hexdigest(), **more)
     (folder / "run.jsonl").write_text(
         line(dict(ATTEMPT, verified=proof("orbit", 1.)))
@@ -286,3 +286,34 @@ def test_clearance_by_sector_and_widest_witness_claims(app, tmp_path):
     assert rows[names["profile"]]["clearance"]["sectors"][2] == {k: v for k, v in sector(2, 4.).items() if k != "sector"}
     assert "clearance" not in run["candidates"][0]
     assert run["best"]["witness"] == names["profile"]
+
+
+def test_sidecar_proof_and_handoff_are_shown_separately(app, tmp_path):
+    folder = tmp_path / "cli"
+    folder.mkdir()
+    second = dict(PROOF, witness="parallel.npz", lap_s=4.790, extra_mm=2, paid_s=80.)
+    for row in (PROOF, second):
+        (folder / row["witness"]).write_bytes(DATA)
+    log = folder / "run.jsonl"
+    log.write_text(line(ATTEMPT) + line(dict(event="direct_attempt_start", target_ms=4731, stage="preparing")) +
+                   line(dict(event="direct_sidecar_start", target_ms=4790)) +
+                   line(dict(event="verified_direct_sidecar", **second)))
+    def current():
+        return request(app, query="?run=workspace:cli")["current"]
+    evidence = current()
+    assert evidence["initial"]["lap_s"] == 4.811 and evidence["best"]["lap_s"] == 4.790
+    assert evidence["foreground"]["target_ms"] == 4731 and evidence["sidecar"]["active"]
+    assert evidence["proof_updates"][0]["lap_s"] == 4.790 and evidence["promoted"] is None
+    with log.open("a") as out:
+        out.write(line(dict(event="direct_sidecar_promoted", **dict(second, lap_s=1))))
+    assert current()["promoted"] is None
+    with log.open("a") as out:
+        out.write(line(dict(event="direct_sidecar_terminal", target_ms=4790)) +
+                  line(dict(ATTEMPT, target_ms=4731, solver="sidecar handoff", verified=None)) +
+                  line(dict(event="direct_sidecar_promoted", **second)))
+    assert current()["promoted"]["lap_s"] == 4.790
+    assert not current()["sidecar"]["active"] and current()["foreground"] is None
+    (folder / second["witness"]).write_bytes(b"changed")
+    evidence = current()
+    assert evidence["promoted"] is None and not evidence["proof_updates"]
+    assert evidence["best"]["lap_s"] == 4.811

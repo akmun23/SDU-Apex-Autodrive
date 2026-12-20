@@ -11,7 +11,7 @@ import { mapView } from '../js/map/mapview.js';
 import { fitBounds, pixelToWorld, project, unproject, zoomAt } from '../js/map/transform.js';
 import { startBlock as mappingStartBlock } from '../js/pages/mapping/model.js';
 import { brakeRegions, comparisonSeries, detailHref, mapForLine, prepareLine, profileSeries, selectLine, selectedIds } from '../js/pages/maps/model.js';
-import { lapProgress, seedChoices, seedKey, seedLabel, startBody } from '../js/pages/optimizer/model.js';
+import { improvement, recentAttempts, workStatus, lapProgress, seedChoices, seedKey, seedLabel, startBody } from '../js/pages/optimizer/model.js';
 import { changedValues, nameError } from '../js/pages/params/model.js';
 import { lapOverlay } from '../js/pages/runs/series.js';
 import { racelineOptions, requestBody, startBlock as simStartBlock, trackRacelines } from '../js/pages/sim/model.js';
@@ -373,4 +373,19 @@ test('raceline choices are only this track\'s reference and its few fastest line
   assert.equal(racelineOptions(options, 'practice')[0].label, 'Practice · 4.800 s');
   assert.equal(racelineOptions(options, 'practice', 'a').at(-1).label, 'A · no lap time');
   assert.equal(trackRacelines(options, 'practice').length, 8);
+});
+
+test('optimizer separates verified improvements, active work and newest attempt', () => {
+  const baseline = { verified: true, paid_s: 15, lap_s: 4.811, extra_mm: 2 };
+  const winner = { verified: true, paid_s: 80, lap_s: 4.79, extra_mm: 1.8, kind: 'verified_direct_sidecar' };
+  const run = { baseline, candidates: [{ paid_s: 52, verified: false }, { paid_s: 81, verified: false }],
+    proof_updates: [winner], phase: 'searching', foreground: { target_ms: 4731, stage: 'projecting' },
+    sidecar: { target_ms: 4790, active: true } };
+  assert.deepEqual(lapProgress(run).series.y, [4.811, 4.79]);
+  assert.deepEqual(recentAttempts(run).map(r => [r.paid_s, r.lane]),
+    [[81, 'Main search'], [80, 'Parallel search'], [52, 'Main search']]);
+  assert.deepEqual(improvement(baseline, winner), { timeMs: 21, extraMm: -0.2 });
+  assert.deepEqual(workStatus(run), ['Main search for 4.731 s · solving', 'Parallel search for 4.790 s']);
+  assert.deepEqual(workStatus({ ...run, log_limited: true }), []);
+  assert.match(workStatus({ ...run, phase: 'unknown' })[0], /^Last recorded/);
 });

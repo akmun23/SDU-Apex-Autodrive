@@ -255,7 +255,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
         record('direct_sidecar_promoted',saved)
         return True
 
-    def start_sidecar(old,proof,road,wide_target,foreground,*,depth=0,fallback=False,initial_cut=40):
+    def start_sidecar(old,proof,road,wide_target,*,depth=0,fallback=False,initial_cut=40):
         from raceline_optimizer.proposals.margin_lane import FloorLaneRequest
         step=(1 if fallback else 2) if depth else initial_cut
         goal=sum(old.ticks)-step
@@ -340,19 +340,20 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 record('direct_sidecar_refused',dict(context,reason=str(exc)))
             record('direct_sidecar_terminal',dict(context,outcome=status,seconds=result.get('seconds'),
                                                    reason=result.get('error')))
-            # collect() releases the completed lane before this callback.
-            # Continue only this foreground's live chain, and only from a
-            # candidate that just passed the full proof and was archived.
-            if foreground.live and budget_s-paid()>2.:
-                if next_parent is not None:
-                    try:start_sidecar(*next_parent,road,wide_target,foreground,depth=depth+1)
+            # collect() already released the lane. Continue a winning chain
+            # across foreground handoffs, but not after a faster primary proof.
+            # close() passes qualify=False and must never start new work.
+            if qualify and budget_s-paid()>2.:
+                incumbent_ms=sum(accepted_witness.ticks)
+                if next_parent is not None and goal<incumbent_ms:
+                    try:start_sidecar(*next_parent,road,wide_target,depth=depth+1)
                     except (ValueError,RuntimeError,OSError) as exc:
                         record('direct_sidecar_refused',dict(context,next_target_ms=goal-2,reason=str(exc)))
-                elif step==2 and terminal_nonproof:
+                elif step==2 and terminal_nonproof and sum(old.ticks)<=incumbent_ms:
                     record('direct_sidecar_fallback',dict(context,next_target_ms=sum(old.ticks)-1))
                     # No seed is taken from the failed 2 ms projection. The
                     # fallback regenerates advance from the same proved parent.
-                    try:start_sidecar(old,proof,road,wide_target,foreground,depth=depth,fallback=True)
+                    try:start_sidecar(old,proof,road,wide_target,depth=depth,fallback=True)
                     except (ValueError,RuntimeError,OSError) as exc:
                         record('direct_sidecar_refused',dict(context,next_target_ms=sum(old.ticks)-1,
                                                              reason=str(exc)))
@@ -499,6 +500,21 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 if sidecar_eligible and not floor_lane.busy:
                     native_workers=min(native_workers,workers-1)
                 can_sidecar=sidecar_eligible and native_workers<workers and (not floor_lane.busy or inherited_direct)
+                attempt=dict(target_ms=target,cut_ms=cut,
+                             parent=trace_identity(accepted_proof) if accepted_proof is not None else None)
+                status_stage='preparing'
+                last_status=paid()
+                record('direct_attempt_start',dict(attempt,stage=status_stage,paid_s=last_status))
+
+                def direct_status(stage,iteration=None,defect=None):
+                    nonlocal status_stage,last_status
+                    now=paid()
+                    if stage==status_stage and now-last_status<30.:
+                        return
+                    status_stage,last_status=stage,now
+                    record('direct_attempt_progress',dict(attempt,stage=stage,paid_s=now,
+                           seconds=now-init_start,projection_iteration=iteration,projection_defect=defect))
+
                 k=LiteralPrefixKernel(plant.library,N,workers=native_workers)
                 if not resumed:z=condition(z,N,k.raw,poll)
                 draft_spec=None
@@ -541,6 +557,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                         return False
                     tried_early=True
                     early_start=paid()
+                    direct_status('verifying')
                     record('direct_joint_probe',dict(target_ms=target,defect=defect,cut_ms=cut))
                     try:
                         draft=make_fixture(N,z[:,21:],cycle(z,road.winding),winding=road.winding,
@@ -556,10 +573,15 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 opts=dict(try_qualify=check_direct) if parent is not None and cut==1 else {}
                 if draft_spec is not None:opts['remember']=remember_direct
                 sidecar_dispatched=False
-                foreground=SimpleNamespace(live=True)
-                def observe_sidecar(iteration,defect,clearance):
+                def observe_direct(iteration,defect,_clearance):
                     nonlocal can_sidecar,sidecar_dispatched
+                    direct_status('projecting',iteration,defect)
+                    if floor_lane is None:return False
                     if floor_lane.direct_busy:floor_lane.collect()
+                    if side_verified is not None and sum(side_verified[0].ticks)<sum(ns):
+                        # Yield before another tangent solve. The caller still
+                        # immediately proves this iterate if its defect <= TOL.
+                        return True
                     if (can_sidecar and not floor_lane.disabled and not floor_lane.busy
                             and iteration>=128 and defect>16.*TOL and budget_s-paid()>2.):
                         can_sidecar=False
@@ -567,16 +589,15 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                         # attempt. Explore a distinct, smaller clock now rather
                         # than leaving the freed evaluator idle.
                         width=1 if inherited_direct else 40
-                        try:sidecar_dispatched=bool(start_sidecar(accepted_witness,accepted_proof,road,target,foreground,
+                        try:sidecar_dispatched=bool(start_sidecar(accepted_witness,accepted_proof,road,target,
                                                                initial_cut=width))
                         except (ValueError,RuntimeError,OSError) as exc:
                             record('direct_sidecar_refused',dict(target_ms=sum(accepted_witness.ticks)-width,
                                                                 reason=str(exc)))
-                if can_sidecar or (floor_lane is not None and floor_lane.direct_busy):
-                    opts['observe']=observe_sidecar
+                    return False
                 try:
-                    try:q,info=projection(z,k,road,poll,reserve=lambda:budget_s-paid()<=2.,**opts)
-                    finally:foreground.live=False
+                    q,info=projection(z,k,road,poll,reserve=lambda:budget_s-paid()<=2.,
+                                      observe=observe_direct,**opts)
                     proof_start=paid()
                     row=dict(target_ms=target,cut_ms=cut,**info)
                     if tried_early:row['early_joint_seconds']=early_seconds
@@ -589,6 +610,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                         q=np.column_stack((witness.knots[:-1],witness.commands))
                         row['early_joint_seam']=True
                     if checked is None and row['last_defect']<=TOL:
+                        direct_status('verifying')
                         witness=make_fixture(N,q[:,21:],cycle(q,road.winding),winding=road.winding,
                             map_sha256=authority.map_digest,route_sha256=authority.route.sha256,
                             model_sha256=plant.digest)
@@ -606,6 +628,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                                     row['initial_proof_refusal']=row.pop('refused')
                                     row['repaired_recursive_seam']=True
                     if checked is None and parent is not None and joint_repair_eligible(info,budget_s-paid()):
+                        direct_status('verifying')
                         rescue_start=paid()
                         try:
                             draft=make_fixture(N,q[:,21:],cycle(q,road.winding),winding=road.winding,
@@ -631,7 +654,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
                 # refusal and select a new parent (even at the next loop top).
                 # Keep the original 80 ms accepted draft under its original
                 # parent/schedule before consuming any such pending promotion.
-                if ((checked is None and (info['solver']=='proof reserve' or sidecar_dispatched))
+                if ((checked is None and (info['solver'] in ('proof reserve','sidecar handoff') or sidecar_dispatched))
                         or proof_paid>budget_s):
                     keep_direct(last_accepted)
                 if checked is not None and proof_paid<=budget_s:
