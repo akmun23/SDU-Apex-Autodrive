@@ -27,6 +27,8 @@ if [[ -e "${run_parent}/run" ]]; then
 fi
 
 mkdir -p "${run_parent}"
+# Keep the bag on the host even when live_runs points outside the source mount.
+run_parent="$(realpath -e -- "${run_parent}")"
 recorder_cpuset_args=()
 if [[ -n "${SDU_APEX_RECORDER_CPUSET_CPUS:-}" ]]; then
   [[ "${SDU_APEX_RECORDER_CPUSET_CPUS}" =~ ^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$ ]] || {
@@ -39,9 +41,10 @@ exec docker run --rm --name "${container}" \
   --network=host --ipc=host \
   --log-opt max-size=10m --log-opt max-file=3 \
   "${ros_domain_args[@]}" \
-  -e ROSBAG_OUTPUT="/workspace/src/live_runs/${run_id}/run" \
+  -e ROSBAG_OUTPUT="/trial-output/run" \
   -e "SDU_APEX_RECORDER_CPUSET_CPUS=${SDU_APEX_RECORDER_CPUSET_CPUS:-}" \
   -v "${repo_root}:/workspace/src:rw" \
+  -v "${run_parent}:/trial-output:rw" \
   --entrypoint /bin/bash \
   "${image}" -lc '
     set -e
