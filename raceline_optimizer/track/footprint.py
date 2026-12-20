@@ -3,6 +3,7 @@ import ctypes as C
 from contextlib import contextmanager
 from ctypes.util import find_library
 from math import cos, hypot, isfinite, sin
+from itertools import islice
 import math
 import struct
 import threading
@@ -22,7 +23,12 @@ class IndexedRoad:
             raise ValueError("invalid road")
         self.w=width*resolution; self.h=height*resolution; self.o=tuple(origin)
         if not all(isfinite(x) for x in (self.w,self.h)): raise ValueError("invalid extent")
-        self.yaw=map_yaw; self.body=tuple(body)
+        self.yaw=map_yaw
+        self._map_cos, self._map_sin = cos(map_yaw), sin(map_yaw)
+        L,R,B,T=body
+        self._body_corners=((L,B),(R,B),(R,T),(L,T))
+        self._body_lo=np.array([L,B])
+        self._body_hi=np.array([R,T])
         rows, cols = np.where(~grid.free)
         if not len(rows):
             raise ValueError("road has no closed cells")
@@ -33,34 +39,59 @@ class IndexedRoad:
                                 self.hi[:, None, :], self.lo[:, None, :])
         self.tree = cKDTree((self.lo + self.hi) * .5)
         self.halfdiag=resolution/(2.**.5)
-        self.radius=max(hypot(a,b) for a in body[:2] for b in body[2:])
+        self.radius=max(hypot(a,b) for a,b in self._body_corners)
+        self._guard_scale = max(1., self.w, self.h, self.radius)
+        self._guard_eps = 128 * np.finfo(float).eps
 
     def footprint(self,xy,yaw):
-        return [self.single(p,a) for p,a in zip(xy,yaw,strict=True)]
+        inputs=zip(xy,yaw,strict=True)
+        distances=[]
+        # Native proof already submits 128 poses at a time; bound scratch
+        # here too when seed verification sends a whole trajectory.
+        while batch := list(islice(inputs,128)):
+            distances.extend(self._footprints(batch))
+        return distances
 
-    def single(self,xy,yaw):
+    def _footprints(self,batch):
+        poses=[self._pose(p,a) for p,a in batch]
+        distances=[pose[-1] for pose in poses]
+        active=[i for i,boundary in enumerate(distances) if boundary!=0.]
+        if not active:return distances
+        # Find exact nearest cell centres in one call for the block. Keep
+        # variable-sized candidate lists streaming one footprint at a time.
+        vertices=[poses[i][4] for i in active]
+        nearest=self.tree.query(vertices)[0].min(axis=1)
+        for i,n in zip(active,nearest,strict=True):
+            x,y,*_=poses[i]
+            upper=min(distances[i],float(n))
+            guard=self._guard_eps*max(self._guard_scale,abs(x),abs(y),upper)
+            inds=self.tree.query_ball_point((x,y),self.radius+self.halfdiag+upper+guard)
+            distances[i]=self._distance(poses[i],inds)
+        return distances
+
+    def _pose(self,xy,yaw):
         if len(xy)!=2 or not all(isfinite(x) for x in (*xy,yaw)): raise ValueError("invalid pose")
-        c,s=cos(self.yaw),sin(self.yaw)
+        c,s=self._map_cos,self._map_sin
         dx,dy=xy[0]-self.o[0],xy[1]-self.o[1]
         x,y=c*dx+s*dy,-s*dx+c*dy
         c,s=cos(yaw-self.yaw),sin(yaw-self.yaw)
-        L,R,B,T=self.body
-        a=np.array([(x+c*u-s*v,y+s*u+c*v) for u,v in ((L,B),(R,B),(R,T),(L,T))])
+        a=np.array([(x+c*u-s*v,y+s*u+c*v) for u,v in self._body_corners])
         if not np.isfinite(a).all(): raise ValueError("invalid transformed pose")
         amin=a.min(0); amax=a.max(0)
         boundary=max(0.,min(amin[0],self.w-amax[0],amin[1],self.h-amax[1]))
-        if boundary==0.: return boundary
-        # A vertex belongs to the car and each indexed centre belongs to a cell.
-        upper=min(boundary,float(self.tree.query(a)[0].min()))
-        # Inclusion guard only; never alters the computed distance.
-        guard=128*np.finfo(float).eps*max(1.,self.w,self.h,abs(x),abs(y),self.radius,upper)
-        inds=self.tree.query_ball_point((x,y),self.radius+self.halfdiag+upper+guard)
+        return x,y,c,s,a,amin,amax,boundary
+
+    def single(self,xy,yaw):
+        return self.footprint([xy],[yaw])[0]
+
+    def _distance(self,pose,inds):
+        x,y,c,s,a,amin,amax,boundary=pose
         if not inds:return boundary
         lo=self.lo[inds]; hi=self.hi[inds]
         p=self.corners[inds]-[x,y]
         p=p@np.array([[c,-s],[s,c]])
         pmin=p.min(axis=1); pmax=p.max(axis=1)
-        rb=np.array([L,B]); rt=np.array([R,T])
+        rb,rt=self._body_lo,self._body_hi
         if np.any(np.all((lo<=amax)&(hi>=amin)&(pmin<=rt)&(pmax>=rb),axis=1)): return 0.
         av=np.maximum(0.,np.maximum(lo[:,None,:]-a,a-hi[:,None,:]))
         pv=np.maximum(0.,np.maximum(rb-p,p-rt))
