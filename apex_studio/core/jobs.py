@@ -20,7 +20,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from typing import Any, Sequence
 
-from apex_studio.core.paths import ApiError, TEXT_LIMIT, open_file
+from apex_studio.core.paths import ApiError, TEXT_LIMIT, open_child_file, open_file
 
 _ID = re.compile(r"[0-9]{8}T[0-9]{6}-[A-Za-z0-9_-]{1,64}-[0-9a-f]{4}")
 _KIND = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -182,7 +182,7 @@ class JobManager:
         if not _ID.fullmatch(job_id):
             raise ApiError(404, "job_not_found", "Job does not exist.")
         try:
-            with open_file(self.directory, f"{job_id}.json") as (stream, info):
+            with open_child_file(self.directory, f"{job_id}.json") as (stream, info):
                 if info.st_size > TEXT_LIMIT:
                     raise ValueError("Job metadata exceeds its size limit.")
                 job = json.loads(stream.read(TEXT_LIMIT + 1))
