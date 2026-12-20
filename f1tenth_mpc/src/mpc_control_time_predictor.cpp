@@ -255,17 +255,6 @@ MpcControlTimeStatus predict_to_control_time(
         }
         causal_command_history = &effective_command_history;
     }
-    const auto record_command_event = [&result](
-        const MpcCommandHistoryEntry &entry) {
-        if (entry.stamp_ns <= 0 ||
-            result.command_event_stamp_count >=
-                result.command_event_stamps_ns.size()) return;
-        if (result.command_event_stamp_count > 0 &&
-            result.command_event_stamps_ns[
-                result.command_event_stamp_count - 1] == entry.stamp_ns) return;
-        result.command_event_stamps_ns[
-            result.command_event_stamp_count++] = entry.stamp_ns;
-    };
     if (known_source_projection) {
         if (!std::isfinite(known_source_projection->s) ||
             !std::isfinite(known_source_projection->lateral_error) ||
@@ -293,8 +282,6 @@ MpcControlTimeStatus predict_to_control_time(
         const int64_t plant_stamp_ns = source_plant_stamp_ns;
         const double initial_progress_m = source_plant_progress_m;
         result.plant_source_stamp_ns = plant_stamp_ns;
-        result.plant_to_sensor_s = static_cast<double>(
-            source_state.source_stamp_ns - plant_stamp_ns) * kNsToSeconds;
         result.progress_m = initial_progress_m;
 
         if (!plant.source_plant_initialized &&
@@ -323,12 +310,10 @@ MpcControlTimeStatus predict_to_control_time(
                         trajectory_count, lap_length_m)) return false;
                 cursor_ns = segment_end_ns;
                 if (!has_next) break;
-                record_command_event(next_command);
                 if (!vehicle_model_queue_command(&plant,
                         static_cast<float>(next_command.steering_command_rad),
                         static_cast<float>(next_command.throttle_normalized),
                         next_command.throttle_valid ? 1 : 0)) return false;
-                ++result.command_changes_used;
                 if (++guard > kMpcCommandHistoryCapacity) return false;
             }
             return true;
@@ -351,20 +336,7 @@ MpcControlTimeStatus predict_to_control_time(
             plant.u = static_cast<float>(std::max(0.0, source_state.u));
             plant.v = static_cast<float>(source_state.v);
             plant.r = static_cast<float>(source_state.yaw_rate);
-            result.sensor_state_fused = true;
         }
-
-        /* Persist the hidden plant at the newest measurement epoch, not at
-         * the future control epoch. At 40 Hz, a legal observation commonly
-         * arrives with a source stamp about 5 ms before the previous
-         * control-time prediction. Carrying the latter makes every following
-         * observation appear retroactive and silently disables state fusion.
-         * The caller carries this snapshot to the next callback; plant_state
-         * below remains the separate copy advanced to the control instant. */
-        result.plant_handoff_state = plant;
-        result.plant_handoff_state_valid = true;
-        result.plant_handoff_stamp_ns = cursor_ns;
-        result.plant_handoff_progress_m = result.progress_m;
 
         if (!propagate_until(target_stamp_ns))
             return MpcControlTimeStatus::kInvalidModelStep;
