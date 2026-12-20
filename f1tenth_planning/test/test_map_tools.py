@@ -54,6 +54,40 @@ def test_mapped_raceline_only_writes_a_feasible_baseline(tmp_path):
     indices = np.r_[0, np.arange(len(forward)-1, 0, -1)]
     np.testing.assert_array_equal(backward[:, 1:3], forward[indices, 1:3])
     np.testing.assert_array_equal(backward[:, 4], -forward[indices, 4])
-    result = build('competition')
-    assert result.returncode == 2 and 'rad steering' in result.stderr
-    assert not list((tmp_path / 'competition').glob('*'))
+    for direction in ("clockwise", "counterclockwise"):
+        result = build("competition", direction, direction)
+        assert result.returncode == 0, result.stderr
+        reshaped = json.loads((tmp_path / direction / "report.json").read_text())
+        geometry = reshaped["geometry_extraction"]
+        assert reshaped["direction"] == direction and geometry["curvature_reshaped"]
+        assert geometry["continuous_steering_upper_bound_rad"] < 0.523598
+        assert reshaped["minimum_signed_footprint_clearance_m"] >= 0.
+
+
+def test_reshaped_seed_does_not_export_on_late_clearance_failure(tmp_path):
+    # Exercise the actual CLI and solver; inject a filled-cell contact at the
+    # last footprint check to prove that no successful output survives it.
+    script = r"""
+from contextlib import contextmanager
+from pathlib import Path
+import runpy
+import sys
+import numpy as np
+from raceline_optimizer.track import footprint
+
+@contextmanager
+def cell_contact(*args, **kwargs):
+    yield lambda xy, heading: np.zeros(len(xy))
+
+footprint.geos_footprint_session = cell_contact
+sys.argv = sys.argv[1:]
+sys.path.insert(0, str(Path(sys.argv[0]).resolve().parent))
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+    output = tmp_path / "rejected"
+    result = subprocess.run(
+        [sys.executable, "-c", script, "f1tenth_planning/map_tools/generate_geometric_raceline.py",
+         "--map", "f1tenth_planning/maps/competition.yaml", "--output-dir", str(output)],
+        cwd=ROOT, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 2 and "minimum signed clearance" in result.stderr
+    assert not output.exists()

@@ -16,11 +16,18 @@ from pathlib import Path
 import networkx as nx
 import numpy as np
 import yaml
+from scipy.interpolate import CubicSpline
+from scipy.ndimage import gaussian_filter1d
+from scipy.optimize import minimize
+from scipy.spatial import cKDTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from centerline import (DEFAULT_WALL_MARGIN_M, Track, footprint_clearances, load_grid,  # noqa: E402
                         map_to_track, skeleton_cycle, validated_track)
-from raceline_optimizer.track.authority import MapGrid  # noqa: E402
+from raceline_optimizer.track.authority import BODY_LIMITS, MapGrid  # noqa: E402
+
+
+from raceline_optimizer.track.footprint import geos_footprint_session  # noqa: E402
 
 
 STEERING_LIMIT_RAD = 0.523598
@@ -160,7 +167,7 @@ def _signed_direction(xy: np.ndarray) -> str:
     return "counterclockwise" if area2 >= 0. else "clockwise"
 
 
-def _dense_footprint_check(grid: MapGrid, track: Track) -> dict:
+def _dense_footprint_check(grid: MapGrid, track: Track, *, conservative: bool = False) -> dict:
     # Check poses no farther apart than one third of a map cell. Subtract a
     # motion bound between poses (translation plus corner rotation), in addition
     # to the conservative correction between the footprint probes.
@@ -170,10 +177,18 @@ def _dense_footprint_check(grid: MapGrid, track: Track) -> dict:
     pose = np.asarray([track.at(float(s)) for s in query_s])
     heading = pose[:, 2]
     pose_step = track.length / count
-    next_heading = np.roll(heading, -1)
-    yaw_step = np.abs((next_heading - heading + math.pi) % (2. * math.pi) - math.pi)
-    motion_bound = .5 * (pose_step + .5 * np.max(yaw_step))
-    clearance = footprint_clearances(grid, pose) - motion_bound
+    if conservative:
+        translation, yaw = _pose_rates(track)
+        radius = math.hypot(max(map(abs, BODY_LIMITS[:2])), max(map(abs, BODY_LIMITS[2:])))
+        motion_bound = .5 * pose_step * (translation + radius * yaw)
+        with geos_footprint_session(grid.free, grid.resolution, grid.origin, grid.yaw,
+                                    BODY_LIMITS, binary_candidates=True) as distance:
+            clearance = distance(pose[:, :2], heading) - DEFAULT_WALL_MARGIN_M - motion_bound
+    else:
+        next_heading = np.roll(heading, -1)
+        yaw_step = np.abs((next_heading - heading + math.pi) % (2. * math.pi) - math.pi)
+        motion_bound = .5 * (pose_step + .5 * np.max(yaw_step))
+        clearance = footprint_clearances(grid, pose) - motion_bound
     min_clearance = float(np.min(clearance))
     if not math.isfinite(min_clearance) or min_clearance < 0.:
         raise ValueError(
@@ -185,9 +200,105 @@ def _dense_footprint_check(grid: MapGrid, track: Track) -> dict:
         "minimum_signed_footprint_clearance_m": min_clearance,
         "footprint_check_pose_spacing_m": pose_step,
         "footprint_check_poses": count,
-        "footprint_source": "centerline production rear-axle footprint probes; 0.510 x 0.273 m body",
+        "footprint_source": ("filled map cells against rear-axle rectangle" if conservative else
+                             "centerline production rear-axle footprint probes; 0.510 x 0.273 m body"),
         "between_pose_motion_bound_m": motion_bound,
     }
+
+
+def _pose_rates(track: Track) -> tuple[float, float]:
+    ds = np.diff(np.r_[track.s, track.length])
+    delta = np.roll(track.xy, -1, axis=0) - track.xy
+    yaw = (np.roll(track.heading, -1) - track.heading + math.pi) % (2. * math.pi) - math.pi
+    if not np.all(np.isfinite(ds)) or np.any(ds <= 0.):
+        raise ValueError("invalid station spacing in reshaped line")
+    rates = float(np.max(np.linalg.norm(delta, axis=1) / ds)), float(np.max(np.abs(yaw) / ds))
+    if not all(map(math.isfinite, rates)):
+        raise ValueError("nonfinite motion in reshaped line")
+    return rates
+
+
+def _continuous_steering_bound(track: Track) -> float:
+    # Bound curvature of the same periodic cubic used for exported node
+    # headings. On each interval the quadratic velocity and linear
+    # acceleration lie in the convex hulls of their Bernstein controls.
+    stations = np.r_[track.s, track.length]
+    cs = CubicSpline(stations, np.vstack((track.xy, track.xy[0])), bc_type="periodic")
+    v, a = cs(stations, 1), cs(stations, 2)
+    v0, v2 = v[:-1], v[1:]
+    a0, a1 = a[:-1], a[1:]
+    v1 = v0 + .5 * np.diff(stations)[:, None] * a0
+    forward = (v0 + v2)
+    length = np.linalg.norm(forward, axis=1)
+    if np.any(length <= 0.) or not np.all(np.isfinite(length)):
+        return math.inf
+    forward /= length[:, None]
+    speed_lb = np.minimum.reduce([(w*forward).sum(axis=1) for w in (v0, v1, v2)])
+    if not np.all(np.isfinite(speed_lb)) or np.any(speed_lb <= 0.):
+        return math.inf
+    def cross(u, w):
+        return u[:, 0]*w[:, 1] - u[:, 1]*w[:, 0]
+    # The bilinear product of degree 2 and degree 1 has degree 3.
+    c0, c3 = cross(v0, a0), cross(v2, a1)
+    c1 = (cross(v0, a1) + 2.*cross(v1, a0)) / 3.
+    c2 = (cross(v2, a0) + 2.*cross(v1, a1)) / 3.
+    kappa_bound = np.max(np.maximum.reduce([np.abs(c) for c in (c0, c1, c2, c3)]) / speed_lb**3)
+    return math.atan(STEERING_WHEELBASE_M * kappa_bound)
+
+
+def _curvature_candidate(grid: MapGrid, track: Track, spacing: float) -> Track:
+    """Propose a gentler loop by moving the centerline across the corridor."""
+    # Fix the solve order by position so cyclic reindexing does not change it.
+    start = int(np.lexsort(track.xy.T[::-1])[0])
+    xy = np.roll(track.xy, -start, axis=0)
+    heading = np.roll(track.heading, -start)
+    normals = np.column_stack((-np.sin(heading), np.cos(heading)))
+    left, right = grid.side_clearances(xy, heading).T
+    # Limit how far the proposal can leave the original corridor. These are
+    # search bounds only; the rear-axle footprint is checked on the final line.
+    travel = np.clip(np.column_stack((right, left)) - STEERING_WHEELBASE_M, 0., STEERING_WHEELBASE_M)
+    travel[:, 0] *= -1.
+    target = .87 * math.tan(STEERING_LIMIT_RAD) / STEERING_WHEELBASE_M
+
+    def objective(offset):
+        points = xy + normals * offset[:, None]
+        w = np.roll(points, -1, axis=0) - points
+        v = np.roll(w, 1, axis=0)
+        z = v + w
+        v2, w2, z2 = ((edge * edge).sum(axis=1) + 1.e-10 for edge in (v, w, z))
+        inv = 2. / np.sqrt(v2 * w2 * z2)
+        k = inv * (v[:, 0]*w[:, 1] - v[:, 1]*w[:, 0])
+        excess = np.maximum(0., np.abs(k) - target)
+        dk = (2. * excess * np.sign(k))[:, None]
+        gv = dk * (inv[:, None]*np.column_stack((w[:, 1], -w[:, 0]))
+                   - k[:, None]*(v/v2[:, None] + z/z2[:, None]))
+        gw = dk * (inv[:, None]*np.column_stack((-v[:, 1], v[:, 0]))
+                   - k[:, None]*(w/w2[:, None] + z/z2[:, None]))
+        grad = gv - gw - np.roll(gv, -1, axis=0) + np.roll(gw, 1, axis=0)
+        return (excess @ excess + .001*(offset @ offset),
+                (grad * normals).sum(axis=1) + .002*offset)
+
+    result = minimize(objective, np.zeros(len(xy)), jac=True, method="L-BFGS-B",
+                      bounds=travel,
+                      options={"ftol": 1.e-11, "gtol": 1.e-7, "maxcor": 20})
+    if not np.all(np.isfinite(result.x)) or not math.isfinite(float(result.fun)):
+        raise ValueError("curvature reshaping produced a nonfinite candidate")
+    # Smooth the residual grid-scale ripples before checking exported geometry.
+    sigma = spacing / (track.length / len(xy))
+    points = gaussian_filter1d(xy + normals*result.x[:, None], sigma, axis=0, mode="wrap")
+    candidate = validated_track(grid, points, spacing, "curvature reshaping", smoothing=0.)
+    # Conservative topology screen: potentially overlapping non-neighbor
+    # chord boxes are rejected rather than relying on near-collinear predicates.
+    xy = candidate.xy
+    end = np.roll(xy, -1, axis=0)
+    max_chord = np.linalg.norm(end - xy, axis=1).max()
+    for i, j in cKDTree((xy + end) / 2.).query_pairs(max_chord + 1.e-9):
+        if j - i in (1, len(xy) - 1):
+            continue
+        if ((np.minimum(xy[i], end[i]) <= np.maximum(xy[j], end[j]) + 1.e-9).all()
+                and (np.minimum(xy[j], end[j]) <= np.maximum(xy[i], end[i]) + 1.e-9).all()):
+            raise ValueError("curvature reshaping could create a loop crossing")
+    return candidate
 
 
 def _extract_centerline(grid: MapGrid, spacing: float):
@@ -276,16 +387,34 @@ def build(args: argparse.Namespace) -> dict:
     else:
         chosen = args.direction
         direction_reason = "explicit --direction selection"
+    original = track
     if _signed_direction(track.xy) != chosen:
         track = track.reversed()
 
-    max_abs_kappa = float(np.max(np.abs(track.kappa)))
-    max_steering = math.atan(STEERING_WHEELBASE_M * max_abs_kappa)
+    def steering(line):
+        return math.atan(STEERING_WHEELBASE_M * float(np.max(np.abs(line.kappa))))
+
+    max_steering = steering(track)
     if not math.isfinite(max_steering) or max_steering > STEERING_LIMIT_RAD + 1.e-9:
-        raise ValueError(
-            f"extracted geometry requires {max_steering:.6f} rad steering, "
-            f"source limit is {STEERING_LIMIT_RAD:.6f} rad")
-    clearance_result = _dense_footprint_check(grid, track)
+        candidate = _curvature_candidate(grid, original, spacing)
+        if _signed_direction(candidate.xy) != _signed_direction(original.xy):
+            raise ValueError("curvature reshaping changed loop winding")
+        if _signed_direction(candidate.xy) != chosen:
+            candidate = candidate.reversed()
+        bound = _continuous_steering_bound(candidate)
+        _, yaw_rate = _pose_rates(candidate)
+        interpolated_steering = math.atan(STEERING_WHEELBASE_M * yaw_rate)
+        if (not math.isfinite(bound)
+                or max(bound, interpolated_steering) > STEERING_LIMIT_RAD - 1.e-9):
+            raise ValueError(
+                f"extracted geometry requires {max_steering:.6f} rad steering, "
+                f"source limit is {STEERING_LIMIT_RAD:.6f} rad; curvature reshaping could not meet it")
+        extraction["curvature_reshaped"] = True
+        extraction["continuous_steering_upper_bound_rad"] = bound
+        track = candidate
+        max_steering = steering(track)
+    max_abs_kappa = float(np.max(np.abs(track.kappa)))
+    clearance_result = _dense_footprint_check(grid, track, conservative=bool(extraction.get("curvature_reshaped")))
 
     side = grid.side_clearances(track.xy, track.heading)
     speed = float(args.speed)
