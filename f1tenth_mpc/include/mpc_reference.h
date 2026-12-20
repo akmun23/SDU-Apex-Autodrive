@@ -137,20 +137,6 @@ int mpc_trajectory_project(
     size_t local_search_radius,
     MpcPathProjection_t *projection);
 
-/* Cold-start reference seed. The output has horizon+1 state references and
- * progress values; each next sample advances by v_ref(s_k)*dt, never a fixed
- * waypoint count or minimum distance. */
-int mpc_reference_build_speed_seed(
-    const MpcTrajectorySample_t *points,
-    size_t point_count,
-    double lap_length,
-    double initial_s,
-    double speed_ceiling,
-    double dt,
-    int horizon,
-    TrajectoryReferencePoint_t *references,
-    double *progress);
-
 #ifdef __cplusplus
 }
 #endif

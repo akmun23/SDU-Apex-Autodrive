@@ -55,17 +55,4 @@ typedef struct
     float maximum_command_speed_mps;      /* Project command ceiling. */
 } VehicleParameters_t;
 
-/* Tracking targets and corridor bounds for one horizon stage. */
-typedef struct
-{
-    float reference_lateral_error;       /* Reference lateral error [meters]. */
-    float reference_heading_error;       /* Reference heading error [radians]. */
-    float reference_velocity;            /* Target longitudinal velocity [meters per second]. */
-    float reference_lateral_velocity;    /* Target lateral velocity [meters per second]. */
-    float reference_yaw_rate;            /* Target yaw rate [radians per second]. */
-    float path_curvature;                /* Path curvature [radians per meter]. */
-    float left_wall_bound;               /* Maximum leftward bound from path centerline [meters]. */
-    float right_wall_bound;              /* Maximum rightward bound from path centerline [meters]. */
-} TrajectoryReferencePoint_t;
-
 #endif /* MPC_TYPES_H */

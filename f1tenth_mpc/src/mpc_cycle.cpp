@@ -835,7 +835,7 @@ static int mpc_cycle_build_nominal_impl(
         const double previous_last_increment =
             previous_nominal->progress[previous_horizon] -
             previous_nominal->progress[previous_horizon - 1];
-        for (int k = 1; k < horizon; ++k) {
+        for (int k = 1; k <= horizon; ++k) {
             const int previous_stage = k + shift;
             const double previous_progress = previous_stage <= previous_horizon
                 ? previous_nominal->progress[previous_stage]
@@ -845,15 +845,6 @@ static int mpc_cycle_build_nominal_impl(
             progress_seed[k] = current_progress +
                 previous_progress - previous_origin;
         }
-        const int terminal_stage = horizon + shift;
-        const double previous_terminal_progress =
-            terminal_stage <= previous_horizon
-                ? previous_nominal->progress[terminal_stage]
-                : previous_nominal->progress[previous_horizon] +
-                    (terminal_stage - previous_horizon) *
-                        previous_last_increment;
-        progress_seed[horizon] = current_progress +
-            previous_terminal_progress - previous_origin;
         for (int k = 0; k < horizon; ++k) {
             const int shifted_index = k + shift < previous_horizon
                 ? k + shift : previous_horizon - 1;
@@ -874,17 +865,19 @@ static int mpc_cycle_build_nominal_impl(
                 return 0;
         }
     } else {
-        TrajectoryReferencePoint_t seed_references[PREDICTION_HORIZON + 1];
-        if (!mpc_reference_build_speed_seed(
-                trajectory, trajectory_count, lap_length, current_progress,
-                configuration->active_speed_ceiling_mps, prediction_dt,
-                horizon, seed_references, progress_seed))
-            return 0;
-        for (int k = 0; k <= horizon; ++k)
-            if (!mpc_cycle_reference_at_progress(trajectory, trajectory_count,
+        progress_seed[0] = current_progress;
+        for (int k = 0; k <= horizon; ++k) {
+            MpcTrajectorySample_t sample;
+            if (!reference_at_progress_with_sample(trajectory, trajectory_count,
                     lap_length, progress_seed[k], configuration,
-                    &references[k]))
+                    &references[k], &sample))
                 return 0;
+            // Keep the interpolated double speed for station integration.
+            // The tracking reference stores a rounded float.
+            if (k < horizon)
+                progress_seed[k + 1] = progress_seed[k] + prediction_dt *
+                    fmin(sample.speed, configuration->active_speed_ceiling_mps);
+        }
 
         /* Seed throttle deterministically from the last accepted value; the
          * optimized input is applied directly at each command-time stage.
@@ -959,10 +952,6 @@ static int mpc_cycle_build_nominal_impl(
             MPC_THROTTLE_MIN_DRIVE,
             MPC_THROTTLE_MAX);
 
-    // Rate-limit the nominal command seed before rollout. Mixing an
-    // unbounded seed with a rate-limited QP solution can leave full-lock
-    // reversals in the accepted line-search trajectory. Seed and candidate
-    // use the same nonlinear plant.
     /* One exact loaded-frame rollout gives both the nominal states and their
      * final progress for reference sampling. */
     if (!rollout_nominal_controls(current_state, current_progress,
