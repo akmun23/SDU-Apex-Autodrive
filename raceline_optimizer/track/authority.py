@@ -18,7 +18,9 @@ import numpy as np
 from scipy import ndimage
 from skimage.morphology import skeletonize
 
+from raceline_optimizer.track.gates import check_crossings
 from raceline_optimizer.track.ros_map_io import decode_pgm, read_ros_yaml
+from raceline_optimizer.track.direction import COMPETITION_MAP_DIGEST, require_racing_direction
 
 
 # Runtime trajectory / Unity GPS origin is the rear axle, 0.16 m behind
@@ -88,8 +90,6 @@ class MapGrid:
 
 
 ROUTE_SCHEMA = 'sdu-selected-map-route/v1'
-MAX_TRACE_TICKS = 100_001
-_EPS = 1.e-8
 
 
 @dataclass(frozen=True)
@@ -110,60 +110,6 @@ class MapRoute:
                         gates=self.gates)
         raw = json.dumps(contract, sort_keys=True, allow_nan=False, separators=(',', ':'))
         return hashlib.sha256(raw.encode()).hexdigest()
-
-
-def check_crossings(xy, gates):
-    """Require and return one forward crossing per finite gate in cyclic order.
-
-    Crossings count only when the exact piecewise-linear path between
-    native samples traverses the interior of a finite cross-section.
-    An on-gate grazing/plateau, endpoint hit, reverse crossing, or
-    unresolved phase at the first/last sample fails closed. Returned
-    (fractional tick, gate index) events are in chronological order.
-    """
-    xy = np.asarray(xy, dtype=float)
-    if xy.ndim != 2 or xy.shape[1] != 2 or not 3 <= len(xy) <= MAX_TRACE_TICKS or not np.isfinite(xy).all():
-        raise ValueError('Invalid physical trace for route crossings.')
-    if len(gates) != 4:
-        raise ValueError("Four physical route gates are required.")
-    events = []
-    for i, g in enumerate(gates):
-        a = np.array(g[:2])
-        d = np.array(g[2:])-a
-        length = np.linalg.norm(d)
-        rel = xy-a
-        sides = (d[0]*rel[:, 1]-d[1]*rel[:, 0])/length
-        along = (rel[:, 0]*d[0]+rel[:, 1]*d[1])/(length*length)
-        endpoint_eps = _EPS/length
-        zero = np.abs(sides) <= _EPS
-        finite_line = (along >= -endpoint_eps) & (along <= 1.+endpoint_eps)
-        finite_zero = np.flatnonzero(zero & finite_line)
-        starts = np.flatnonzero((sides[:-1] < -_EPS) & (sides[1:] > _EPS)
-                               | (sides[:-1] > _EPS) & (sides[1:] < -_EPS))
-        per_gate = []
-        for tick in starts:
-            fraction = sides[tick]/(sides[tick]-sides[tick+1])
-            gate_u = along[tick]+fraction*(along[tick+1]-along[tick])
-            if not -endpoint_eps <= gate_u <= 1.+endpoint_eps:
-                continue
-            if (not endpoint_eps < gate_u < 1.-endpoint_eps) or sides[tick] > 0:
-                raise ValueError('A physical trace hits a gate endpoint or crosses in reverse.')
-            per_gate.append((float(tick)+float(fraction), i))
-        for tick in finite_zero:
-            if (tick == 0 or tick == len(xy)-1 or zero[tick-1] or zero[tick+1]
-                    or not (sides[tick-1] < -_EPS and sides[tick+1] > _EPS)
-                    or not endpoint_eps < along[tick] < 1.-endpoint_eps):
-                raise ValueError('A physical trace has an ambiguous gate touch or phase.')
-            per_gate.append((float(tick), i))
-        if len(per_gate) != 1:
-            raise ValueError('A physical trace must cross every selected route gate exactly once.')
-        events.extend(per_gate)
-    events.sort()
-    order = [e[1] for e in events]
-    expected = [(order[0]+j) % len(gates) for j in range(len(gates))]
-    if order != expected or any(b[0]-a[0] <= _EPS for a, b in zip(events, events[1:])):
-        raise ValueError('A physical trace does not follow the selected order of route gates.')
-    return tuple(events)
 
 
 MAX_ROUTES = 8
@@ -357,7 +303,7 @@ class MapAuthority:
     map_digest: str
 
 
-def prepare_authority(image, metadata, *, direction, selected_route_id=None):
+def prepare_authority(image, metadata, *, direction, selected_route_id=None, racing=False):
     """Derive the grid and the selected route from the same immutable map bytes."""
     if direction not in ('clockwise','counterclockwise'):
         raise ValueError('unsupported signed direction')
@@ -368,7 +314,9 @@ def prepare_authority(image, metadata, *, direction, selected_route_id=None):
     cfg = parse_ros_yaml(Path(metadata).read_bytes(), pixels.shape)
     metadata = _encode(cfg)
     map_digest=_hash(image + b'\0' + metadata)
-    if winding==1 and map_digest!='74e0df00e96f7b0331b3afc769abd2b189d0f1784b3a7753d2c84ea1a8248faf':
+    if racing:
+        require_racing_direction(map_digest, direction)
+    if winding==1 and map_digest!=COMPETITION_MAP_DIGEST:
         raise ValueError('counterclockwise is supported only for the canonical Competition map')
     grid = MapGrid.from_pixels(pixels, cfg)
     eroded = grid.clearance >= .15 + math.sqrt(2)*grid.resolution

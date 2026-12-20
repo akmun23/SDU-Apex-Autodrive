@@ -14,7 +14,9 @@ export const startBody = ({ track, runId }) => (runId.trim() ? { track, run_id: 
 /** A name the Add map step accepts: the run's own name, cut to the 48 characters it allows. */
 export const mapName = (runId) => runId.slice(0, 48);
 
-export const importBody = (live, name) => ({ run_id: live.run_id, name: name.trim() });
+export const importBody = (live, name, clockwise = false) => ({
+  run_id: live.run_id, name: name.trim(), ...(clockwise ? { official_direction: 'clockwise' } : {}),
+});
 
 export function progressFacts(progress) {
   const cells = progress.map_size ? `${progress.map_size[0]} × ${progress.map_size[1]}` : '—';

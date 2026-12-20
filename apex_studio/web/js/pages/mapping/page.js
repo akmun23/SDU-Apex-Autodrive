@@ -15,6 +15,7 @@ export default function mapping({ signal, setTitle }) {
   setTitle('Mapping');
   const form = { track: 'icra', runId: '' };
   const state = { options: null, live: { active: false, job_id: null } };
+  let confirmedClockwise = false;
   let pollTimer, starting = false, importing = false, importName = '', sideKey = '', configKey = '';
   const configHost = h('div', null, skeleton({ lines: 6, label: 'Loading mapping options' }));
   const sideHost = h('div', { class: 'sim-side' }, skeleton({ lines: 6, label: 'Checking the host' }));
@@ -70,6 +71,7 @@ export default function mapping({ signal, setTitle }) {
       const { run_id: runId } = await api.post('/api/mapping/start', startBody(form));
       if (signal.aborted) return;
       importName = '';
+      confirmedClockwise = false;
       toast(`Mapping run ${runId} started.`);
     } catch (error) {
       if (signal.aborted) return;
@@ -91,7 +93,7 @@ export default function mapping({ signal, setTitle }) {
     importing = true;
     renderSide(true);
     try {
-      const { map } = await api.post('/api/mapping/import', importBody(live, importName || mapName(live.run_id)));
+      const { map } = await api.post('/api/mapping/import', importBody(live, importName || mapName(live.run_id), confirmedClockwise));
       if (signal.aborted) return;
       toast(`Map ${map.name} added.`);
       state.live = await api.get('/api/mapping/live', { signal });
@@ -118,6 +120,8 @@ export default function mapping({ signal, setTitle }) {
     return h('div', { class: 'sim-form' },
       h('p', { class: 'secondary' }, 'The grid is tidied first: isolated specks are absorbed and unknown cells stay out of free space.'),
       field({ label: 'Map name', hint: 'Letters, digits, dashes and underscores.', input: name }),
+      h('label', null, h('input', { type: 'checkbox', checked: confirmedClockwise,
+        onchange: (event) => { confirmedClockwise = event.target.checked; } }), ' This track is driven clockwise'),
       button({ label: 'Add to Maps & lines', icon: 'plus', variant: 'primary', loading: importing, onclick: () => addMap(live) }));
   }
 

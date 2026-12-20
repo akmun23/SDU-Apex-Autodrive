@@ -139,7 +139,7 @@ class Mapping:
 
     def import_map(self, body: dict[str, Any]) -> dict[str, Any]:
         """Tidy a finished run's grid and add it to Maps & lines under the chosen name."""
-        if unknown := set(body) - {"run_id", "name"}:
+        if unknown := set(body) - {"run_id", "name", "official_direction"}:
             raise ApiError(400, "unknown_field", f"Unknown field: {sorted(unknown)[0]}.")
         run_id, name = body.get("run_id"), body.get("name")
         if not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id):
@@ -163,7 +163,10 @@ class Mapping:
             image = read_bounded(tidy, "map.pgm", 4 << 20)
             metadata = read_bounded(tidy, "map.yaml", 4096).decode()
             report = _json(tidy, "report.json")
-        added = self.app.maps.import_map({"name": name, "image": base64.b64encode(image).decode(), "yaml": metadata})
+        imported = {"name": name, "image": base64.b64encode(image).decode(), "yaml": metadata}
+        if "official_direction" in body:
+            imported["official_direction"] = body["official_direction"]
+        added = self.app.maps.import_map(imported)
         (run_dir / "imported.json").write_text(json.dumps({"name": name}) + "\n")
         return {**added, "report": report}
 

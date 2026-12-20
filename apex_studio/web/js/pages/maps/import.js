@@ -53,6 +53,7 @@ function nameField(hint) {
 export function addMap({ root, onDone }) {
   let image = null, metadata = null;
   const name = nameField('Letters, digits, dashes and underscores. The map is listed under this name.');
+  const clockwise = h('input', { type: 'checkbox' });
   formDialog({
     root, title: 'Add a map',
     intro: 'Choose the map image and the YAML file that came with it. Both are copied into the workspace.',
@@ -62,11 +63,14 @@ export function addMap({ root, onDone }) {
       field({ label: 'Map YAML', hint: 'Needs resolution, origin, negate, occupied_thresh and free_thresh.',
         input: picker((file) => { metadata = file; }) }),
       name.control,
+      h('label', { class: 'field' }, h('span', null, clockwise, ' This custom track is driven clockwise'),
+        h('span', { class: 'secondary' }, 'Confirm only if you know the track direction. Without it, you can still inspect the map.')),
     ],
     action: { label: 'Add map', icon: 'plus', variant: 'primary' },
     send: async () => api.post('/api/maps/import', {
       name: name.input.value.trim(), image: toBase64(await readable(image, 'image').arrayBuffer()),
       yaml: await readable(metadata, 'YAML').text(),
+      ...(clockwise.checked ? { official_direction: 'clockwise' } : {}),
     }),
     onDone: ({ map }) => { toast(`Map ${map.name} added.`); onDone(); },
   });

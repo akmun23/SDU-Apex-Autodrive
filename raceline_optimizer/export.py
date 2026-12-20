@@ -17,11 +17,16 @@ def reference(trace, grid):
     """One row per 1 ms tick of the replayed lap; geometry is the trace itself, never smoothed."""
     x = np.asarray(trace, dtype=float)
     point, speed = x[:-1, :2], x[:-1, 3]
-    backward = point - np.roll(point, 1, axis=0)
-    forward = np.roll(point, -1, axis=0) - point
+    # Use the actual final replay step rather than a chord forced back to
+    # row zero. A micrometre-scale closure residual can dominate the local
+    # curvature derivative at this seam.
+    forward = np.diff(x[:, :2], axis=0)
+    backward = np.roll(forward, 1, axis=0)
     if not np.isfinite(x).all() or np.any(np.linalg.norm(forward, axis=1) <= 0.):
         raise ValueError('replayed lap has degenerate geometry')
     chord = backward + forward
+    if np.any(np.linalg.norm(chord, axis=1) <= 0.):
+        raise ValueError('replayed lap has degenerate centered geometry')
     heading = np.unwrap(np.arctan2(chord[:, 1], chord[:, 0]))
     curvature = 2. * (backward[:, 0] * forward[:, 1] - backward[:, 1] * forward[:, 0]) / (
         np.linalg.norm(backward, axis=1) * np.linalg.norm(forward, axis=1) * np.linalg.norm(chord, axis=1))
@@ -32,7 +37,7 @@ def reference(trace, grid):
 
 
 def export(repo, image, metadata, direction, route_id, witness, cache, output):
-    authority = prepare_authority(image, metadata, direction=direction, selected_route_id=route_id)
+    authority = prepare_authority(image, metadata, direction=direction, selected_route_id=route_id, racing=True)
     plant = NativeOrbit(repo, cache)
     record = load_fixture(witness, expected_map=authority.map_digest, expected_route=authority.route.sha256,
                           expected_model=plant.digest, expected_winding=authority.route.winding)

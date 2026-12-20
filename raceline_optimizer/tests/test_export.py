@@ -42,7 +42,8 @@ def test_export_cli_existing_destination_does_not_poison_retry(tmp_path, monkeyp
     authority = SimpleNamespace(grid=grid, map_digest='map', route=route)
     checks = []
 
-    def prepare(got_image, got_metadata, *, direction, selected_route_id):
+    def prepare(got_image, got_metadata, *, direction, selected_route_id, racing):
+        assert racing
         assert (got_image, got_metadata, direction, selected_route_id) == (image, metadata, 'clockwise', 'route')
         return authority
 
@@ -84,3 +85,14 @@ def test_failed_csv_write_does_not_publish_or_leave_partial(tmp_path):
     with pytest.raises(OSError, match='simulated disk issue'):
         publish_new(output, partial)
     assert not list(tmp_path.iterdir())
+
+
+
+def test_replay_closure_residual_does_not_make_an_artificial_curvature_spike():
+    trace = lap()
+    trace[:, 0] += np.linspace(0., 8.e-6, len(trace))
+    grid = SimpleNamespace(side_clearances=lambda p, h: np.ones((len(p), 2)))
+    rows = export.reference(trace, grid)
+    np.testing.assert_array_equal(rows[:, 1:3], trace[:-1, :2])
+    np.testing.assert_array_equal(rows[:, 5:7], np.tile([4., 0.], (len(rows), 1)))
+    np.testing.assert_allclose(rows[[0, -1], 4], -.5, atol=1e-4)

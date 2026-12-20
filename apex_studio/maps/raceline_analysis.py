@@ -6,6 +6,9 @@ from typing import Any
 
 import numpy as np
 
+from raceline_optimizer.track.direction import COMPETITION_MAP_DIGEST
+from raceline_optimizer.track.gates import check_crossings
+
 from apex_studio.core.paths import ApiError
 from apex_studio.core.telemetry import columns, number
 
@@ -131,25 +134,91 @@ def _summary(record: dict[str, Any], line: Line) -> dict[str, Any]:
     return {"id": record["id"], "name": record["name"], "length_m": number(line.length), "lap_time_s": number(line.lap_time)}
 
 
-def compare(first: tuple[dict, dict[str, np.ndarray]], second: tuple[dict, dict[str, np.ndarray]]) -> dict[str, Any]:
-    """Both lines on one 500-point arc grid of the first; the second is started at the point nearest the first's start."""
+# Four directed gates from prepare_authority on each exact canonical
+# map. These are comparison gates, not the simulator's finish trigger.
+COMPARISON_GATES = {
+    "bd809c67469261d97df3a3b0337ff26a33655dcde7567d07cc51a39c4163c448": (
+        (1.47, 3.01, .26375, 3.01), (1.32, -4.94, -.48625, -4.94),
+        (-2.930245048, -3.729852971, -1.676161644, -4.482303014),
+        (-3.234306878, 2.864138624, -1.824722156, 3.146055569),
+    ),
+    "993ae3ba28aeeb9e28d06488574f57f53f5256cbe2a2c6e357f7ee85da23559d": (
+        (.896679727, 1.237376354, -1.006259675, .856788473),
+        (-.615557932, -14.293976436, -1.967899671, -12.941634697),
+        (-2.682353822, -2.4428054, -1.079228798, -2.4428054),
+        (-7.157353889, -1.567805387, -5.25422886, -1.567805387),
+    ),
+    COMPETITION_MAP_DIGEST: (
+        (.683, -4.125, -.695125, -4.125), (.683, -15.9, -.695125, -15.9),
+        (1.626033124, -12.750573501, 2.689966876, -11.899426499),
+        (3.282172275, -2.73033109, 4.634266456, -2.189493418),
+    ),
+}
+
+
+def _gate_stations(line: Line, gates) -> tuple[float, np.ndarray]:
+    xy = np.column_stack((line.x, line.y))
+    # A repeated endpoint is redundant for crossing order, but the original
+    # CSV's distance and timing remain authoritative for display.
+    if np.array_equal(xy[0], xy[-1]):
+        xy = xy[:-1]
+    # The proof checker needs a seam off every gate.
+    x, y = xy.T
+    clearance = np.full(len(xy), np.inf)
+    for ax, ay, bx, by in gates:
+        distance = np.abs((bx - ax) * (y - ay) - (by - ay) * (x - ax)) / np.hypot(bx - ax, by - ay)
+        clearance = np.minimum(clearance, distance)
+    seam = int(np.argmax(clearance))
+    rolled = np.roll(xy, -seam, axis=0)
+    stations = np.empty(4)
+    for tick, gate in check_crossings(np.vstack((rolled, rolled[:1])), gates):
+        i = (int(tick) + seam) % len(xy)
+        stations[gate] = line.start[i] + (tick - int(tick)) * line.ds[i]
+    origin = stations[0]
+    relative = np.r_[np.mod(stations - origin, line.length), line.length]
+    if np.any(np.diff(relative) <= 0):
+        raise ValueError('Track gate stations are not ordered by progress.')
+    return origin, relative
+
+
+def _aligned_time(line: Line, start: float, distance: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    turns, arc = np.divmod(start + distance, line.length)
+    samples = np.r_[np.cumsum(line.dt) - line.dt, line.lap_time]
+    stations = np.r_[line.start, line.length]
+    time = np.interp(arc, stations, samples) + turns * line.lap_time - np.interp(start, stations, samples)
+    return arc, time
+
+
+def compare(first: tuple[dict, dict[str, np.ndarray]], second: tuple[dict, dict[str, np.ndarray]], gates=None) -> dict[str, Any]:
+    """Align measured gate crossings, never changing the underlying files or lap timing."""
     (record_a, data_a), (record_b, data_b) = first, second
-    a = Line(data_a)
-    shift = -int(np.argmin(np.hypot(data_b["x"] - a.x[0], data_b["y"] - a.y[0])))
-    shifted = {key: np.roll(value, shift) for key, value in data_b.items() if key != "s"}
-    ds = np.hypot(np.diff(shifted["x"], append=shifted["x"][0]), np.diff(shifted["y"], append=shifted["y"][0]))
-    b = Line({**shifted, "s": np.cumsum(ds) - ds})
+    a, b = Line(data_a), Line(data_b)
     grid = np.linspace(0, a.length, GRID, endpoint=False)
-    other = grid * (b.length / a.length)
-    start_a, start_b = np.cumsum(a.dt) - a.dt, np.cumsum(b.dt) - b.dt
-    time_a = np.interp(grid, np.r_[a.start, a.length], np.r_[start_a, a.lap_time])
-    time_b = np.interp(other, np.r_[b.start, b.length], np.r_[start_b, b.lap_time])
-    position_a = np.stack([a.at(grid, a.x), a.at(grid, a.y)], axis=1)
-    position_b = np.stack([b.at(other, b.x), b.at(other, b.y)], axis=1)
+    if gates:
+        try:
+            zero_a, stations_a = _gate_stations(a, gates)
+            zero_b, stations_b = _gate_stations(b, gates)
+        except ValueError as exc:
+            raise ApiError(400, "raceline_gates_unverified",
+                           "The lines do not both cross the shared track gates once in the specified direction. A position comparison would be misleading.") from exc
+        arc_a, time_a = _aligned_time(a, zero_a, grid)
+        arc_b, time_b = _aligned_time(b, zero_b, np.interp(grid, stations_a, stations_b))
+        alignment = dict(mode="shared_gate", a_start_m=number(zero_a), b_start_m=number(zero_b),
+                         x=number(a.at(arc_a[:1], a.x)[0]), y=number(a.at(arc_a[:1], a.y)[0]))
+    else:
+        # Preserve the old view for custom courses; the UI calls it approximate.
+        nearest = int(np.argmin(np.hypot(b.x - a.x[0], b.y - a.y[0])))
+        arc_a, time_a = _aligned_time(a, 0., grid)
+        arc_b, time_b = _aligned_time(b, b.start[nearest], grid * (b.length / a.length))
+        alignment = dict(mode="approximate")
+    position_a = np.stack([a.at(arc_a, a.x), a.at(arc_a, a.y)], axis=1)
+    position_b = np.stack([b.at(arc_b, b.x), b.at(arc_b, b.y)], axis=1)
     tangent = np.roll(position_a, -1, axis=0) - np.roll(position_a, 1, axis=0)
     left = np.stack([-tangent[:, 1], tangent[:, 0]], axis=1) / np.maximum(np.hypot(*tangent.T), 1e-12)[:, None]
     offset = np.einsum("ij,ij->i", position_b - position_a, left)
-    speed_a, speed_b = a.at(grid, a.v), b.at(other, b.v)
-    return {"a": _summary(record_a, a), "b": _summary(record_b, b), "s": columns(grid), "v_a": columns(speed_a), "v_b": columns(speed_b),
+    speed_a, speed_b = a.at(arc_a, a.v), b.at(arc_b, b.v)
+    return {"a": _summary(record_a, a), "b": _summary(record_b, b), "alignment": alignment, "s": columns(grid), "v_a": columns(speed_a), "v_b": columns(speed_b),
+            "kappa_a": columns(a.at(arc_a, a.kappa)), "kappa_b": columns(b.at(arc_b, b.kappa)),
+            "ax_a": columns(a.at(arc_a, a.long)), "ax_b": columns(b.at(arc_b, b.long)),
             "dv": columns(speed_b - speed_a), "lateral_offset_m": columns(offset), "time_delta_s": columns(time_b - time_a),
             "lap_time_delta_s": number(b.lap_time - a.lap_time), "max_abs_offset_m": number(np.abs(offset).max())}

@@ -366,7 +366,7 @@ def run(repo,image,metadata,output,direction,selected_route_id,budget_s,resume_w
 
     try:
         poll()
-        authority=prepare_authority(image,metadata,direction=direction,selected_route_id=selected_route_id)
+        authority=prepare_authority(image,metadata,direction=direction,selected_route_id=selected_route_id, racing=True)
         plant=NativeOrbit(repo,output/'native-cache')
         lim=tire_seed.limits(repo)
         grid=authority.grid

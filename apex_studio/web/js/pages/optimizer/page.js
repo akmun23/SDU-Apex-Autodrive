@@ -11,7 +11,7 @@ import { table } from '../../ui/table.js';
 import { detailHref, toBase64 } from '../maps/model.js';
 import { referenceLayer } from '../runs/common.js';
 import {
-  COUNTERCLOCKWISE_MAP, describeSearch, exportBody, fixed, improvement, lapProgress, lineUrl, margin, phaseLabels, searchDelay, seedChoices, seedKey, seedLabel, shownWitness, startBody,
+  describeSearch, exportBody, fixed, improvement, lapProgress, lineUrl, margin, phaseLabels, searchDelay, seedChoices, seedKey, seedLabel, shownWitness, startBody,
   recentAttempts, verifiedWitnesses, workStatus,
 } from './model.js';
 
@@ -110,10 +110,8 @@ export default function optimizer({ signal, setTitle }) {
   let seeds = [], runs = [], busy = false, maps = [], picked, view, viewMap, shownKey, lineEpoch = 0;
   const lines = new Map();
   const map = select({ options: [], onchange: retarget });
-  const direction = select({ value: 'clockwise', options: [
-    { label: 'Clockwise', value: 'clockwise' },
-    { label: 'Counterclockwise', value: 'counterclockwise' },
-  ], onchange: retarget });
+  const approvedDirection = (id = map.value) => maps.find((entry) => entry.id === id)?.optimizer_direction;
+  const directionText = note();
   const budget = number({ min: 1, step: 'any', value: 600, required: true });
   const workers = number({ min: 1, max: 16, step: 1, value: 1, required: true });
   const power = note();
@@ -133,7 +131,7 @@ export default function optimizer({ signal, setTitle }) {
       h('div', { class: 'opt-pair' },
         h('div', { class: 'opt-stack' },
           field({ label: 'Map', input: map, hint: h('a', { href: '#/maps' }, 'Import a map in Maps & lines') }),
-          field({ label: 'Direction', input: direction, hint: 'Counterclockwise is qualified on the Competition map only.' })),
+          directionText),
         h('div', { class: 'opt-stack' },
           field({ label: 'Wall-clock budget (s)', input: budget,
             hint: 'At least 1 s, including build and replay. The optimizer reserves time for final proof.' }),
@@ -224,7 +222,7 @@ export default function optimizer({ signal, setTitle }) {
     }
   }
 
-  /** A new map or direction keeps "Map only" or an import, and drops a witness that no longer fits. */
+  /** A new map keeps "Map only" or an import, and drops a witness that no longer fits. */
   function retarget() {
     controls();
     renderSeeds(['', 'import'].includes(seed.value) ? seed.value : '');
@@ -243,7 +241,6 @@ export default function optimizer({ signal, setTitle }) {
   function resume(row) {
     if (current.map_id) map.value = current.map_id;
     controls();
-    if (current.direction) direction.value = current.direction;
     renderSeeds(seedKey({ ...row, run: current.id }));
     chooseSeed();
     setupPanel.open = true;
@@ -252,10 +249,11 @@ export default function optimizer({ signal, setTitle }) {
   }
 
   function controls() {
-    const reverse = map.value === COUNTERCLOCKWISE_MAP;
-    direction.options[1].disabled = !reverse;
-    if (!reverse) direction.value = 'clockwise';
-    start.disabled = busy || pending || !map.value || seed.selectedIndex < 0;
+    const direction = approvedDirection();
+    directionText.textContent = direction
+      ? `Driving direction: ${direction} (set by the map).`
+      : 'Driving direction not confirmed. Add the map with its known driving direction to start a search.';
+    start.disabled = busy || pending || !direction || seed.selectedIndex < 0;
     advisory.textContent = pending ? 'Checking the toolchain and starting the job…'
       : busy ? 'Wait for the Unity trial to finish or stop it from Jobs.' : 'Runs on this CPU. Unity trials must wait until the search ends.';
   }
@@ -267,7 +265,7 @@ export default function optimizer({ signal, setTitle }) {
     controls();
     try {
       const item = seeds.find((s) => seedKey(s) === seed.value);
-      const body = startBody(map.value, budget.valueAsNumber, item, workers.valueAsNumber, direction.value);
+      const body = startBody(map.value, budget.valueAsNumber, item, workers.valueAsNumber);
       if (seed.value === 'import') {
         const input = file.files[0];
         if (!input || !/\.npz$/i.test(input.name) || !input.size || input.size > 2000000) {
@@ -298,7 +296,7 @@ export default function optimizer({ signal, setTitle }) {
     exported.replaceChildren(`Replaying ${row.witness} and writing its raceline…`);
     try {
       const { raceline } = await api.post(`${base}/${encodeURIComponent(run)}/export`,
-        exportBody(row, current.map_id ? undefined : map.value, direction.value));
+        exportBody(row, current.map_id ? undefined : map.value));
       exported.replaceChildren(`Added ${raceline.name} to Maps & lines as a candidate. `,
         h('a', { href: `#/sim?raceline=${encodeURIComponent(raceline.id)}` }, 'Use in simulator'), ' · ',
         raceline.map_id ? h('a', { href: detailHref(raceline.map_id, [raceline.id]) }, 'Open in Maps & lines') : null);
@@ -347,16 +345,19 @@ export default function optimizer({ signal, setTitle }) {
     const { id, phase, job_id: job, best, elapsed_s: elapsed, budget_s: limit } = run;
     const active = ['running', 'queued'].includes(run.job_state);
     const status = workStatus(run);
+    const approved = approvedDirection(run.map_id);
+    const incompatible = Boolean(approved && run.direction && approved !== run.direction);
     const pendingHandoff = best && (run.proof_updates ?? []).some((row) => row.kind === 'verified_direct_sidecar'
       && row.witness_sha === best.witness_sha) && best.witness_sha !== run.promoted?.witness_sha;
     reconcile(header, JSON.stringify([id, phase, run.job_state, stopping, best, run.proposal, run.baseline,
-      run.last_target_ms, run.stop, run.failure, status, run.promoted, pendingHandoff, run.log_limited]), () => card({ title: 'Search progress',
+      run.last_target_ms, run.stop, run.failure, status, run.promoted, pendingHandoff, run.log_limited, incompatible]), () => card({ title: 'Search progress',
       actions: h('div', { class: 'opt-actions' }, badge(phaseLabels[phase], phase === 'failed' ? 'bad' : active ? 'info' : 'neutral'),
         active ? button({ label: stopping === job ? 'Stopping…' : 'Stop', icon: 'stop',
           disabled: stopping === job || run.job_state !== 'running', onclick: () => stop(job) })
-          : best ? button({ label: 'Continue from best', onclick: () => resume(best) }) : null),
+          : best && !incompatible ? button({ label: 'Continue from best', onclick: () => resume(best) }) : null),
       body: h('div', { class: 'opt-stack' },
         note(status.length ? status.join(' · ') : describeSearch(run)),
+        incompatible ? note('This older search used a different direction. Its files can be inspected but not continued or exported.') : null,
         run.promoted ? note(active
           ? `Last recorded handoff: accepted the verified ${fixed(run.promoted.lap_s)} s parallel result.`
           : `Accepted parallel result: ${fixed(run.promoted.lap_s)} s.`) : null,
@@ -388,7 +389,7 @@ export default function optimizer({ signal, setTitle }) {
       `${fixed(row.lap_s)} s · ${margin(row.extra_mm)} mm${row.witness === best?.witness ? ' · Best' : ''}`)));
     showLine(run);
     reconcile(candidates, JSON.stringify([id, run.candidates]), () => attempts([...run.candidates].reverse()));
-    reconcile(witnesses, JSON.stringify([id, run.witnesses]), () => table({
+    reconcile(witnesses, JSON.stringify([id, run.witnesses, incompatible]), () => table({
       rows: run.witnesses, empty: note('No witness files yet.'), columns: [
         { key: 'witness', label: 'File' }, { key: 'verified', label: 'Status', render: (ok) =>
           ok ? badge('Verified', 'ok') : badge('Unverified', 'warn') }, lap, extra,
@@ -397,8 +398,8 @@ export default function optimizer({ signal, setTitle }) {
         { key: 'widest_sectors', label: 'Widest in sectors', sortable: false,
           render: (value) => value?.length ? value.join(', ') : '—' }, proof,
         { key: 'actions', label: 'Actions', sortable: false, render: (_, row) => h('div', { class: 'opt-actions' },
-          row.verified ? button({ label: 'Continue', size: 'small', onclick: () => resume(row) }) : null,
-          row.verified ? exportButton(id, row) : null,
+          row.verified && !incompatible ? button({ label: 'Continue', size: 'small', onclick: () => resume(row) }) : null,
+          row.verified && !incompatible ? exportButton(id, row) : null,
           row.witness_sha ? h('a', { href: `${base}/${encodeURIComponent(id)}/witness/${encodeURIComponent(row.witness)}`,
             download: row.witness }, 'Download') : 'File unavailable or over size limit') },
       ],
@@ -408,8 +409,9 @@ export default function optimizer({ signal, setTitle }) {
   /** Starting points that suit the chosen map and direction only: the few fastest, not every witness ever found. */
   function renderSeeds(keep) {
     const previous = keep ?? (seed.options.length && seed.selectedIndex < 0 ? null : seed.value);
-    const choices = seedChoices(seeds, map.value, direction.value, previous);
-    reconcile(seed, JSON.stringify([map.value, direction.value, choices]), () => [option('', 'Map only'),
+    const direction = approvedDirection();
+    const choices = direction ? seedChoices(seeds, map.value, direction, previous) : [];
+    reconcile(seed, JSON.stringify([map.value, direction, choices]), () => [option('', 'Map only'),
       option('import', 'Import an external .npz…'), ...choices.map((item) => option(seedKey(item), seedLabel(item)))]);
     if (previous == null) seed.selectedIndex = -1;
     else seed.value = previous;
@@ -466,7 +468,7 @@ export default function optimizer({ signal, setTitle }) {
       if (!maps.length) map.append(option('', 'Add a map in Maps & lines'));
       if (maps.some((m) => m.id === value)) map.value = value;
       renderSeeds();
-      showLine(current);
+      render(current);
     } catch (reason) {
       error.textContent = reason.message;
       error.hidden = false;

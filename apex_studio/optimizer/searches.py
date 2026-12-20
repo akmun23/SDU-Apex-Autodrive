@@ -21,6 +21,7 @@ import uuid
 from raceline_optimizer.track.ros_map_io import MAX_PGM, MAX_YAML, decode_pgm, read_ros_yaml
 
 from apex_studio.maps.catalog import decode_upload
+from raceline_optimizer.track.direction import OFFICIAL_DIRECTIONS, map_identity
 from apex_studio.optimizer.evidence import ACTIVE, OptimizerObserver, WITNESS, WITNESS_LIMIT, receipt, witness_line
 from apex_studio.core.paths import ApiError, OPTIMIZER_DIR, REPO, TEXT_LIMIT, open_directory, read_bounded
 from apex_studio.core.server import Response, Router
@@ -33,10 +34,18 @@ ENV = dict(OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
 ROOT = Path(OPTIMIZER_DIR)
 MAX_WORKERS = 16  # raceline_optimizer.search.literal_cold --workers
 DIRECTIONS = ("clockwise", "counterclockwise")
-COUNTERCLOCKWISE_MAP = "competition"  # the only repository map whose route the optimizer qualifies in both directions
 NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_. -]{0,126}")
 PENDING = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,119}\.pending\.npz")
 MAX_PENDING = 256
+
+
+def _approved_direction(approved, requested=None):
+    if approved not in DIRECTIONS:
+        raise ApiError(400, "unknown_direction",
+                       "No approved driving direction for this map. Confirm it when importing the map.")
+    if requested is not None and requested != approved:
+        raise ApiError(400, "invalid_direction", f"This map must be driven {approved}.")
+    return approved
 
 
 def preflight():
@@ -199,16 +208,25 @@ class Optimizer:
             if bundle == folder:  # a command-line search carries no map or direction: use the ones chosen
                 if not isinstance(body.get("map_id"), str):
                     raise ApiError(400, "invalid_map", "Choose the map this witness was searched on.")
-                _, image, yaml = self._frozen_map(body["map_id"])
-                direction = body.get("direction", "clockwise")
+                item, image, yaml = self._frozen_map(body["map_id"])
+                direction = _approved_direction(item["optimizer_direction"], body.get("direction"))
             else:
                 try:
                     image, yaml, meta = (read_bounded(self.workspace, str(bundle / name), limit, follow_links=False)
                                          for name, limit in (("map.pgm", MAX_PGM), ("map.yaml", MAX_YAML),
                                                              ("studio.json", TEXT_LIMIT)))
-                    direction = json.loads(meta)["direction"]
+                    meta = json.loads(meta)
+                    if not isinstance(meta, dict) or meta.get("direction") not in DIRECTIONS:
+                        raise ValueError("Invalid frozen driving direction.")
+                    digest = map_identity(decode_pgm(image)[1], read_ros_yaml(yaml))
+                    approved = OFFICIAL_DIRECTIONS.get(digest)
+                    if approved is None and meta.get("map_sha256") == digest and meta.get("approved_direction") == "clockwise":
+                        approved = "clockwise"
+                    requested = meta["direction"]
                 except (ApiError, OSError, ValueError, KeyError, TypeError) as error:
                     raise ApiError(409, "map_missing", "The frozen map of this search is unavailable.") from error
+                direction = _approved_direction(approved, requested)
+                _approved_direction(approved, body.get("direction"))
             (work / "map.pgm").write_bytes(image)
             (work / "map.yaml").write_bytes(yaml)
             try:
@@ -256,12 +274,12 @@ class Optimizer:
         workers = body.get("workers", 1)
         if (set(body) - {"map_id", "direction", "budget_s", "workers", "resume", "upload"}
                 or not isinstance(ident, str)
-                or direction not in DIRECTIONS or type(budget) not in (int, float) or not math.isfinite(budget) or budget < 1
+                or ("direction" in body and direction not in DIRECTIONS) or type(budget) not in (int, float) or not math.isfinite(budget) or budget < 1
                 or type(workers) is not int or not 1 <= workers <= MAX_WORKERS):
-            raise ApiError(400, "invalid_search", f"Choose a map, a direction, a budget of at least 1 second "
+            raise ApiError(400, "invalid_search", f"Choose a map, a budget of at least 1 second "
                                                   f"and 1–{MAX_WORKERS} workers.")
-        if direction == "counterclockwise" and ident != COUNTERCLOCKWISE_MAP:
-            raise ApiError(400, "invalid_direction", "Only the Competition map has a qualified counterclockwise route.")
+        item, image, yaml = self._frozen_map(ident)
+        direction = _approved_direction(item["optimizer_direction"], direction)
         if any(j["kind"] == "trial" and j["state"] in ACTIVE for j in self.jobs.list()):
             raise ApiError(409, "resource_busy", "Wait for the Unity trial to finish or stop it from Jobs.")
         resume, upload = body.get("resume"), body.get("upload")
@@ -281,13 +299,12 @@ class Optimizer:
             seed = self.witness(resume["run"], resume["witness"], resume["witness_sha"])
             source = f'{resume["run"]}/{resume["witness"]}'
             log, drafts = self._history(resume["run"])
-        item, image, yaml = self._frozen_map(ident)
         preflight()
         search = uuid.uuid4().hex
         folder = ROOT / search
         path = self.workspace / folder
         meta = dict(map_id=ident, map_sha256=hashlib.sha256(image + b"\0" + yaml).hexdigest(),
-                    direction=direction, budget_s=budget, workers=workers, resume_source=source,
+                    direction=direction, approved_direction=direction, budget_s=budget, workers=workers, resume_source=source,
                     resume_sha256=hashlib.sha256(seed).hexdigest() if seed else None)
         with open_directory(self.workspace, str(ROOT), follow_links=False) as (parent, _):
             os.mkdir(search, mode=0o700, dir_fd=parent)

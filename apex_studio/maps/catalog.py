@@ -19,12 +19,13 @@ from PIL import Image, UnidentifiedImageError
 import yaml
 
 from raceline_optimizer.track.ros_map_io import MAX_PGM, MAX_PIXELS, MAX_YAML, decode_pgm, read_ros_yaml
+from raceline_optimizer.track.direction import OFFICIAL_DIRECTIONS, canonical_raster, map_identity
 
 from apex_studio.core.paths import (
     ApiError, FileChangedError, FileVersion, IMAGE_LIMIT, display_path, file_version, open_file, read_bounded, safe_join,
 )
 from apex_studio.core.server import Request, Response, Router, StudioServer
-from apex_studio.maps.raceline_analysis import analyze, compare
+from apex_studio.maps.raceline_analysis import COMPARISON_GATES, analyze, compare
 from apex_studio.core.telemetry import columns, number
 
 TRACKS = ("practice", "competition", "icra")
@@ -201,13 +202,32 @@ def _map_metadata(text: object, image: str) -> bytes:
     return document
 
 
+@lru_cache(maxsize=32)
+def _racing_map_digest(root, image, image_stamp, metadata, metadata_stamp):
+    pixels = _pixels(root, image, image_stamp)
+    return map_identity(canonical_raster(pixels), _config(root, metadata, metadata_stamp))
+
+
+def _map_direction(root, sidecar, digest):
+    if digest in OFFICIAL_DIRECTIONS:
+        return OFFICIAL_DIRECTIONS[digest]
+    if sidecar is None:
+        return None
+    try:
+        # Keep the declaration attached to the same map bytes even after manual edits.
+        saved = read_bounded(root, str(sidecar), 80, follow_links=False)
+    except (ApiError, OSError, ValueError):
+        return None
+    return "clockwise" if saved == f"{digest} clockwise\n".encode() else None
+
+
 class MapCatalog:
     def __init__(self, repo: Path, workspace: Path):
         self.repo, self.workspace = repo, workspace
         self._write = threading.Lock()
 
     def refresh(self) -> None:
-        for cache in (_config, _pixels, _png, _line):
+        for cache in (_config, _pixels, _png, _line, _racing_map_digest):
             cache.cache_clear()
 
     def _maps(self):
@@ -215,16 +235,20 @@ class MapCatalog:
             for file in sorted(islice((root / group).glob("*.yaml"), 512)):
                 try:
                     rel = file.relative_to(root).as_posix()
-                    cfg = _config(root, rel, _signature(root, rel))
+                    config_stamp = _signature(root, rel)
+                    cfg = _config(root, rel, config_stamp)
                     image = (group / cfg["image"]).as_posix()
                     stamp = _signature(root, image)
-                    height, width = _pixels(root, image, stamp).shape
+                    pixels = _pixels(root, image, stamp)
+                    height, width = pixels.shape
+                    sidecar = Path(rel).with_suffix(".direction") if source == "workspace" else None
+                    direction = _map_direction(root, sidecar, _racing_map_digest(root, image, stamp, rel, config_stamp))
                 except (ApiError, OSError, ValueError):
                     continue
                 res = cfg["resolution"]
                 record = dict(id=_id(file.stem if source == "repo" else f"workspace-{file.stem}"),
                               name=(MAP_NAMES if source == "repo" else {}).get(file.stem) or file.stem.replace("_", " ").capitalize(),
-                              source=source,
+                              source=source, optimizer_direction=direction,
                               resolution=res, origin=cfg["origin"], width_px=width,
                               height_px=height, size_m=[res * width, res * height])
                 yield record, root, image, stamp, cfg, rel
@@ -335,7 +359,17 @@ class MapCatalog:
         return analyze(*self.line(ident))
 
     def compare(self, first: str, second: str) -> dict[str, Any]:
-        return compare(*self._select_lines(first, second))
+        a, b = self._select_lines(first, second)
+        gates = None
+        map_id = a[0].get("map_id")
+        if map_id and map_id == b[0].get("map_id"):
+            try:
+                _, image, metadata = self.optimizer_input(map_id)
+                digest = map_identity(decode_pgm(image)[1], read_ros_yaml(metadata))
+                gates = COMPARISON_GATES.get(digest)
+            except (ApiError, OSError, ValueError):
+                pass
+        return compare(a, b, gates)
 
     def _publish(self, directory: Path, files: dict[str, bytes], what: str) -> None:
         """Create new files together without replacing anything; a failure leaves none of them behind."""
@@ -356,14 +390,21 @@ class MapCatalog:
         self.refresh()
 
     def import_map(self, body: dict[str, Any]) -> dict[str, Any]:
-        if unknown := sorted(set(body) - {"name", "image", "yaml"}):
+        if unknown := sorted(set(body) - {"name", "image", "yaml", "official_direction"}):
             raise ApiError(400, "unknown_field", f"Unknown field: {unknown[0]}.")
         name = _import_name(body)
         pixels = _map_pixels(decode_upload(body.get("image"), "image"))
         metadata = _map_metadata(body.get("yaml"), f"{name}.pgm")
-        height, width = pixels.shape
-        image = f"P5\n{width} {height}\n255\n".encode() + pixels.tobytes()
-        self._publish(self.workspace / "maps", {f"{name}.pgm": image, f"{name}.yaml": metadata}, "map")
+        image = canonical_raster(pixels)
+        declared = body.get("official_direction")
+        digest = map_identity(image, read_ros_yaml(metadata))
+        known = OFFICIAL_DIRECTIONS.get(digest)
+        if declared is not None and (declared != (known or "clockwise")):
+            raise ApiError(400, "invalid_direction", f"Use {known or 'clockwise'} for this map. Custom counterclockwise maps are not qualified.")
+        files = {f"{name}.pgm": image, f"{name}.yaml": metadata}
+        if declared and not known:
+            files[f"{name}.direction"] = f"{digest} clockwise\n".encode()
+        self._publish(self.workspace / "maps", files, "map")
         ident = _id(f"workspace-{name}")
         return {"map": next(item for item, *_ in self._maps() if item["id"] == ident)}
 
@@ -376,6 +417,7 @@ class MapCatalog:
                 shared = any(other["id"] != ident and other_image == image for other, _, other_image, *_ in maps)
                 with self._write:
                     (root / metadata).unlink(missing_ok=True)
+                    (root / Path(metadata).with_suffix(".direction")).unlink(missing_ok=True)
                     if not shared:
                         (root / image).unlink(missing_ok=True)
                 self.refresh()

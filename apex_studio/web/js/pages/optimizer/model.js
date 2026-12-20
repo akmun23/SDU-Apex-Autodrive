@@ -100,11 +100,9 @@ export function shownWitness(run, picked) {
   return rows.find((row) => row.witness === picked) ?? rows.find((row) => row.witness === run.best?.witness) ?? null;
 }
 
-export const exportBody = (row, map, direction) => ({
-  witness: row.witness, witness_sha: row.witness_sha, ...(map ? { map_id: map, direction } : {}),
+export const exportBody = (row, map) => ({
+  witness: row.witness, witness_sha: row.witness_sha, ...(map ? { map_id: map } : {}),
 });
-
-export const COUNTERCLOCKWISE_MAP = 'competition';
 
 export const lineUrl = (run, row) =>
   `/api/optimizer/${encodeURIComponent(run)}/line/${encodeURIComponent(row.witness)}?sha=${row.witness_sha}`;
@@ -126,12 +124,11 @@ export function seedChoices(seeds, map, direction, keep) {
   return picked && !shown.includes(picked) ? [...shown, picked] : shown;
 }
 
-export function startBody(map, budget, seed, workers = 1, direction = 'clockwise') {
+export function startBody(map, budget, seed, workers = 1) {
   if (!map) throw new Error('Choose a map from Maps & lines.');
   if (!Number.isFinite(budget) || budget < 1) throw new Error('Choose a budget of at least 1 second.');
   if (!Number.isInteger(workers) || workers < 1 || workers > 16) throw new Error('Choose 1–16 workers.');
-  if (direction === 'counterclockwise' && map !== COUNTERCLOCKWISE_MAP) throw new Error('Only the Competition map has a counterclockwise route.');
-  const body = { map_id: map, budget_s: budget, direction, workers };
+  const body = { map_id: map, budget_s: budget, workers };
   if (seed) {
     const { run, witness, witness_sha } = seed;
     body.resume = { run, witness, witness_sha };

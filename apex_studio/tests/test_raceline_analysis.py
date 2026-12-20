@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 
 from apex_studio.maps.catalog import MapCatalog
-from apex_studio.core.paths import init_workspace
-from apex_studio.maps.raceline_analysis import THRESHOLDS
+from apex_studio.core.paths import ApiError, init_workspace
+from apex_studio.maps.raceline_analysis import THRESHOLDS, compare
 
 HEADER = "# s_m,x_m,y_m,psi_rad,kappa_radpm,body_forward_speed_mps"
 
@@ -81,4 +81,29 @@ def test_compare_with_itself_is_zero_and_reports_the_lap_difference(catalog, wor
     assert result["time_delta_s"][-1] == pytest.approx(result["lap_time_delta_s"], abs=0.02) and result["time_delta_s"][-1] > 0
     assert min(result["dv"]) == pytest.approx(-0.5, abs=1e-6) and max(map(abs, result["lateral_offset_m"])) < 1e-3
     assert result["a"]["id"] == base and result["b"]["id"] == slow
+    assert result["alignment"]["mode"] == "approximate"
     json.dumps(result, allow_nan=False)
+
+
+
+def test_shared_gates_ignore_csv_seam_and_reject_reverse(catalog, workspace):
+    gates = ((2., 0., 2., -2.), (8.025, 0., 8.025, -2.),
+             (8., 0., 8., 2.), (2.025, 0., 2.025, 2.))
+    write(workspace, "base", stadium(roll=40))  # starts exactly on gate zero
+    write(workspace, "rolled", stadium(roll=380))
+    a, b = [catalog.line(ident(catalog, name)) for name in ("base", "rolled")]
+    result = compare(a, b, gates)
+    assert result["alignment"]["mode"] == "shared_gate"
+    assert result["alignment"]["x"] == pytest.approx(2.)
+    assert result["alignment"]["y"] == pytest.approx(-1.)
+    assert result["alignment"]["a_start_m"] == pytest.approx(0.)
+    assert result["alignment"]["b_start_m"] > 1.
+    assert result["time_delta_s"][0] == 0.
+    assert max(map(abs, result["lateral_offset_m"])) < 1e-6
+    assert max(map(abs, result["time_delta_s"])) < 1e-6
+    assert result["kappa_a"] == result["kappa_b"]
+    assert result["ax_a"] == result["ax_b"]
+    reversed_b = {key: values[::-1] for key, values in b[1].items()}
+    reversed_b["s"] = b[1]["s"][-1] - reversed_b["s"]
+    with pytest.raises(ApiError, match="specified direction"):
+        compare(a, (b[0], reversed_b), gates)

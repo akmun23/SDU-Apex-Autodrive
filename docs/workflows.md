@@ -117,7 +117,9 @@ tries one curvature reshaping and checks it against the occupied map cells
 
 ## Optimizer
 
-Open **Set up a search** to choose a map, direction and optional verified NPZ.
+Open **Set up a search** to choose a map and optional verified NPZ.
+Driving direction comes from the exact built-in map or a clockwise direction
+confirmed when importing a custom map.
 The overview compares the best line to the first verified line. **Recent
 activity** shows the newest results first; replay details and raw output are
 under **Technical details and logs**. For headless search:

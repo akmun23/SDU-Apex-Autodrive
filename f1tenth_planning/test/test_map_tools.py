@@ -46,22 +46,20 @@ def test_mapped_raceline_only_writes_a_feasible_baseline(tmp_path):
     assert report['steering_check']['within_source_steering_limit']
     assert report['minimum_signed_footprint_clearance_m'] >= 0
     assert all((tmp_path / 'practice' / f).is_file() for f in ('initial_raceline.csv', 'map.png'))
-    opposite = {"clockwise": "counterclockwise", "counterclockwise": "clockwise"}
-    reversed_run = build("practice", "reverse", opposite[report["direction"]])
-    assert reversed_run.returncode == 0, reversed_run.stderr
-    forward = np.loadtxt(tmp_path / "practice/initial_raceline.csv", delimiter=",")
-    backward = np.loadtxt(tmp_path / "reverse/initial_raceline.csv", delimiter=",")
-    indices = np.r_[0, np.arange(len(forward)-1, 0, -1)]
-    np.testing.assert_array_equal(backward[:, 1:3], forward[indices, 1:3])
-    np.testing.assert_array_equal(backward[:, 4], -forward[indices, 4])
-    for direction in ("clockwise", "counterclockwise"):
-        result = build("competition", direction, direction)
-        assert result.returncode == 0, result.stderr
-        reshaped = json.loads((tmp_path / direction / "report.json").read_text())
-        geometry = reshaped["geometry_extraction"]
-        assert reshaped["direction"] == direction and geometry["curvature_reshaped"]
-        assert geometry["continuous_steering_upper_bound_rad"] < 0.523598
-        assert reshaped["minimum_signed_footprint_clearance_m"] >= 0.
+    assert report["direction"] == "clockwise"
+    for track, reverse in (("practice", "counterclockwise"), ("competition", "clockwise"),
+                           ("icra", "counterclockwise")):
+        rejected = build(track, f"{track}-reverse", reverse)
+        assert rejected.returncode != 0 and "approved driving direction" in rejected.stderr
+        assert not (tmp_path / f"{track}-reverse").exists()
+    result = build("competition")
+    assert result.returncode == 0, result.stderr
+    reshaped = json.loads((tmp_path / "competition" / "report.json").read_text())
+    geometry = reshaped["geometry_extraction"]
+    assert reshaped["direction"] == "counterclockwise" and geometry["curvature_reshaped"]
+    assert geometry["continuous_steering_upper_bound_rad"] < 0.523598
+    assert reshaped["minimum_signed_footprint_clearance_m"] >= 0.
+
 
 
 def test_reshaped_seed_does_not_export_on_late_clearance_failure(tmp_path):

@@ -192,7 +192,11 @@ def test_symlinks_and_path_escape(app, tmp_path):
 
 
 def test_competition_counterclockwise_search_exports_in_its_direction(app, tmp_path, exporter):
-    ident = request(app, dict(map_id="competition", direction="counterclockwise"), status=202)["id"]
+    for map_id, reversed_direction in (("competition", "clockwise"), ("practice", "counterclockwise"),
+                                       ("icra", "counterclockwise")):
+        assert request(app, dict(map_id=map_id, direction=reversed_direction), status=400)["error"]["code"] == "invalid_direction"
+    app.jobs.start.assert_not_called()
+    ident = request(app, dict(map_id="competition"), status=202)["id"]
     argv = app.jobs.start.call_args[0][2]
     assert argv[argv.index("--direction") + 1] == "counterclockwise"
     out = tmp_path / optimizer.ROOT / ident / "output"
@@ -202,6 +206,11 @@ def test_competition_counterclockwise_search_exports_in_its_direction(app, tmp_p
     (out / "run.jsonl").write_text(line(dict(ATTEMPT, verified=dict(PROOF, witness_sha=sha))))
     assert export_post(app, ident, dict(witness=FILE, witness_sha=sha))[0] == 200
     assert exporter[0][exporter[0].index("--direction") + 1] == "counterclockwise"
+    meta = tmp_path / optimizer.ROOT / ident / "studio.json"
+    values = json.loads(meta.read_text())
+    meta.write_text(json.dumps(dict(values, direction="clockwise")))
+    assert export_post(app, ident, dict(witness=FILE, witness_sha=sha))[0] == 400
+    assert len(exporter) == 1
 
 
 @pytest.mark.parametrize("kind,active", [("optimizer", "trial"), ("trial", "optimizer")])
@@ -317,3 +326,23 @@ def test_sidecar_proof_and_handoff_are_shown_separately(app, tmp_path):
     evidence = current()
     assert evidence["promoted"] is None and not evidence["proof_updates"]
     assert evidence["best"]["lap_s"] == 4.811
+
+
+def test_custom_direction_is_declared_and_pinned_to_map_bytes(app, tmp_path):
+    import base64
+
+    source = REPO / "f1tenth_planning/maps"
+    image = base64.b64encode((source / "practice.pgm").read_bytes()).decode()
+    metadata = (source / "practice.yaml").read_text().replace("-3.68", "-3.67")
+    payload = dict(name="custom", image=image, yaml=metadata)
+    assert app.optimizer.maps.import_map(payload)["map"]["optimizer_direction"] is None
+    blocked = request(app, {"map_id": "workspace-custom"}, status=400)
+    assert blocked["error"]["code"] == "unknown_direction"
+    app.jobs.start.assert_not_called()
+    registered = app.optimizer.maps.import_map(dict(payload, name="signed", official_direction="clockwise"))["map"]
+    assert registered["optimizer_direction"] == "clockwise"
+    result = request(app, {"map_id": registered["id"]}, status=202)
+    assert result["job"]["state"] == "running"
+    current = tmp_path / "maps/signed.yaml"
+    current.write_text(current.read_text().replace("-3.67", "-3.66"))
+    assert request(app, {"map_id": registered["id"]}, status=400)["error"]["code"] == "unknown_direction"

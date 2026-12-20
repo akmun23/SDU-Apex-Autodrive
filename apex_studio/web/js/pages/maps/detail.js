@@ -123,16 +123,24 @@ function trackInspector(map, available, query, signal) {
   let metric = Object.hasOwn(METRICS, query.get('color')) ? query.get('color') : 'speed';
   let comparing = ids.length === 2 && query.get('compare') === '1';
   let colors = new Map(), lines = [], profilePlots = [], comparisonPlots = [], pin, markers = [];
-  let selection, comparison, disconnect, publishCursor;
+  let selection, comparison, disconnect, publishCursor, alignment;
   const cache = new Map();
   const mapLegend = h('p', { class: 'maps-chart-note', hidden: true }, 'H marks a hairpin.');
   const view = mapView({ map, signal, title: 'Track map', onHover(layer, i) {
     const arc = layer?.line.s[i] ?? null;
     setMapCursor(arc, layer?.line, i);
-    publishCursor?.(arc);
+    const primary = lines[0];
+    const shared = alignment?.mode === 'shared_gate';
+    publishCursor?.(shared && Number.isFinite(arc)
+      ? layer.line === primary ? (arc - alignment.a_start_m + primary.length_m) % primary.length_m : null
+      : arc);
   } });
   const mapCursor = {
-    setCursor: setMapCursor,
+    setCursor(x) {
+      const primary = lines[0];
+      const shared = alignment?.mode === 'shared_gate';
+      setMapCursor(shared && Number.isFinite(x) && primary ? (x + alignment.a_start_m) % primary.length_m : x);
+    },
     onCursor(listener) {
       publishCursor = listener;
       return () => { publishCursor = undefined; };
@@ -228,15 +236,17 @@ function trackInspector(map, available, query, signal) {
         x: corner.x, y: corner.y, kind: 'corner', active: corner === pin,
         label: corner.kind === 'hairpin' ? `H${corner.index}` : String(corner.index), hairpin: corner.kind === 'hairpin',
       })),
-      { x: primary.x[0], y: primary.y[0], kind: 'start', label: 'Start / finish' },
+      alignment?.mode === 'shared_gate'
+        ? { x: alignment.x, y: alignment.y, kind: 'start', label: 'Shared comparison gate' }
+        : { x: primary.x[0], y: primary.y[0], kind: 'start', label: 'Primary file start' },
     ] : [];
     view.setMarkers(markers);
   }
   function sync() {
     disconnect?.();
-    const plots = [...profilePlots, ...comparisonPlots];
+    const plots = comparing ? comparisonPlots : profilePlots;
     disconnect = syncCursor([...plots, mapCursor]);
-    const mark = pin && cornerHighlight(lines[0], pin);
+    const mark = !comparing && pin && cornerHighlight(lines[0], pin);
     for (const plot of plots) plot.setHighlight(mark);
   }
   function focusCorner(corner) {
@@ -244,10 +254,10 @@ function trackInspector(map, available, query, signal) {
     view.focusBounds(cornerBox(lines[0], corner));
     setMarkers();
     const mark = cornerHighlight(lines[0], pin);
-    for (const plot of [...profilePlots, ...comparisonPlots]) plot.setHighlight(mark);
+    for (const plot of profilePlots) plot.setHighlight(mark);
   }
   function plotsFor(specs, scope) {
-    return specs.map((options) => lineChart({ ...options, xLabel: 'Arc length (m)', signal: scope }));
+    return specs.map((options) => lineChart({ xLabel: 'Arc length (m)', ...options, signal: scope }));
   }
 
   async function loadLine(id, scope) {
@@ -270,7 +280,7 @@ function trackInspector(map, available, query, signal) {
     selection = new AbortController();
     const scope = selection.signal;
     colors = lineColors(ids, colors);
-    lines = []; profilePlots = []; comparisonPlots = []; pin = null;
+    lines = []; profilePlots = []; comparisonPlots = []; pin = null; alignment = null;
     setLayers(); setMarkers(); sync();
     comparisons.hidden = true;
     comparisons.replaceChildren();
@@ -316,6 +326,9 @@ function trackInspector(map, available, query, signal) {
     comparisonPlots = [];
     sync();
     comparisons.hidden = !comparing;
+    profiles.hidden = comparing;
+    alignment = null;
+    setMarkers();
     if (!comparing) {
       comparisons.replaceChildren();
       return;
@@ -326,14 +339,26 @@ function trackInspector(map, available, query, signal) {
     try {
       const data = await api.get('/api/racelines/compare?' + queryString({ a: ids[0], b: ids[1] }), { signal: scope });
       if (scope.aborted) return;
-      comparisonPlots = plotsFor(comparisonSeries(data), scope);
+      alignment = data.alignment;
+      setMarkers();
+      const shared = alignment?.mode === 'shared_gate';
+      const xLabel = shared ? 'Distance from shared gate on A (m)' : 'Distance from A’s first CSV point (m)';
+      const compared = (title, unit, field) => ({ title, unit, series: [
+        { name: 'A', x: data.s, y: data[field + '_a'], color: colors.get(data.a.id) },
+        { name: 'B', x: data.s, y: data[field + '_b'], color: colors.get(data.b.id) },
+      ] });
+      const aligned = [compared('Compared speed', 'm/s', 'v'),
+        compared('Compared curvature', 'rad/m', 'kappa'), compared('Compared acceleration', 'm/s²', 'ax')];
+      comparisonPlots = plotsFor([...aligned, ...comparisonSeries(data)].map((plot) => ({ ...plot, xLabel })), scope);
       comparisons.replaceChildren(card({ title: 'Comparison',
         subtitle: `A · ${label(available.find(({ id }) => id === data.a.id))}   /   B · ${label(available.find(({ id }) => id === data.b.id))}`,
         body: h('div', { class: 'maps-stats' }, facts([
           ['Lap time delta', Number.isFinite(data.lap_time_delta_s) ? `${delta(data.lap_time_delta_s)} s` : '—'],
           ['Max |offset|', withUnit(data.max_abs_offset_m, 'm')],
         ]), h('p', { class: 'maps-chart-note' },
-          'Positive deltas mean B is faster in speed, left of A in position, or slower in elapsed time.')) }),
+          shared ? 'Both lines start where they cross the same gate. They can cross at different positions across the track. The other track gates keep the sections aligned.'
+            : 'No verified shared gate for this map. The starting points are matched approximately, so local differences may be shifted.'),
+        h('p', { class: 'maps-chart-note' }, 'Positive deltas mean B is faster in speed, left of A in position, or slower in elapsed time.')) }),
       ...comparisonPlots.map(({ el }) => el));
       sync();
     } catch (error) {

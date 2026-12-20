@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from centerline import (DEFAULT_WALL_MARGIN_M, Track, footprint_clearances, load_grid,  # noqa: E402
                         map_to_track, skeleton_cycle, validated_track)
 from raceline_optimizer.track.authority import BODY_LIMITS, MapGrid  # noqa: E402
+from raceline_optimizer.track.direction import OFFICIAL_DIRECTIONS, canonical_raster, map_identity  # noqa: E402
 
 
 from raceline_optimizer.track.footprint import geos_footprint_session  # noqa: E402
@@ -368,6 +369,15 @@ def build(args: argparse.Namespace) -> dict:
     if not image_path.is_absolute():
         image_path = yaml_path.parent / image_path
     grid = load_grid(image_path, config)
+    metric = dict(resolution=grid.resolution, origin=[*(0. if x == 0. else float(x) for x in grid.origin),
+                0. if grid.yaw == 0. else grid.yaw], negate=int(bool(config.get("negate", 0))),
+                  occupied_thresh=float(config.get("occupied_thresh", .65)),
+                  free_thresh=float(config.get("free_thresh", .25)), mode="trinary")
+    certified = OFFICIAL_DIRECTIONS.get(map_identity(canonical_raster(grid.image), metric))
+    if certified and args.direction not in ("auto", certified):
+        raise ValueError(f"The approved driving direction for this map is {certified}.")
+    if not certified and args.direction == "auto" and not args.driven_trace:
+        raise ValueError("No approved direction for this map. Supply a driven trace or the known direction.")
     spacing = min(.12, grid.resolution * 2.4)
     track, extraction = _extract_centerline(grid, spacing)
 
@@ -378,12 +388,12 @@ def build(args: argparse.Namespace) -> dict:
                 track, _trace_xy(
                     args.driven_trace.expanduser().resolve(),
                     tuple(args.trace_cols) if args.trace_cols else None))
+            if certified and chosen != certified:
+                raise ValueError(f"The driven trace disagrees with the approved {certified} direction.")
             direction_reason = "inferred from projected sensor odometry trace"
         else:
-            chosen = _signed_direction(track.xy)
-            direction_reason = (
-                "no driven trace supplied; retained map extractor order. This is "
-                "a deterministic output orientation, not a preferred driving direction")
+            chosen = certified
+            direction_reason = "approved racing direction of this map"
     else:
         chosen = args.direction
         direction_reason = "explicit --direction selection"
@@ -472,7 +482,7 @@ def main() -> int:
     parser.add_argument("--speed", type=float, default=1.2,
                         help="constant baseline speed in m/s (default: 1.2)")
     parser.add_argument("--direction", choices=("auto", "clockwise", "counterclockwise"),
-                        default="auto", help="travel direction; auto uses trace if supplied")
+                        default="auto", help="auto uses the approved direction or a driven trace; explicit values must agree on official maps")
     parser.add_argument("--driven-trace", type=Path,
                         help="optional sensor odometry CSV with approximate map-frame x,y")
     parser.add_argument("--trace-cols", nargs=2, type=int,

@@ -130,7 +130,7 @@ export function profileSeries(lines, colors) {
     { title: 'Speed', unit: 'm/s', key: 'v' },
     { title: 'Curvature', unit: 'rad/m', key: 'kappa' },
     { title: 'Longitudinal acceleration', unit: 'm/s²', key: 'long', regions: lines[0] ? brakeRegions(lines[0]) : [] },
-    { title: 'Lateral acceleration', unit: 'm/s²', key: 'lat' },
+    { title: 'Estimated path-normal acceleration', unit: 'm/s²', key: 'lat' },
   ].map(({ key, ...plot }) => ({
     ...plot, series: lines.map((line) => ({
       name: line.label, x: line.s, y: line[key], color: colors.get(line.id),

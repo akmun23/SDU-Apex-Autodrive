@@ -33,6 +33,8 @@ def test_canonical_competition_counterclockwise_signed_authority(tmp_path):
     ccw = prepare_authority(image, metadata, direction="counterclockwise")
     cw = prepare_authority(image, metadata, direction="clockwise")
     assert ccw.map_digest == cw.map_digest
+    with pytest.raises(ValueError, match="approved driving direction.*counterclockwise"):
+        prepare_authority(image, metadata, direction="clockwise", racing=True)
     assert ccw.route.winding == 1 and cw.route.winding == -1
     assert ccw.route.sha256 == "ba173308182314f10c23f00f41fcf5034170712ffd6ffaf999c0ed77167a6765"
     assert ccw.route.sha256 != cw.route.sha256
@@ -70,3 +72,15 @@ def test_cli_map_resolver_validates_before_looking_up_image(tmp_path):
     image = tmp_path / 'image.pgm'
     image.touch()
     assert resolve_ros_map(metadata) == (image, metadata)
+
+
+def test_studio_pinned_comparison_gates_match_current_canonical_routes():
+    from apex_studio.maps.raceline_analysis import COMPARISON_GATES
+    from raceline_optimizer.track.direction import OFFICIAL_DIRECTIONS
+
+    for track, direction in (("practice", "clockwise"), ("competition", "counterclockwise"),
+                             ("icra", "clockwise")):
+        route = prepare_authority(MAPS / f"{track}.pgm", MAPS / f"{track}.yaml",
+                                  direction=direction, racing=True)
+        assert OFFICIAL_DIRECTIONS[route.map_digest] == direction
+        assert COMPARISON_GATES[route.map_digest] == route.route.gates
