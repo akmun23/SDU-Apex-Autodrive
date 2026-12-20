@@ -1,5 +1,6 @@
 import { api } from '../../core/api.js';
 import { h } from '../../core/dom.js';
+import { lapLabel } from '../../core/format.js';
 import { nearestIndex } from '../../charts/decimate.js';
 import { finiteRange } from '../../charts/scale.js';
 import { mapView } from '../../map/mapview.js';
@@ -89,7 +90,7 @@ function playback(data, layers, map, line, signal) {
     const [label, unit, readValues] = metrics[metric];
     const values = readValues(data);
     const readings = values && indices.map((i) => values[i]);
-    const name = lap === 'all' ? pathName : `${pathName} · lap ${lap}`;
+    const name = lap === 'all' ? pathName : `${pathName} · ${lapLabel(Number(lap))}`;
     const highlight = { ...path, name: readings?.some(Number.isFinite) ? `${name} · ${label}` : name, unit,
       color: 2, width: lap === 'all' ? 3 : 4, values: readings,
       domain: metric === 'speed' ? data.speed_domain : values && finiteRange(values),

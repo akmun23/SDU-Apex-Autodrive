@@ -1,5 +1,6 @@
 import { api } from '../../core/api.js';
 import { h } from '../../core/dom.js';
+import { lapLabel } from '../../core/format.js';
 import { lapBars } from '../../charts/bars.js';
 import { nearestIndex } from '../../charts/decimate.js';
 import { categories } from '../../charts/strip.js';
@@ -39,7 +40,7 @@ function statusMix(counts) {
 function lapTable(laps) {
   const col = (key, label, unit) => ({ key, label, numeric: true, render: (v) => withUnit(v, unit) });
   return table({ rows: laps, sort: false, columns: [
-    { key: 'lap', label: 'Lap', render: (value, row) => row.warmup ? `${value} · Warm-up` : value },
+    { key: 'lap', label: 'Lap', render: (value) => lapLabel(value) },
     col('time_s', 'Lap time', 's'), col('cross_track_rmse_m', 'Cross-track RMSE', 'm'),
     col('cross_track_max_abs_m', 'Max |eʏ|', 'm'), col('heading_rmse_rad', 'Heading RMSE', 'rad'),
     col('speed_error_rmse_mps', 'Speed RMSE', 'm/s'), { key: 'diagnostic_cycles', label: 'Cycles', numeric: true },
@@ -59,7 +60,7 @@ export function overview(run, signal) {
       hint: Number.isFinite(run.std_scored_lap_s) ? `± ${fixed(run.std_scored_lap_s)} s` : null },
     { label: 'Reference lap', value: fixed(ref), unit: 's', hint: run.reference.name },
     { label: 'Δ vs reference', value: delta(change), unit: 's', tone: deltaTone(change) },
-    { label: 'Laps done', value: `${run.laps_done} / ${run.target_laps ?? '—'}`, hint: `${run.scored_laps} scored` },
+    { label: 'Scored laps', value: `${run.scored_laps} / ${run.target_laps == null ? '—' : Math.max(0, run.target_laps - 1)}` },
     { label: 'Collisions / Failures', value: `${run.collisions ?? '—'} / ${failures}`, tone: run.collisions || failures ? 'bad' : 'neutral' },
     { label: 'Gate p95', value: fixed(gate, 2), unit: 'ms', hint: '22 ms budget',
       tone: Number.isFinite(gate) ? gate >= 22 ? 'bad' : 'ok' : 'neutral' },

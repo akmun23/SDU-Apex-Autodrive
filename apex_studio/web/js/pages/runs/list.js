@@ -52,7 +52,7 @@ export function listTable(runs, navigate) {
         { key: 'id', label: 'Run ID', render: (id) => h('a', { class: 'table-link run-id mono', href: runHref(id), title: id }, id) },
         { key: 'track', label: 'Track', render: (name, run) => name ? trackName(name) : run.source === 'imported' ? 'Imported' : '—' },
         { key: 'kind', label: 'Outcome', render: outcomeBadge },
-        { key: 'laps_done', label: 'Laps', numeric: true, render: (done, run) => `${done} / ${run.target_laps ?? '—'}` },
+        { key: 'scored_laps', label: 'Scored laps', numeric: true, render: (done, run) => `${done} / ${run.target_laps == null ? '—' : Math.max(0, run.target_laps - 1)}` },
         { key: 'best_lap_s', label: 'Best lap', numeric: true, render: (value) => withUnit(value, 's') },
         { key: 'mean_scored_lap_s', label: 'Mean scored', numeric: true, render: (value) => withUnit(value, 's') },
         { key: 'change', label: 'Δ vs reference', numeric: true, render: (value) => Number.isFinite(value)

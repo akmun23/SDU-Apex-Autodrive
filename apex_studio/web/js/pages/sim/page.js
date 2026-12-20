@@ -1,6 +1,6 @@
 import { api } from '../../core/api.js';
 import { h } from '../../core/dom.js';
-import { ansiStripper } from '../../core/format.js';
+import { ansiStripper, lapLabel } from '../../core/format.js';
 import { icon } from '../../core/icons.js';
 import { trackReady } from '../../core/store.js';
 import { toast } from '../../core/toast.js';
@@ -139,16 +139,16 @@ function liveSession({ root, onDismiss, onStop }) {
       stop.hidden = !live.active;
       title.textContent = live.active ? 'Live session' : 'Trial result';
       stages.update(live.stages);
-      lapCount.textContent = live.lap_count ?? 0;
-      lapTotal.textContent = ` of ${live.target_laps} laps`;
+      lapCount.textContent = Math.max(0, (live.lap_count ?? 0) - 1);
+      lapTotal.textContent = ` of ${Math.max(0, live.target_laps - 1)} scored laps`;
       const ref = live.reference;
       referenceNote.textContent = Number.isFinite(ref?.lap_time_s)
         ? `Compared with recorded raceline: ${ref.name} (${fixed(ref.lap_time_s)} s model estimate)`
         : 'No verified raceline time to compare.';
       chips.replaceChildren(...lapChips(live.laps, ref?.lap_time_s).map((lap) => h('li', { class: 'sim-lap',
         dataset: { warmup: lap.warmup, best: lap.best } },
-      h('strong', null, `Lap ${lap.lap}`), h('span', { class: 'mono' }, `${fixed(lap.time)} s`),
-      lap.warmup ? h('small', null, 'warm-up') : lap.delta == null ? null : h('small', { class: 'mono', dataset: { tone: deltaTone(lap.delta) } },
+      h('strong', null, lapLabel(lap.lap)), h('span', { class: 'mono' }, `${fixed(lap.time)} s`),
+      lap.delta == null ? null : h('small', { class: 'mono', dataset: { tone: deltaTone(lap.delta) } },
         `${delta(lap.delta)} s`))));
       if (live.active) {
         result.hidden = true;
@@ -291,7 +291,7 @@ export default function sim({ query, signal, setTitle }) {
       }, shape, h('span', { class: 'sim-track-copy' }, h('strong', null, track.label),
         h('small', null, Number.isFinite(track.reference_lap_s) ? `Reference ${fixed(track.reference_lap_s)} s` : 'No reference lap')));
     });
-    const lapsInput = number({ min: LAPS.min, max: LAPS.max, step: 1, value: form.laps, 'aria-label': 'Laps',
+    const lapsInput = number({ min: LAPS.min, max: LAPS.max, step: 1, value: form.laps, 'aria-label': 'Total laps including warm-up',
       oninput: (event) => { update({ laps: event.target.valueAsNumber }); syncLaps(); } });
     const bump = (by) => () => {
       const next = Math.min(LAPS.max, Math.max(LAPS.min, (Number.isFinite(form.laps) ? form.laps : LAPS.min) + by));
@@ -326,7 +326,7 @@ export default function sim({ query, signal, setTitle }) {
     function syncLaps() {
       PRESETS.forEach(([, laps], index) => presets[index].setAttribute('aria-pressed', String(form.laps === laps)));
       lapsNote.textContent = Number.isInteger(form.laps) && form.laps >= LAPS.min
-        ? `Lap 1 is the warm-up lap, so ${form.laps - 1} ${form.laps === 2 ? 'lap is' : 'laps are'} scored.` : `Choose ${LAPS.min} to ${LAPS.max} laps.`;
+        ? `One warm-up, then ${form.laps - 1} scored ${form.laps === 2 ? 'lap' : 'laps'}.` : `Choose ${LAPS.min} to ${LAPS.max} laps.`;
     }
     const optionalLabel = h('span');
     const optional = h('details', { class: 'sim-advanced', open: Boolean(form.overlay) },
@@ -353,7 +353,7 @@ export default function sim({ query, signal, setTitle }) {
       body: h('div', { class: 'sim-form' },
         h('div', { class: 'sim-section' }, h('span', { class: 'field-label' }, 'Track'),
           h('div', { class: 'sim-tracks', role: 'radiogroup', 'aria-label': 'Track' }, tiles)),
-        h('div', { class: 'sim-section' }, h('span', { class: 'field-label' }, 'Laps'),
+        h('div', { class: 'sim-section' }, h('span', { class: 'field-label' }, 'Laps including warm-up'),
           h('div', { class: 'sim-laps-row' }, button({ label: 'Fewer laps', icon: 'minus', size: 'icon', variant: 'secondary', onclick: bump(-1) }),
             lapsInput, button({ label: 'More laps', icon: 'plus', size: 'icon', variant: 'secondary', onclick: bump(1) }),
             h('div', { class: 'filter-pills' }, presets)), lapsNote),

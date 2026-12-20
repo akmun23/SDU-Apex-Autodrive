@@ -1,5 +1,6 @@
 import { api } from '../../core/api.js';
 import { h } from '../../core/dom.js';
+import { lapLabel } from '../../core/format.js';
 import { progressBars } from '../../charts/bars.js';
 import { lineChart } from '../../charts/chart.js';
 import { SERIES_LIMIT } from '../../charts/colors.js';
@@ -32,7 +33,7 @@ const scaleReadings = (values, factor) => factor === 1 ? values
 
 function plot({ title, unit, fields, bands, references, factor = 1, mode }, data, signal, startup) {
   const series = fields.flatMap(([key, name, color], index) => data.laps.map(({ lap, x, values, cycleTime }) => ({
-    name, color: color ?? index, mode, group: lap ? `Lap ${lap}` : 'Outside laps', x, cycleTime,
+    name, color: color ?? index, mode, group: lapLabel(lap, data.warmup_lap), x, cycleTime,
     y: scaleReadings(values[key], factor),
   })));
   return linePlot({

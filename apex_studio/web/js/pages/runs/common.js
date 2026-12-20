@@ -1,5 +1,6 @@
 import { api } from '../../core/api.js';
 import { h } from '../../core/dom.js';
+import { lapLabel } from '../../core/format.js';
 import { badge, empty, skeleton } from '../../ui/primitives.js';
 
 export const outcomes = {
@@ -82,5 +83,5 @@ export function referenceLayer(line, values = line.v, unit = 'm/s', name = 'Refe
 }
 
 export function lapChoices(laps) {
-  return [['all', 'All laps'], ...laps.map(({ lap, warmup }) => [String(lap), warmup ? `Lap ${lap} · Warm-up` : `Lap ${lap}`])];
+  return [['all', 'All laps'], ...laps.map(({ lap }) => [String(lap), lapLabel(lap)])];
 }

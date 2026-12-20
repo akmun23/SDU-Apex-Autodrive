@@ -77,3 +77,10 @@ export function preflightBlock(preflight) {
   }
   return null;
 }
+
+// Simulator IDs stay unchanged for bag queries and playback.
+export function lapLabel(lap, warmupLap = 1) {
+  if (!Number.isInteger(lap) || lap < 1) return 'Outside laps';
+  if (lap === warmupLap) return 'Warm-up';
+  return `Lap ${lap - Number(Number.isInteger(warmupLap) && lap > warmupLap)}`;
+}

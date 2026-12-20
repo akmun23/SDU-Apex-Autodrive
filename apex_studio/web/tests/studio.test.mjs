@@ -3,7 +3,7 @@ import test from 'node:test';
 import { lapRamp } from '../js/charts/colors.js';
 import { decimate, nearestIndex } from '../js/charts/decimate.js';
 import { ApiError, api } from '../js/core/api.js';
-import { ansiStripper } from '../js/core/format.js';
+import { ansiStripper, lapLabel } from '../js/core/format.js';
 import { splitLines, tokenize } from '../js/core/highlight.js';
 import { imageSource, resolveLink } from '../js/core/markdown.js';
 import { matchRoute } from '../js/core/router.js';
@@ -13,6 +13,8 @@ import { startBlock as mappingStartBlock } from '../js/pages/mapping/model.js';
 import { brakeRegions, comparisonSeries, detailHref, mapForLine, prepareLine, profileSeries, selectLine, selectedIds } from '../js/pages/maps/model.js';
 import { improvement, recentAttempts, workStatus, lapProgress, seedChoices, seedKey, seedLabel, startBody } from '../js/pages/optimizer/model.js';
 import { changedValues, nameError } from '../js/pages/params/model.js';
+import { lapBarData } from '../js/charts/bars.js';
+import { lapChoices } from '../js/pages/runs/common.js';
 import { lapOverlay } from '../js/pages/runs/series.js';
 import { racelineOptions, requestBody, startBlock as simStartBlock, trackRacelines } from '../js/pages/sim/model.js';
 import { advance, resultChip, runnable, sequenceSummary, startSequence, totals } from '../js/pages/tests/model.js';
@@ -69,6 +71,11 @@ test('lap overlays align cumulative progress and assign the ramp in lap order', 
   assert.deepEqual(laps.map(({ lap, x, ramp }) => [lap, x, ramp]), [
     [1, [null, 0, 3], undefined], [2, [0, 2], 0], [3, [0, 5], 0.5], [5, [0, 4], 1],
   ]);
+  assert.deepEqual(laps.map(({ name }) => name), ['Warm-up', 'Lap 1', 'Lap 2', 'Lap 4']);
+  assert.deepEqual(lapChoices(times), [['all', 'All laps'], ['1', 'Warm-up'], ['2', 'Lap 1'], ['3', 'Lap 2'], ['5', 'Lap 4']]);
+  assert.deepEqual(lapBarData(times, null, 3).marks.map(({ x, label }) => [x, label]),
+    [[1, 'Warm-up'], [2, 'Lap 1'], [3, 'Lap 2 · Best'], [5, 'Lap 4']]);
+  assert.deepEqual([0, 1, 2, 3].map((id) => lapLabel(id)), ['Outside laps', 'Warm-up', 'Lap 1', 'Lap 2']);
   assert.equal(laps[0].muted && laps[0].dash, true);
   assert.equal(laps[2].width, 2.5);
   assert.equal(lapRamp(0, 'dark'), '#cce3fd');

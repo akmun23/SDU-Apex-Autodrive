@@ -1,5 +1,6 @@
 import { api } from '../../core/api.js';
 import { h } from '../../core/dom.js';
+import { lapLabel } from '../../core/format.js';
 import { trackReady } from '../../core/store.js';
 import { lapDots } from '../../charts/bars.js';
 import { lineChart } from '../../charts/chart.js';
@@ -44,7 +45,7 @@ async function overlays(runs, signal) {
     }), { signal });
     const trace = data.laps[0];
     return trace?.x.some(Number.isFinite) ? {
-      name: run.id, color, group: `Lap ${lap}`,
+      name: run.id, color, group: lapLabel(lap),
       x: fromLapStart(trace.x), values: trace.values,
     } : null;
   }));

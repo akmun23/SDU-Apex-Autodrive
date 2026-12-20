@@ -1,3 +1,4 @@
+import { lapLabel } from '../../core/format.js';
 import { pills } from './common.js';
 
 export function statusBreakdown(counts) {
@@ -38,9 +39,9 @@ export function lapOverlay(data, laps, selected = 'all') {
   const all = selected === 'all';
   return numbered.filter(({ lap }) => all || lap === Number(selected) || lap === best).map((row) => {
     const { lap } = row;
-    const name = `Lap ${lap}`;
+    const name = lapLabel(lap, warmup);
     return { ...row, name, x: fromLapStart(row.x), color: lap === best ? 0 : 1,
-      label: lap === warmup ? `${name} · Warm-up` : lap === best ? `${name} · Best` : name,
+      label: lap === best ? `${name} · Best` : name,
       ramp: all ? ramp.get(lap) : undefined, muted: all && lap === warmup,
       dash: lap === warmup, width: lap === best ? 2.5 : 2 };
   });
