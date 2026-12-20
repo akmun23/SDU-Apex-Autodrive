@@ -162,7 +162,7 @@ _pending_request_lock = Semaphore()
 _connection_generation = 0
 _bridge_request_sequence = 0
 _pending_requests: deque[
-    tuple[Any, int, Semaphore | None, int, int, dict[str, str], int | None]
+    tuple[Any, int, int, dict[str, str], int | None]
 ] = deque()
 _first_request_sent = False
 _bootstrap_packet_seen = Event()
@@ -174,7 +174,6 @@ _active_request_sequence: int | None = None
 _active_command: dict[str, str] = {}
 _active_steering_update_monotonic_ns: int | None = None
 _active_simulator_packet: dict[str, float | int | None] = {}
-_active_request_slot_pool: Semaphore | None = None
 
 _command_listener_stop = threading.Event()
 _command_listener_thread: threading.Thread | None = None
@@ -347,8 +346,8 @@ def _set_pending_request(
         if (not _client_connected.is_set() or
                 generation != _connection_generation):
             return None
-        _pending_requests.append((_copy_stamp(stamp), request_ns, None,
-                                  generation, request_sequence, dict(command),
+        _pending_requests.append((_copy_stamp(stamp), request_ns,
+                                  request_sequence, dict(command),
                                   steering_update_monotonic_ns))
         _first_request_sent = True
     return _copy_stamp(stamp)
@@ -369,33 +368,34 @@ def _next_request_sequence() -> int:
         return _bridge_request_sequence
 
 
+def _clear_active_packet() -> None:
+    """Clear the active packet metadata under the caller's pending-request lock."""
+    global _active_request_stamp, _active_packet_stamp
+    global _active_request_monotonic_ns, _active_packet_arrival_ns
+    global _active_request_sequence, _active_command
+    global _active_steering_update_monotonic_ns, _active_simulator_packet
+    _active_request_stamp = None
+    _active_packet_stamp = None
+    _active_request_monotonic_ns = None
+    _active_packet_arrival_ns = None
+    _active_request_sequence = None
+    _active_command = {}
+    _active_steering_update_monotonic_ns = None
+    _active_simulator_packet = {}
+
+
 def _reset_request_pipeline() -> None:
     """Drop requests belonging to a closed Unity socket.
 
     A late callback from an old socket cannot retain request metadata across
     the new connection generation.
     """
-    global _connection_generation
-    global _first_request_sent
-    global _active_request_stamp, _active_packet_stamp
-    global _active_request_monotonic_ns, _active_packet_arrival_ns
-    global _active_request_sequence, _active_command
-    global _active_steering_update_monotonic_ns
-    global _active_simulator_packet
-    global _active_request_slot_pool, _packet_stamp
+    global _connection_generation, _first_request_sent, _packet_stamp
     with _pending_request_lock:
         _connection_generation += 1
         _pending_requests.clear()
         _first_request_sent = False
-        _active_request_stamp = None
-        _active_packet_stamp = None
-        _active_request_monotonic_ns = None
-        _active_packet_arrival_ns = None
-        _active_request_sequence = None
-        _active_command = {}
-        _active_steering_update_monotonic_ns = None
-        _active_simulator_packet = {}
-        _active_request_slot_pool = None
+        _clear_active_packet()
     _stats.reset()
     _bootstrap_packet_seen.clear()
     with _command_lock:
@@ -407,28 +407,12 @@ def _reset_request_pipeline() -> None:
 
 
 def _finish_packet() -> None:
-    """Clear packet state and return the response's bounded pipeline slot."""
-    global _packet_stamp, _active_request_stamp, _active_packet_stamp
-    global _active_request_monotonic_ns, _active_packet_arrival_ns
-    global _active_request_sequence, _active_command
-    global _active_steering_update_monotonic_ns
-    global _active_simulator_packet
-    global _active_request_slot_pool
+    """Clear the active packet metadata after handling a response."""
+    global _packet_stamp
     with _packet_stamp_lock:
         _packet_stamp = None
     with _pending_request_lock:
-        slot_pool = _active_request_slot_pool
-        _active_request_stamp = None
-        _active_packet_stamp = None
-        _active_request_monotonic_ns = None
-        _active_packet_arrival_ns = None
-        _active_request_sequence = None
-        _active_command = {}
-        _active_steering_update_monotonic_ns = None
-        _active_simulator_packet = {}
-        _active_request_slot_pool = None
-    if slot_pool is not None:
-        slot_pool.release()
+        _clear_active_packet()
 
 
 def _packet_timing_pub() -> Any:
@@ -679,7 +663,7 @@ def _capture_competition_packet(data: Any) -> bool:
     global _active_request_monotonic_ns, _active_packet_arrival_ns
     global _active_request_sequence, _active_command
     global _active_steering_update_monotonic_ns
-    global _active_simulator_packet, _active_request_slot_pool
+    global _active_simulator_packet
 
     if not isinstance(data, dict):
         _trigger_timing_fault("non-dictionary simulator packet")
@@ -727,9 +711,8 @@ def _capture_competition_packet(data: Any) -> bool:
             _stats.note_max("response_gap_ms",
                             (arrival_ns - _stats.last_response_ns) * 1e-6)
         _stats.last_response_ns = arrival_ns
-        (request_stamp, request_ns, slot_pool, _, request_sequence,
-         command, steering_update_monotonic_ns) = _pending_requests.popleft()
-        _active_request_slot_pool = slot_pool
+        (request_stamp, request_ns, request_sequence, command,
+         steering_update_monotonic_ns) = _pending_requests.popleft()
         _active_request_stamp = request_stamp
         _active_packet_stamp = receive_stamp
         _active_request_monotonic_ns = request_ns
