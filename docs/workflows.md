@@ -65,6 +65,14 @@ timeout. Use **Stop** in Studio for supervised runs.
 
 ## Analyze a trial
 
+Open **Recordings → Recording** for the raceline, estimated path and Unity ground truth.
+Raceline distance and localization error answer different questions. Ground truth in
+the Unity world frame is shown separately unless there is an independently known
+world-to-map transform. If you have those values, enter the translation in metres
+and yaw in radians for that view only. Studio does not fit the transform from the
+estimates or change the recording. Localization samples use ROS Header time,
+not recorder arrival time. Raw streams are under **ROS topics and recording details**.
+
 Use **Recordings → Analyze** in Studio, or source the matching ROS workspace and run:
 
 ```bash

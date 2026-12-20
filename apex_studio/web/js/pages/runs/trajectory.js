@@ -6,7 +6,7 @@ import { mapView } from '../../map/mapview.js';
 import { button, card } from '../../ui/primitives.js';
 import { facts, lapChoices, loadInto, referenceData, referenceLayer, runApi, selectField, unavailable, withUnit } from './common.js';
 
-const sources = [['map_pose', 'Map pose'], ['ground_truth', 'Simulator ground truth'], ['odom', 'Odometry'], ['ekf', 'Conditioned odometry (older runs)']];
+const sources = [['map_pose', 'Estimated position (map)'], ['ground_truth', 'Simulator ground truth'], ['odom', 'Odometry'], ['ekf', 'Conditioned odometry (older runs)']];
 const metrics = {
   speed: ['Speed', 'm/s', (data) => data.speed],
   e_y_m: ['Cross-track error magnitude', 'm', (data) => data.metrics?.e_y_m?.map(abs)],
@@ -17,7 +17,9 @@ const metrics = {
 const abs = (value) => Number.isFinite(value) ? Math.abs(value) : null;
 
 function playback(data, layers, map, line, signal) {
-  const compatible = data.frame === 'map' || (data.source === 'ground_truth' && data.frame === 'world' && Boolean(map));
+  const compatible = data.frame === 'map';
+  const pathName = data.source === 'ground_truth' ? 'Unity ground truth'
+    : data.source === 'map_pose' ? 'Estimated path' : 'Odometry path';
   const baseLayers = compatible ? layers : [];
   const all = data.lap.map((_, i) => i);
   const geometry = (indices) => ({
@@ -46,7 +48,7 @@ function playback(data, layers, map, line, signal) {
     readout.replaceChildren(facts([
       ['Recorder time', withUnit(t_s[n], 's')], ['Lap', lap[n] || '—'],
       ['Speed', withUnit(vehicleSpeed[n], 'm/s', 2)], ['Target', withUnit(values?.target_u_mps?.[n], 'm/s', 2)],
-      ['Cross-track error', withUnit(values?.e_y_m?.[n], 'm')], ['Heading error', withUnit(values?.e_psi_rad?.[n], 'rad')],
+      ['MPC-reported cross-track error', withUnit(values?.e_y_m?.[n], 'm')], ['MPC-reported heading error', withUnit(values?.e_psi_rad?.[n], 'rad')],
       ['Solve time', withUnit(values?.node_solve_ms?.[n], 'ms', 2)], ['Pose frame', data.frame || '—'],
     ]));
   }
@@ -88,12 +90,12 @@ function playback(data, layers, map, line, signal) {
     const [label, unit, readValues] = metrics[metric];
     const values = readValues(data);
     const readings = values && indices.map((i) => values[i]);
-    const name = lap === 'all' ? 'Driven path' : `Lap ${lap}`;
+    const name = lap === 'all' ? pathName : `${pathName} · lap ${lap}`;
     const highlight = { ...path, name: readings?.some(Number.isFinite) ? `${name} · ${label}` : name, unit,
       color: 2, width: lap === 'all' ? 3 : 4, values: readings,
       domain: metric === 'speed' ? data.speed_domain : values && finiteRange(values),
       domainNote: metric === 'speed' ? 'Speed colours span the 2nd–98th percentile across the recording.' : null };
-    const context = lap === 'all' ? [] : [{ ...full, name: 'Driven path', color: 2, opacity: 0.3 }];
+    const context = lap === 'all' ? [] : [{ ...full, name: pathName, color: 2, opacity: 0.3 }];
     view.setLayers([...baseLayers, ...context, highlight]);
     if (changedLap) seek(0);
   }
@@ -101,7 +103,8 @@ function playback(data, layers, map, line, signal) {
   const controls = h('div', { class: 'trajectory-controls' },
     h('div', { class: 'run-toolbar' }, play, scrub,
       selectField('Playback speed', [['1', '1×'], ['2', '2×'], ['4', '4×']], (value) => { speed = Number(value); })),
-    !compatible && line ? h('p', { class: 'secondary' }, `Showing positions in ${data.frame || 'the recorded frame'}.`) : null);
+    !compatible && line ? h('p', { class: 'secondary' },
+      `Showing positions in ${data.frame || 'the recorded frame'}. The map-frame raceline is shown separately.`) : null);
   const el = h('div', { class: 'run-stack', tabindex: 0, 'aria-label': 'Replay. Space plays or pauses. Left and right step.',
     onkeydown: (event) => {
       if (event.target !== event.currentTarget && !event.target.matches('canvas')) return;

@@ -101,3 +101,18 @@
 .map-ramp-series { flex-wrap: wrap; column-gap: 10px; }
 .map-ramp-scale { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
 .map-ramp-scale .map-ramp { flex: 0 0 68px; }
+.bag-details { min-width: 0; padding: 14px 16px; }
+.bag-details > summary { cursor: pointer; font-weight: 600; }
+.bag-details > p { margin: 8px 0 12px; }
+.bag-comparison { display: grid; gap: 12px; min-width: 0; }
+.bag-comparison > p, .bag-route > p { margin: 0; }
+.bag-caption { font-size: 13px; overflow-wrap: anywhere; }
+.bag-unavailable { padding: 10px 12px; background: var(--surface-2); border-radius: var(--radius-control); color: var(--text-2); }
+.bag-measures { padding: 12px; border-radius: var(--radius-control); background: var(--surface-2); }
+.bag-route { gap: 6px; }
+.bag-route .map-canvas { height: clamp(245px, 42vh, 390px); }
+.bag-align-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(138px, 1fr)); gap: 8px; }
+.bag-align-field { display: grid; gap: 3px; min-width: 0; }
+.bag-align-field input { min-width: 0; width: 100%; }
+.bag-peaks { margin: 0; padding: 8px 12px; list-style: none; color: var(--text-2); font-size: 13px; }
+.bag-peaks li + li { margin-top: 4px; }

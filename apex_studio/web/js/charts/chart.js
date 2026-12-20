@@ -110,6 +110,16 @@ export function axes(ctx, width, height, style, xDomain, yDomain, { xTime = fals
 function trace(ctx, series, plot, ceiling = Infinity) {
   const { x, y } = plot;
   const picked = decimate(series.x, series.y, x);
+  if (series.mode === 'points') {
+    ctx.beginPath();
+    for (const i of picked) {
+      if (!Number.isFinite(series.x[i]) || !Number.isFinite(series.y[i]) || series.y[i] > ceiling) continue;
+      const px = x(series.x[i]), py = y(series.y[i]);
+      ctx.moveTo(px + 2.5, py); ctx.arc(px, py, 2.5, 0, 2 * Math.PI);
+    }
+    ctx.fill();
+    return;
+  }
   let contiguous = [];
   function segment() {
     if (!contiguous.length) return;

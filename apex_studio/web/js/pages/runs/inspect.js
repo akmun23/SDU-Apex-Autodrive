@@ -2,9 +2,10 @@ import { api } from '../../core/api.js';
 import { h } from '../../core/dom.js';
 import { dateTime } from '../../core/format.js';
 import { lineChart } from '../../charts/chart.js';
-import { badge, card } from '../../ui/primitives.js';
+import { badge, button, card } from '../../ui/primitives.js';
 import { logview } from '../../ui/logview.js';
 import { table } from '../../ui/table.js';
+import { bagAnalysis } from './bag-analysis.js';
 import { byteSize, facts, loadInto, runApi, selectField, unavailable, withUnit } from './common.js';
 
 const units = { x: 'm', y: 'm', yaw: 'rad', vx: 'm/s', vy: 'm/s', wz: 'rad/s', speed: 'm/s',
@@ -70,10 +71,70 @@ function bagTopics(run, info, signal) {
     oninput: (event) => { filter = event.target.value.toLowerCase(); drawTopics(); } }), body: topicList }), chartHost);
 }
 
+function rawTopics(run, signal) {
+  const details = h('details', { class: 'surface bag-details' },
+    h('summary', null, 'ROS topics and recording details'),
+    h('p', { class: 'secondary' }, 'Open this to inspect individual message streams or plot a recorded field.'),
+    h('div'));
+  details.addEventListener('toggle', () => {
+    if (!details.open || signal.aborted || details.dataset.loaded) return;
+    details.dataset.loaded = 'true';
+    loadInto(details.lastChild, api.get(runApi(run.id, '/bag'), { signal }),
+      (info) => bagTopics(run, info, signal), signal, 'ROS topics unavailable');
+  });
+  return details;
+}
+
 export function bagTab(run, signal) {
-  const host = h('div');
-  host.ready = loadInto(host, api.get(runApi(run.id, '/bag'), { signal }), (info) => bagTopics(run, info, signal),
-    signal, 'Recording unavailable');
+  const analysis = h('div');
+  const feedback = h('p', { class: 'secondary', role: 'status' });
+  const apply = button({ label: 'Compare with this alignment', variant: 'primary' });
+  apply.type = 'submit';
+  const reset = button({ label: 'Remove alignment', onclick: () => align(null) });
+  reset.hidden = true;
+  const input = (label) => h('label', { class: 'bag-align-field run-select' },
+    label, h('input', { type: 'number', step: 'any', required: true }));
+  const fields = ['Map x (m)', 'Map y (m)', 'Map yaw (rad)'].map(input);
+  const alignment = h('details', { class: 'surface bag-details', hidden: true },
+    h('summary', null, 'World-to-map alignment'),
+    h('p', { class: 'secondary' }, 'Only enter an independently known transform: the position and heading of the Unity world origin in the map frame. This affects this analysis only; nothing is fitted or saved.'),
+    h('form', { class: 'run-stack', onsubmit: (event) => {
+      event.preventDefault();
+      const values = fields.map((field) => field.lastChild.valueAsNumber);
+      if (values.every(Number.isFinite)) align(values);
+    } }, h('div', { class: 'bag-align-fields' }, fields),
+    h('div', { class: 'run-actions' }, apply, reset), feedback));
+  const host = h('div', { class: 'run-stack' }, analysis, alignment, rawTopics(run, signal));
+
+  const request = (values) => api.get(runApi(run.id, '/recording-analysis',
+    values ? { world_to_map: values.join(',') } : {}), { signal });
+
+  let view;
+  function show(data, manual = false) {
+    alignment.hidden = !manual && !(data.ground_truth?.frame === 'world'
+      && (data.reference || data.estimate?.frame === 'map'));
+    view?.abort();
+    view = new AbortController();
+    return bagAnalysis(data, AbortSignal.any([signal, view.signal]));
+  }
+  async function align(values) {
+    if (apply.disabled) return;
+    apply.disabled = reset.disabled = true;
+    feedback.textContent = 'Checking the comparison…';
+    try {
+      const data = await request(values);
+      if (signal.aborted) return;
+      analysis.replaceChildren(show(data, Boolean(values)));
+      reset.hidden = !values;
+      feedback.textContent = values ? 'Analysis updated. This alignment is not saved.' : 'Manual alignment removed.';
+    } catch (error) {
+      if (!signal.aborted) feedback.textContent = error.message;
+    } finally {
+      apply.disabled = reset.disabled = false;
+    }
+  }
+
+  host.ready = loadInto(analysis, request(null), (data) => show(data), signal, 'Driving analysis unavailable');
   return host;
 }
 

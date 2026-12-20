@@ -110,11 +110,11 @@ def watcher_summary(path: Path) -> dict:
                 fault=fault, collisions=max(collisions, int(kind == "collision")))
 
 
-def _signature(path: Path) -> tuple[int, int, int] | None:
+def _signature(path: Path) -> tuple[int, int, int, int, int] | None:
     try:
         info = path.lstat()
         if stat.S_ISREG(info.st_mode):
-            return info.st_mtime_ns, info.st_size, info.st_ino
+            return info.st_mtime_ns, info.st_size, info.st_ino, info.st_ctime_ns, info.st_dev
     except OSError:
         pass
     return None
