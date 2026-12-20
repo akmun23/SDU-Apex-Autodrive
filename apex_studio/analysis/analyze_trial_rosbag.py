@@ -15,6 +15,7 @@ import math
 import struct
 import statistics
 from collections import Counter
+from operator import itemgetter
 from pathlib import Path
 from typing import Any
 
@@ -721,14 +722,25 @@ def report_state_errors(
     )
 
 
-def nearest_by_stamp(rows: list[dict[str, Any]], target: float) -> dict[str, Any] | None:
+def _nearest_row(rows, target, time_key):
     if not rows:
         return None
-    times = [row.get("stamp", row["bag_time"]) for row in rows]
-    index = bisect.bisect_left(times, target)
-    candidates = [i for i in (index - 1, index) if 0 <= i < len(rows)]
-    return min((rows[i] for i in candidates), key=lambda row: abs(
-        row.get("stamp", row["bag_time"]) - target))
+    index = bisect.bisect_left(rows, target, key=time_key)
+    if index == 0:
+        return rows[0]
+    if index == len(rows):
+        return rows[-1]
+    previous, following = rows[index - 1], rows[index]
+    # Keep the earlier row on equal distance, as in the original lookup.
+    return min((previous, following), key=lambda row: abs(time_key(row) - target))
+
+
+def _stamp_or_receipt(row):
+    return row.get("stamp", row["bag_time"])
+
+
+def nearest_by_stamp(rows: list[dict[str, Any]], target: float) -> dict[str, Any] | None:
+    return _nearest_row(rows, target, _stamp_or_receipt)
 
 
 def report_localization_diagnostics(
@@ -983,13 +995,10 @@ def nearest_by_bag_time(
     Their bag receipt time must not be compared with a sensor message's
     original simulator header stamp.
     """
-    if not rows:
-        return None
-    times = [row["bag_time"] for row in rows]
-    index = bisect.bisect_left(times, target)
-    candidates = [i for i in (index - 1, index) if 0 <= i < len(rows)]
-    nearest = min(candidates, key=lambda i: abs(times[i] - target))
-    return rows[nearest]
+    return _nearest_row(rows, target, _bag_receipt)
+
+
+_bag_receipt = itemgetter("bag_time")
 
 
 def report_odom_diagnostics(
