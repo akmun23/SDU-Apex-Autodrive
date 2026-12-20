@@ -30,7 +30,7 @@ SESSION = os.environ.get("SDU_APEX_TUNER_SESSION", uuid.uuid4().hex)
 CONTROLLER = "sdu_apex_autodrive_competition"
 UNITY = "sdu_apex_sim_iros_gui"
 DEFAULT_IMAGE = "sdu-apex-autodrive:competition"
-UNITY_IMAGE = "autodriveecosystem/autodrive_roboracer_sim@sha256:749fbef07942109d18497cbcf6ffe9452e06ae487f2bfc915e92440bc4b4663d"
+UNITY_IMAGE = dict(line.split() for line in (ROOT / "simulation/unity_images.tsv").read_text().splitlines())["iros"]
 LABEL = "sdu.apex.tuner.session"
 
 # Display only objective and optional speed-envelope parameters. All other

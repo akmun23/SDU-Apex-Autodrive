@@ -16,8 +16,10 @@ Studio runs on loopback. WebKitGTK supplies the desktop window; use
 `./apex --no-window` for the URL or `./apex --install-launcher` for a desktop entry.
 The optimizer also needs a C++17 compiler and the GEOS C library. Unity trials
 need Docker with NVIDIA GPU support, a local development image, and the selected
-[Unity image](../simulation/trials/launch_unity_player.sh). If Studio reports a missing
-Unity image, pull the reference listed for that track. Build the development image once:
+[Unity image](../simulation/unity_images.tsv). If Studio reports a missing Unity
+image, pull the reference listed for that track. When Studio is started with
+`SDU_APEX_SIM_IMAGE_OVERRIDE`, its trial and mapping checks use that image instead.
+Build the development image once:
 
 ```bash
 SDU_APEX_IMAGE=sdu-apex-autodrive:dev docker/competition/build_runtime_image.sh

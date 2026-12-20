@@ -158,7 +158,6 @@ def _bag_info(path: Path, stamp: tuple) -> dict:
 
 class CycleData:
     def __init__(self, path: Path, report: dict):
-        data: dict[str, list] = {}
         with open_file(path, CYCLES) as (stream, info):
             if info.st_size > 64 << 20:
                 raise ApiError(413, "cycles_too_large", "Cycle CSV exceeds 64 MiB.")
@@ -169,25 +168,35 @@ class CycleData:
                         raise ValueError("Cycle CSV line exceeds 64 KiB.")
                     yield raw.decode("utf-8-sig")
 
-            records = csv.DictReader(lines())
-            self.fields = records.fieldnames or []
-            if not 0 < len(self.fields) <= 128 or len(set(self.fields)) != len(self.fields):
+            records = csv.reader(lines())
+            self.fields = next(records, [])
+            width = len(self.fields)
+            if not 0 < width <= 128 or len(set(self.fields)) != width:
                 raise ValueError("Cycle CSV header is invalid.")
-            data = {col: [] for col in self.fields}
-            for i, row in enumerate(records):
-                if i >= min(200_000, 4_000_000 // len(self.fields)) or None in row:
+            data = [[] for _ in self.fields]
+            categorical = [key in CATEGORIES for key in self.fields]
+            row_limit = min(200_000, 4_000_000 // width)
+            count = 0
+            for row in records:
+                if not row:
+                    continue
+                if count >= row_limit or len(row) > width:
                     raise ValueError("Cycle CSV row count or shape exceeds the read limit.")
-                for key in self.fields:
-                    raw = row[key]
-                    if key in CATEGORIES:
+                count += 1
+                if len(row) < width:
+                    row.extend([None] * (width - len(row)))
+                for raw, values, is_category in zip(row, data, categorical):
+                    if is_category:
                         value = raw[:100] if raw else None
+                    elif not raw:
+                        value = None
                     elif raw in ("True", "False"):
                         value = float(raw == "True")
                     else:
                         value = number(raw)
-                    data[key].append(value)
-        self.values = {k: np.array(v, dtype=object if k in CATEGORIES else float) for k, v in data.items()}
-        count = len(next(iter(self.values.values())))
+                    values.append(value)
+        self.values = {k: np.array(v, dtype=object if cat else float)
+                       for k, v, cat in zip(self.fields, data, categorical)}
         self.epoch = self.values.get("bag_receipt_epoch_s", np.full(count, np.nan))
         self.lap = np.zeros(count, dtype=int)
         for row in _dict_list(report.get("per_official_lap_tracking")):

@@ -55,6 +55,11 @@ case "$track" in
     ;;
   *) echo "Unknown track: $track" >&2; exit 2 ;;
 esac
+# Resolve once so the manifest and launcher use the same simulator image.
+sim_track="$track"
+[[ "$track" != competition ]] || sim_track=iros
+manifest_sim_image="${SDU_APEX_SIM_IMAGE_OVERRIDE:-$(awk -v track="$sim_track" '$1 == track {print $2; exit}' "$repo_root/simulation/unity_images.tsv")}"
+[[ -n "$manifest_sim_image" ]] || { echo "No Unity image configured for $sim_track." >&2; exit 2; }
 # The hardware is compute constrained: trials never run on a throttled profile.
 if command -v powerprofilesctl >/dev/null &&
     [[ "$(powerprofilesctl get)" != performance ]]; then
@@ -232,15 +237,6 @@ PY
   printf 'power_profile=%s\n' "$(powerprofilesctl get 2>/dev/null || echo unavailable)"
   env | sort | rg '^(OMP_|GOMP_)' || true
 } > "$run_dir/cpu_isolation.txt"
-# The manifest records the simulator image the run actually uses.
-case "$track" in
-  icra) manifest_sim_image='autodriveecosystem/autodrive_roboracer_sim:2026-icra-compete' ;;
-  competition) manifest_sim_image='autodriveecosystem/autodrive_roboracer_sim@sha256:749fbef07942109d18497cbcf6ffe9452e06ae487f2bfc915e92440bc4b4663d' ;;
-  practice) manifest_sim_image='autodriveecosystem/autodrive_roboracer_sim@sha256:b4bbda41fdb1da7a2eadba4350ed3a0cb5020e7eb783454e78399ef5852dbd76' ;;
-esac
-if [[ -n "${SDU_APEX_SIM_IMAGE_OVERRIDE:-}" ]]; then
-  manifest_sim_image="$SDU_APEX_SIM_IMAGE_OVERRIDE"
-fi
 python3 apex_studio/analysis/write_run_manifest.py --run-id "$run_id" \
   --output "$run_dir/run_manifest.json" --acknowledge-not-started \
   --track "$track" --unity-mode batchmode \
@@ -315,11 +311,8 @@ fi
 python3 simulation/trials/sample_host_scheduler.py "${monitor_args[@]}" "$run_dir/host_scheduler.jsonl" \
   >"$run_dir/host_scheduler.log" 2>&1 &
 host_monitor_job=$!
-case "$track" in
-  competition) sim_track=iros ;;
-  *) sim_track="$track" ;;
-esac
 env SDU_APEX_SIM_TRACK="$sim_track" SDU_APEX_SIM_MODE=batchmode \
+  SDU_APEX_SIM_IMAGE_OVERRIDE="$manifest_sim_image" \
   SDU_APEX_SIM_CONTAINER="$simulator" SDU_APEX_SIM_CPUSET_CPUS="${SDU_APEX_SIM_CPUSET_CPUS:-12-15}" \
   simulation/trials/launch_unity_player.sh >"$run_dir/simulator.log" 2>&1 &
 simulator_job=$!

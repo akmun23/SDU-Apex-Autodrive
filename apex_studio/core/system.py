@@ -14,19 +14,20 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from apex_studio.core.paths import ApiError, WORKSPACE_DIRS
+from apex_studio.core.paths import ApiError, REPO, WORKSPACE_DIRS
 from apex_studio.core.server import Request, Router, StudioServer, job_events
 from apex_studio.repo.browser import git_status
 
-# Image identities come from the development, competition and simulator launch scripts.
+SIMULATOR_IMAGES = {
+    f"simulator_{track}": reference
+    for track, reference in map(str.split, (REPO / "simulation/unity_images.tsv").read_text().splitlines())
+}
 IMAGES = {
     "dev": "sdu-apex-autodrive:dev",
     "competition": "sdu-apex-autodrive:competition",
-    "simulator_practice": "autodriveecosystem/autodrive_roboracer_sim@sha256:b4bbda41fdb1da7a2eadba4350ed3a0cb5020e7eb783454e78399ef5852dbd76",
-    "simulator_iros": "autodriveecosystem/autodrive_roboracer_sim@sha256:749fbef07942109d18497cbcf6ffe9452e06ae487f2bfc915e92440bc4b4663d",
-    "simulator_icra": "autodriveecosystem/autodrive_roboracer_sim:2026-icra-compete",
+    **SIMULATOR_IMAGES,
 }
-REQUIRED_CHECKS = {"python", "packages", "casadi", "docker", "dev", "simulator_practice", "simulator_iros", "simulator_icra", "power"}
+REQUIRED_CHECKS = {"python", "packages", "casadi", "docker", "dev", "power", *SIMULATOR_IMAGES}
 
 
 def _command(argv: list[str], timeout: float = 2) -> str:
@@ -48,11 +49,21 @@ def probe_docker() -> dict[str, Any]:
     for line in images.splitlines():
         repository, tag, digest = line.split()
         refs.update((f"{repository}:{tag}", f"{repository}@{digest}"))
+    present = {name: ref in refs for name, ref in IMAGES.items()}
+    if override := os.environ.get("SDU_APEX_SIM_IMAGE_OVERRIDE"):
+        # Trial and mapping launchers both use this reference instead of the track default.
+        try:
+            _command(["docker", "image", "inspect", "--format", "{{.Id}}", "--", override],
+                     max(0.01, deadline - time.monotonic()))
+            available = True
+        except subprocess.SubprocessError:
+            available = False
+        present.update(dict.fromkeys(SIMULATOR_IMAGES, available))
     return {
         "available": True, "version": version,
         "containers": [{"name": row["Names"], "image": row["Image"], "status": row["Status"]}
                        for row in map(json.loads, containers.splitlines())],
-        "images": {name: ref in refs for name, ref in IMAGES.items()},
+        "images": present,
     }
 
 
@@ -169,7 +180,12 @@ class System:
             if not docker["available"]:
                 checks.append(check(id_, label, False, "Inventory unavailable", "Check Docker daemon access."))
             else:
-                checks.append(check(id_, label, present, "Available locally" if present else "Image unavailable locally", hint))
+                reference = os.environ.get("SDU_APEX_SIM_IMAGE_OVERRIDE") if id_ in SIMULATOR_IMAGES else None
+                detail = "Available locally" if present else "Image unavailable locally"
+                if reference:
+                    detail = f"{reference}: {detail}"
+                    hint = "Load the configured Unity image or unset SDU_APEX_SIM_IMAGE_OVERRIDE."
+                checks.append(check(id_, label, present, detail, hint))
         return {"repo": {"root": str(self.root), **git}, "host": {**host, "power_profile": power}, "gpu": gpu,
                 "docker": docker, "python": python,
                 "workspace": {"root": str(self.workspace), "dirs": list(WORKSPACE_DIRS)}, "checks": checks}

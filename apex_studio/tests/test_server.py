@@ -3,6 +3,7 @@ from __future__ import annotations
 import http.client
 import json
 import pytest
+import subprocess
 import sys
 import threading
 from apex_studio.core import system
@@ -154,3 +155,42 @@ def test_system_uses_injected_probes_and_refreshes_cache(tmp_path, monkeypatch):
     service.snapshot()
     assert probes == ["docker", "docker"]
     assert not workspace.exists()
+
+
+def test_docker_probe_checks_the_unity_image_that_launchers_use(monkeypatch):
+    images = [
+        "sdu-apex-autodrive dev <none>",
+        "autodriveecosystem/autodrive_roboracer_sim 2026-icra-compete <none>",
+    ]
+    inspections = []
+    installed = {"local/test-player:custom"}
+
+    def command(argv, timeout=2):
+        if argv[1] == "version":
+            return "28.1"
+        if argv[1] == "ps":
+            return ""
+        if argv[2] == "ls":
+            return "\n".join(images)
+        assert argv[1:-1] == ["image", "inspect", "--format", "{{.Id}}", "--"]
+        inspections.append(argv[-1])
+        if argv[-1] not in installed:
+            raise subprocess.CalledProcessError(1, argv)
+        return "sha256:local"
+
+    monkeypatch.setattr(system, "_command", command)
+    monkeypatch.delenv("SDU_APEX_SIM_IMAGE_OVERRIDE", raising=False)
+    assert system.probe_docker()["images"] == {
+        "dev": True, "competition": False, "simulator_practice": False,
+        "simulator_iros": False, "simulator_icra": True,
+    }
+    assert not inspections
+    for reference, available in [("local/test-player:custom", True), ("local/test-player:missing", False)]:
+        monkeypatch.setenv("SDU_APEX_SIM_IMAGE_OVERRIDE", reference)
+        result = system.probe_docker()
+        assert result["available"]
+        assert result["images"] == {
+            "dev": True, "competition": False, "simulator_practice": available,
+            "simulator_iros": available, "simulator_icra": available,
+        }
+    assert inspections == ["local/test-player:custom", "local/test-player:missing"]
