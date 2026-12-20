@@ -5,6 +5,7 @@ The optimizer must independently replay the selected route's map and gates.
 """
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 import hashlib
 import io
@@ -215,6 +216,16 @@ def _encloses(points, anchor):
     return np.count_nonzero(x < p[:,1]+(q[:,1]-p[:,1])*(y-p[:,0])/(q[:,0]-p[:,0])) % 2 == 1
 
 
+def _ordered_loop(first, neighbors):
+    prev,cur=first,min(neighbors(first))
+    ordered=[first]
+    while cur!=first:
+        ordered.append(cur)
+        nxt=next(k for k in neighbors(cur) if k!=prev)
+        prev,cur=cur,nxt
+    return ordered
+
+
 def _simple_loops(mask):
     rr,cc=np.where(skeletonize(mask))
     if len(rr)>MAX_SKELETON_NODES:
@@ -229,7 +240,29 @@ def _simple_loops(mask):
             if dst not in nodes: continue
             if dr and dc and ((r,c+dc) in nodes or (r+dr,c) in nodes): continue
             graph.add_edge((r,c),dst)
-    graph=nx.k_core(graph,k=2)
+    # Only the 2-core is needed. Peel leaves by degree, retaining the
+    # subgraph copy so component traversal keeps the existing order.
+    degrees=dict(graph.degree)
+    leaves=deque(node for node,degree in degrees.items() if degree<2)
+    while leaves:
+        node=leaves.popleft()
+        del degrees[node]
+        for neighbor in graph[node]:
+            if neighbor in degrees:
+                degrees[neighbor]-=1
+                if degrees[neighbor]==1:
+                    leaves.append(neighbor)
+    if degrees and all(degree==2 for degree in degrees.values()):
+        # The common single ring needs neither a filtered copy nor a
+        # biconnected traversal. Multiple rings still take the ordered path.
+        def core_neighbors(node):
+            return (neighbor for neighbor in graph[node] if neighbor in degrees)
+        ordered=_ordered_loop(min(degrees),core_neighbors)
+        if len(ordered)==len(degrees):
+            if not 12<=len(ordered)<=MAX_LOOP_NODES:
+                raise ValueError('A closed route is too small or large for supported automatic extraction.')
+            return [np.asarray(ordered)]
+    graph=graph.subgraph(degrees).copy()
     loops=[]
     # Distinct biconnected simple cycles can be offered independently. In a
     # chorded block the cycle basis does NOT enumerate user-meaningful choices;
@@ -241,14 +274,7 @@ def _simple_loops(mask):
             raise ValueError('Map has overlapping closed routes with ambiguous topology; no route was selected.')
         if not 12<=len(block)<=MAX_LOOP_NODES:
             raise ValueError('A closed route is too small or large for supported automatic extraction.')
-        first=min(block)
-        prev,cur=first,min(neighbors[first])
-        ordered=[first]
-        while cur!=first:
-            ordered.append(cur)
-            nxt=next(k for k in neighbors[cur] if k!=prev)
-            prev,cur=cur,nxt
-        loops.append(np.asarray(ordered))
+        loops.append(np.asarray(_ordered_loop(min(block),neighbors.__getitem__)))
         if len(loops)>MAX_ROUTES:
             raise ValueError('More than eight closed routes are present; none was selected automatically.')
     return loops
