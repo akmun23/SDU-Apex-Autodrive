@@ -192,6 +192,20 @@ export function mapView({ map, layers = [], markers = [], signal, title = 'Track
       }
       if (color) ctx.stroke();
       if (layer.dash) ctx.setLineDash([]);
+      if (layer.isolatedDots) {
+        ctx.fillStyle = fallback;
+        ctx.beginPath();
+        for (let i = 0; i < size; i++) {
+          const co = [layer.x[i], layer.y[i]];
+          if ((i === 0 || layer.breakAt?.[i]) && (i === size - 1 || layer.breakAt?.[i + 1])
+              && co.every(Number.isFinite)) {
+            const [x, y] = at(...co);
+            ctx.moveTo(x + 2.5, y);
+            ctx.arc(x, y, 2.5, 0, 2 * Math.PI);
+          }
+        }
+        ctx.fill();
+      }
     }
     ctx.globalAlpha = 1;
     for (const marker of markers) {

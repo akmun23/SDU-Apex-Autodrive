@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import shlex
 
+from apex_studio.runs.recording_analysis import analyze_recording
 from apex_studio.runs.report import analysis_command, start_analysis
 from apex_studio.core.paths import ApiError, TEXT_LIMIT, open_file
 from apex_studio.runs.catalog import LOGS, REPORT, Run
@@ -101,6 +102,8 @@ def register(router: Router) -> None:
     router.add("GET", base + "/series", _series)
     router.add("GET", base + "/laps", lambda app, req: {"laps": app.runs.laps(_run(app, req))})
     router.add("GET", base + "/path", _path)
+    router.add("GET", base + "/recording-analysis",
+               lambda app, req: analyze_recording(app.runs, _run(app, req), req.query.get("world_to_map")))
     router.add("GET", base + "/bag", lambda app, req: app.runs.bag(_run(app, req)))
     router.add("GET", base + "/bag/topic", _topic)
     router.add("GET", base + "/logs/<name>", _logs)

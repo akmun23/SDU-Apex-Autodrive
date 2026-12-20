@@ -67,6 +67,7 @@ class Sample:
     value: float | int | None = None
     value_frame: str = ''
     fields: tuple[float, ...] = ()
+    header_ns: int = 0
 
 
 @dataclass
@@ -206,7 +207,7 @@ def decode(topic: Topic, payload: memoryview, ns: int) -> Sample:
         raise BagError('Only CDR1 big/little endian encodings are supported.')
     reader = Bytes(payload[4:], '<' if mode else '>')
     if topic.type in (ODE, POSE, COV):
-        _, nano = reader.number('iI')
+        sec, nano = reader.number('iI')
         if not 0 <= nano < 1_000_000_000:
             raise BagError('Invalid ROS timestamp fields.')
         frame = reader.string(cdr=True)
@@ -235,7 +236,7 @@ def decode(topic: Topic, payload: memoryview, ns: int) -> Sample:
         xy = (x, y) if frame and math.isfinite(x) and math.isfinite(y) else None
         if xy is None and value is None:
             raise BagError('No valid framed pose or speed in standard payload.')
-        sample = Sample(ns, xy, frame, value, child, values)
+        sample = Sample(ns, xy, frame, value, child, values, sec * 1_000_000_000 + nano)
     elif kind == 'Float64MultiArray':
         dimensions, = reader.number('I')
         if dimensions > 16:
@@ -546,6 +547,7 @@ def read_bag(path, cancel=None):
 
 
 def _read_bag(files, cancel, *, selected=None, table_only=False):
+    selected_names = {selected} if isinstance(selected, str) else selected
     budget=Budget(cancel); topics={}
     low=high=None
     def register(name,kind,encoding):
@@ -570,9 +572,9 @@ def _read_bag(files, cancel, *, selected=None, table_only=False):
             topic.first_ns = ns
         if topic.last_ns is None or ns > topic.last_ns:
             topic.last_ns = ns
-        if (selected is not None and topic.name != selected) or topic.decoder is None:
+        if (selected_names is not None and topic.name not in selected_names) or topic.decoder is None:
             return
-        limit = MAX_SERIES_SAMPLES if selected is not None else 1 if table_only else MAX_SAMPLES
+        limit = MAX_SERIES_SAMPLES // len(selected_names) if selected_names else 1 if table_only else MAX_SAMPLES
         total = MAX_SERIES_SAMPLES if selected is not None else MAX_BAG_SAMPLES
         scan_array_width = table_only and topic.type == 'std_msgs/msg/Float64MultiArray' and topic.array_fields < MAX_ARRAY_FIELDS
         if not scan_array_width and (len(topic.entries) >= limit or budget.samples >= total):
@@ -622,6 +624,7 @@ class Bag:
     def __init__(self, path: Path):
         self.files = declared_paths(path)
         self.recording = _read_bag(self.files, None, table_only=True)
+        self._stamped_comparison = None
 
     def topic_table(self) -> list[dict]:
         result = []
@@ -654,6 +657,37 @@ class Bag:
                                    dtype=np.float64, count=len(samples))
                   for i, key in enumerate(fields_for(topic))}
         return times, values, frame
+
+    def stamped_poses(self, names: tuple[str, ...]) -> dict[str, dict]:
+        """Read the selected pose topics once, keeping both timestamp domains."""
+        import numpy as np
+
+        selected = frozenset(names)
+        if not selected:
+            return {}
+        if self._stamped_comparison and self._stamped_comparison[0] == selected:
+            return self._stamped_comparison[1]
+        topics = _read_bag(self.files, None, selected=selected).topics
+        result, ambiguous = {}, set()
+        for topic in topics.values():
+            if topic.name not in selected or topic.decoder is None or topic.type not in (ODE, POSE, COV):
+                continue
+            if topic.name in result:
+                ambiguous.add(topic.name)
+                continue
+            samples = [v for v in topic.entries if v.xy is not None and v.ns < 2**63]
+            frames = {v.frame for v in samples}
+            def array(values, dtype):
+                return np.fromiter(values, dtype=dtype, count=len(samples))
+            result[topic.name] = dict(frame=next(iter(frames)) if len(frames) == 1 else None,
+                                      stamps=array((v.header_ns for v in samples), np.int64),
+                                      recorder_ns=array((v.ns for v in samples), np.int64),
+                                      x=array((v.xy[0] for v in samples), np.float64),
+                                      y=array((v.xy[1] for v in samples), np.float64),
+                                      limited=bool(topic.capped or topic.invalid or len(samples) < len(topic.entries)))
+        result = {name: pose for name, pose in result.items() if name not in ambiguous}
+        self._stamped_comparison = selected, result
+        return result
 
     def scalar_series(self, topic: str) -> tuple[np.ndarray, dict[str, np.ndarray]]:
         times, fields, _ = self._series(topic, pose=False)

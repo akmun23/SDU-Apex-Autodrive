@@ -256,3 +256,53 @@ def test_clearance_gate_reuses_complete_studio_analysis(tmp_path):
     studio_diagnostics.unlink()
     result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
     assert result.returncode != 0 and "no complete report and diagnostics pair" in result.stderr
+
+
+def test_recording_analysis_does_not_assume_world_is_map(app):
+    run = app.runs.find("finished")
+    manifest = run.directory / "run_manifest.json"
+    initial = manifest.read_bytes()
+    path = "runs/finished/recording-analysis"
+    result = get(app, path)
+    assert result["reference"]["sha256"] == json.loads(initial)["runtime"]["trajectory"]["sha256"]
+    assert result["tracking"]["source"] == "estimate"
+    assert result["ground_truth"]["frame"] == "world"
+    assert result["localization"]["status"] == "unavailable"
+    assert "common map frame" in result["localization"]["reason"]
+
+    # Test the explicit override mechanism; identity is not inferred or stored.
+    aligned = get(app, path + "?world_to_map=0%2C0%2C0")
+    assert aligned["ground_truth"]["frame"] == "map"
+    assert aligned["ground_truth"]["native_frame"] == "world"
+    assert aligned["tracking"]["source"] == "ground_truth"
+    location = aligned["localization"]
+    assert location["matched_estimates"] == 5
+    assert location["eligible_estimates"] == 96
+    assert location["p95_m"] == pytest.approx(0.0592713012)
+    assert "peak_point" in location
+    assert get(app, path + "?world_to_map=nan%2C0%2C0", 400)["error"]["code"] == "invalid_world_to_map"
+    assert get(app, path)["localization"]["status"] == "unavailable"
+    assert manifest.read_bytes() == initial
+
+
+def test_recording_localization_matches_native_time_cautiously():
+    from apex_studio.runs.recording_analysis import _localization
+
+    def native(offsets):
+        return dict(stamps=np.array(offsets, dtype=np.int64) + 10**9,
+                    recorder_ns=np.arange(len(offsets), dtype=np.int64) * 90_000_000 + 2 * 10**9)
+
+    estimate = native([0, 12_500_000, 55_000_000, 120_000_000])
+    truth = native([0, 25_000_000, 100_000_000])
+    exy = np.array([[0, 1], [1, .5], [1, 99], [1, 99]], dtype=float)
+    txy = np.array([[0, 0], [2, 0], [7, 0]], dtype=float)
+    result = _localization(estimate, truth, exy, txy, 2 * 10**9)
+    assert result["matched_estimates"] == 2  # Reject wide brackets and extrapolation.
+    np.testing.assert_allclose(result["error_m"], [1, .5])
+    assert result["p95_m"] == pytest.approx(.975)
+    assert result["peak_point"] == {"x": 0.0, "y": 0.0, "t_s": 0.0}
+
+    duplicate = native([0, 25_000_000, 25_000_000, 100_000_000])
+    assert _localization(estimate, duplicate, exy, txy[[0, 1, 1, 2]], 2 * 10**9)["matched_estimates"] == 1
+    rewound = native([0, 100_000_000, 25_000_000])
+    assert _localization(estimate, rewound, exy, txy[[0, 2, 1]], 2 * 10**9)["status"] == "unavailable"
