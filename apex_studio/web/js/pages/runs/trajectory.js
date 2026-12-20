@@ -58,16 +58,19 @@ function playback(data, layers, map, line, signal) {
   }
   function advance(now) {
     if (!playing) return;
-    if (latest != null) clock = Math.min(times.at(-1), clock + (now - latest) / 1000 * speed);
+    const end = times.at(-1);
+    if (latest != null) clock = Math.min(end, clock + (now - latest) / 1000 * speed);
     latest = now;
-    const next = nearestIndex(times, clock);
+    const finished = clock >= end;
+    // At the end, show the final sample even if several share its timestamp.
+    const next = finished ? times.length - 1 : nearestIndex(times, clock);
     if (next !== i) seek(next, false);
-    if (clock >= times.at(-1)) pause();
+    if (finished) pause();
     else frame = requestAnimationFrame(advance);
   }
   function start() {
     if (times.length < 2) return;
-    if (i === times.length - 1) seek(0);
+    if (i === times.length - 1 || clock >= times.at(-1)) seek(0);
     playing = true;
     play.querySelector('span').textContent = 'Pause';
     frame = requestAnimationFrame(advance);

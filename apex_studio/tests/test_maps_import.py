@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 from io import BytesIO
 import json
+import os
 from types import SimpleNamespace
 
 import numpy as np
@@ -72,6 +73,58 @@ def test_png_import_stores_a_canonical_pgm_and_yaml_the_optimizer_reads(catalog,
     item, image, metadata = catalog.optimizer_input("workspace-lot")
     assert item == record and image == stored and read_ros_yaml(metadata) == config
     assert not list((workspace / "maps").glob(".*"))
+
+
+def test_http_map_cache_tracks_same_size_edits(catalog, workspace, monkeypatch):
+    router = Router()
+    register_all(router)
+    app = SimpleNamespace(maps=catalog, router=router, server_port=8700)
+    ident = catalog.import_map(map_body())["map"]["id"]
+
+    def get(path):
+        status, _, data = local_request(app, "GET", "/api/maps" + path)
+        assert status == 200
+        return data
+
+    path = f"/{ident}/image"
+    before = get(path)
+    assert json.loads(get(""))["maps"][0]["resolution"] == 0.1
+
+    image, metadata = (workspace / "maps" / f"lot.{ext}" for ext in ("pgm", "yaml"))
+    for file, body, atomic in (
+        (image, pgm(np.full_like(corridor_pixels(), 254)), True),
+        (metadata, metadata.read_bytes().replace(b"resolution: 0.1", b"resolution: 0.2"), False),
+    ):
+        old = file.stat()
+        target = file.with_suffix(".updated") if atomic else file
+        target.write_bytes(body)
+        os.utime(target, ns=(old.st_atime_ns, old.st_mtime_ns))
+        if atomic:
+            target.replace(file)
+        now = file.stat()
+        assert (now.st_size, now.st_mtime_ns) == (old.st_size, old.st_mtime_ns)
+
+    with Image.open(BytesIO(get(path))) as changed:
+        assert changed.getpixel((0, 0)) == changed.getpixel((40, 30))
+    assert get(path) != before
+    assert json.loads(get(""))["maps"][0]["resolution"] == 0.2
+    assert catalog.optimizer_input(ident)[1] == image.read_bytes()
+
+    maps = catalog._maps
+
+    def replace_before_preview():
+        for entry in maps():
+            # The map was selected, but no cached pixels are available when
+            # the preview renderer goes to reopen that same version.
+            image.write_bytes(pgm(corridor_pixels()))
+            catalog.refresh()
+            yield entry
+
+    with monkeypatch.context() as context:
+        context.setattr(catalog, "_maps", replace_before_preview)
+        status, _, data = local_request(app, "GET", "/api/maps" + path)
+        assert (status, json.loads(data)["error"]["code"]) == (404, "map_not_found")
+    assert get(path) == before
 
 
 def test_names_stay_inside_the_maps_folder(catalog, workspace):
