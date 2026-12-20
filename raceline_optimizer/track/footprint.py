@@ -128,9 +128,10 @@ def geos_footprint_session(free, resolution, origin, map_yaw, body_limits, *, bi
         def bbox(a,b,c,d): return np.array([[a,b],[c,b],[c,d],[a,d]])
         for i,row in enumerate(~free):
             changes=np.flatnonzero(np.diff(np.r_[False,row,False]))
-            yl=oy+(h-i-1)*scale; yh=oy+(h-i)*scale
+            yl=f'{oy+(h-i-1)*scale:.17g}'; yh=f'{oy+(h-i)*scale:.17g}'
             for a,b in changes.reshape(-1,2):
-                rows.append('POLYGON '+polygon(bbox(ox+a*scale,yl,ox+b*scale,yh)))
+                xl=f'{ox+a*scale:.17g}'; xh=f'{ox+b*scale:.17g}'
+                rows.append(f'POLYGON (({xl} {yl},{xh} {yl},{xh} {yh},{xl} {yh},{xl} {yl}))')
         source=read(ctx,rd,('GEOMETRYCOLLECTION ('+','.join(rows)+')').encode())
         if not source: raise RuntimeError('GEOS input failed')
         area=union(ctx,source)
@@ -138,16 +139,19 @@ def geos_footprint_session(free, resolution, origin, map_yaw, body_limits, *, bi
         prep=prepare(ctx,area)
         if not prep: raise RuntimeError('GEOS prepare failed')
         body=bbox(body_limits[0],body_limits[2],body_limits[1],body_limits[3])
+        lower=np.array([ox,oy])
         edge=np.array([ox+w*scale,oy+h*scale])
+        if map_yaw!=0.:
+            map_origin=np.asarray(origin)
+            cm,sm=math.cos(map_yaw),math.sin(map_yaw)
         def measure(x,psi):
             if map_yaw!=0.:
-                cm,sm=math.cos(map_yaw),math.sin(map_yaw)
-                dx,dy=x-np.asarray(origin)
+                dx,dy=x-map_origin
                 x=np.array([cm*dx+sm*dy,-sm*dx+cm*dy])
                 psi-=map_yaw
             c,s=math.cos(psi),math.sin(psi)
             xy=x+body@np.array([[c,s],[-s,c]])
-            boundary=max(0.,min((xy-[ox,oy]).min(),(edge-xy).min()))
+            boundary=max(0.,min((xy-lower).min(),(edge-xy).min()))
             if boundary==0.:return 0.
             if binary_rd:
                 packed=wkb_polygon.pack(1,3,1,5,*xy.ravel(),*xy[0])
