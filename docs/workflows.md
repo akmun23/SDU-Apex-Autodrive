@@ -27,10 +27,10 @@ SDU_APEX_IMAGE=sdu-apex-autodrive:dev docker/competition/build_runtime_image.sh
 
 | In Studio | Start here |
 | --- | --- |
-| **Simulator** | Select track, raceline, controller overlay and laps; start a batchmode trial. |
+| **Run Unity** | Select track, raceline and laps. The trial saves its recording automatically. Set overrides under **Optional settings**. |
 | **Mapping / Maps & lines** | Map IROS or ICRA, import a ROS map pair or a raceline CSV, and inspect them. |
 | **Optimizer** | Start with **Map only** or a verified witness, then **Continue from best** or **Export raceline**. |
-| **Runs / Compare** | Inspect laps, track errors and bag playback; compare runs and export performance reports. |
+| **Recordings** | Replay the driven path, inspect bag topics and compare laps or runs. Open **Replay recording** directly from a finished Unity trial. |
 | **Controller / Repository / Tests** | Edit an overlay, find the component that owns a file, or run its test suite. |
 
 Default persistent data: `studio-data/` for imported maps, lines, overlays, optimizer
@@ -65,7 +65,7 @@ timeout. Use **Stop** in Studio for supervised runs.
 
 ## Analyze a trial
 
-Use **Runs → Analyze** in Studio, or source the matching ROS workspace and run:
+Use **Recordings → Analyze** in Studio, or source the matching ROS workspace and run:
 
 ```bash
 run_dir=live_runs/RUN_ID

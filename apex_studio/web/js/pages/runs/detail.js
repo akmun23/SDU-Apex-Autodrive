@@ -14,7 +14,10 @@ import { trajectory } from './trajectory.js';
 
 const views = { overview, driving, solver, trajectory, bag: bagTab, logs };
 let focusTab;
-const items = Object.keys(views).map((id) => ({ id, label: id[0].toUpperCase() + id.slice(1), controls: 'run-panel' }));
+const tabLabels = { trajectory: 'Replay', bag: 'Recording' };
+const items = Object.keys(views).map((id) => ({
+  id, label: tabLabels[id] ?? id[0].toUpperCase() + id.slice(1), controls: 'run-panel',
+}));
 
 function analyzeDialog(run, signal, refresh) {
   const confirm = button({ label: 'Start analysis', variant: 'primary', disabled: true, onclick: start });
@@ -67,7 +70,7 @@ function analyzeDialog(run, signal, refresh) {
 }
 
 export default function runDetail({ params, signal, navigate, setTitle }) {
-  setTitle('Runs');
+  setTitle('Recordings');
   const current = Object.hasOwn(views, params.tab) ? params.tab : 'overview';
   const page = h('div', { class: 'run-stack' });
   let renderController;
@@ -91,7 +94,7 @@ export default function runDetail({ params, signal, navigate, setTitle }) {
       const recordedStart = Number.isFinite(run.bag.start_epoch_s) ? new Date(run.bag.start_epoch_s * 1000) : null;
       const started = Number.isFinite(recordedStart?.getTime()) ? recordedStart.toISOString() : run.created;
       const heading = h('header', { class: 'run-page-heading' },
-        h('a', { href: '#/runs', class: 'run-back' }, '‹ All runs'),
+        h('a', { href: '#/runs', class: 'run-back' }, '‹ All recordings'),
         h('div', { class: 'run-detail-top' }, h('h1', null, run.id),
           h('div', { class: 'run-actions' },
             !run.analysis.report && run.source === 'trial' ? button({ label: 'Analyze', variant: 'primary', size: 'small',
