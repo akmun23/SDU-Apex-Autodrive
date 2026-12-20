@@ -7,7 +7,6 @@ cd "${repo_root}"
 
 image="${SDU_APEX_IMAGE:-sdu-apex-autodrive:dev}"
 container="${SDU_APEX_CONTAINER:-sdu_apex_autodrive_dev}"
-api_image="${AUTODRIVE_API_IMAGE:-autodriveecosystem/autodrive_roboracer_api@sha256:ce081910948c3f30898322358d682b79cf165aa287a3dc27128dbacae99178c7}"
 
 if docker container inspect "${container}" >/dev/null 2>&1; then
   echo "Container ${container} already exists; stop it before starting another development stack." >&2
@@ -96,8 +95,10 @@ resolve_mounted_file trajectory_file_override "${SDU_APEX_TRAJECTORY_FILE:-}" \
 
 build_mounted_source=1
 if [[ "${AUTODRIVE_REBUILD:-1}" == "1" ]]; then
+  api_image_args=()
+  [[ -z "${AUTODRIVE_API_IMAGE:-}" ]] || api_image_args=(--build-arg "AUTODRIVE_API_IMAGE=${AUTODRIVE_API_IMAGE}")
   docker build --network=host \
-    --build-arg "AUTODRIVE_API_IMAGE=${api_image}" -t "${image}" .
+    "${api_image_args[@]}" -t "${image}" .
   build_mounted_source=0
 elif ! docker image inspect "${image}" >/dev/null 2>&1; then
   echo "Image ${image} is not available locally; rebuild or choose an existing SDU_APEX_IMAGE." >&2

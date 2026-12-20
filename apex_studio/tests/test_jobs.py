@@ -54,6 +54,33 @@ def test_job_state_metadata_and_log_cursor(manager):
     manager.unsubscribe(events)
 
 
+def test_job_history_reads_replacement_and_contained_links(manager):
+    job_id = "20261204T120000-test-0001"
+    path = manager.directory / f"{job_id}.json"
+    record = {"id": job_id, "kind": "test", "state": "running"}
+    path.write_text(json.dumps(record))
+    assert manager.list() == [record]
+
+    replacement = path.with_suffix(".tmp")
+    record["state"] = "stopped"
+    replacement.write_text(json.dumps(record))
+    replacement.replace(path)
+    assert manager.list() == [record]
+
+    contained = path.with_suffix(".data")
+    path.rename(contained)
+    path.symlink_to(contained.name)
+    assert manager.list() == [record]
+
+    outside = manager.directory.parent / contained.name
+    contained.rename(outside)
+    path.unlink()
+    path.symlink_to(outside)
+    assert manager.list() == []
+    with pytest.raises(ApiError, match="Job does not exist"):
+        manager.get(job_id)
+
+
 def test_exclusive_resource_and_stop(manager):
     job = start(manager, "import time; print('ready'); time.sleep(60)", kind="trial")
     job_id = job["id"]

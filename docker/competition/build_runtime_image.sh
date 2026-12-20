@@ -4,7 +4,6 @@ set -euo pipefail
 repo_root="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "${repo_root}/docker/host/select_host_docker_daemon.sh"
 image="${SDU_APEX_IMAGE:-sdu-apex-autodrive:competition}"
-api_image="${AUTODRIVE_API_IMAGE:-autodriveecosystem/autodrive_roboracer_api@sha256:ce081910948c3f30898322358d682b79cf165aa287a3dc27128dbacae99178c7}"
 map_rel="${AUTODRIVE_MAP_REL:-maps/competition.yaml}"
 trajectory_rel="${AUTODRIVE_TRAJECTORY_REL:-trajectories/competition/raceline.csv}"
 
@@ -18,9 +17,11 @@ done
 
 cd "${repo_root}"
 python3 sdu_apex_autodrive/verify_runtime_topic_policy.py
+api_image_args=()
+[[ -z "${AUTODRIVE_API_IMAGE:-}" ]] || api_image_args=(--build-arg "AUTODRIVE_API_IMAGE=${AUTODRIVE_API_IMAGE}")
 exec docker build \
   --network=host \
-  --build-arg "AUTODRIVE_API_IMAGE=${api_image}" \
+  "${api_image_args[@]}" \
   --build-arg "AUTODRIVE_MAP_REL=${map_rel}" \
   --build-arg "AUTODRIVE_TRAJECTORY_REL=${trajectory_rel}" \
   -t "${image}" "${repo_root}"

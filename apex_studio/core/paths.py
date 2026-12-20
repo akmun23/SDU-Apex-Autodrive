@@ -106,17 +106,12 @@ def open_directory(root: Path, rel: str, *, follow_links: bool = True) -> Iterat
 
 
 @contextmanager
-def open_file(root: Path, rel: str, *, follow_links: bool = True) -> Iterator[tuple[BinaryIO, os.stat_result]]:
-    """Pin a regular file before reading, even if a path changes during lookup."""
-    root = root.resolve()
-    path = safe_join(root, rel, follow_links=follow_links)
-    if path == root:
-        raise ApiError(403, "not_a_file", "Choose a regular file.")
-    with _directory_fd(root, path.parent) as parent, ExitStack() as stack:
+def _open_regular_file_at(parent: int, name: str, *, checked: bool = False) -> Iterator[tuple[BinaryIO, os.stat_result]]:
+    with ExitStack() as stack:
         try:
-            if not stat.S_ISREG(os.stat(path.name, follow_symlinks=False, dir_fd=parent).st_mode):
+            if not checked and not stat.S_ISREG(os.stat(name, follow_symlinks=False, dir_fd=parent).st_mode):
                 raise ApiError(403, "not_a_file", "Choose a regular file.")
-            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
             stack.callback(os.close, fd)
             info = os.fstat(fd)
         except OSError as exc:
@@ -125,6 +120,42 @@ def open_file(root: Path, rel: str, *, follow_links: bool = True) -> Iterator[tu
             raise ApiError(403, "not_a_file", "Choose a regular file.")
         stream = stack.enter_context(os.fdopen(fd, "rb", closefd=False))
         yield stream, info
+
+
+@contextmanager
+def _open_resolved_file(root: Path, rel: str, *, follow_links: bool = True) -> Iterator[tuple[BinaryIO, os.stat_result]]:
+    path = safe_join(root, rel, follow_links=follow_links)
+    if path == root:
+        raise ApiError(403, "not_a_file", "Choose a regular file.")
+    with _directory_fd(root, path.parent) as parent, _open_regular_file_at(parent, path.name) as opened:
+        yield opened
+
+
+@contextmanager
+def open_file(root: Path, rel: str, *, follow_links: bool = True) -> Iterator[tuple[BinaryIO, os.stat_result]]:
+    """Pin a regular file before reading, even if a path changes during lookup."""
+    with _open_resolved_file(root.resolve(), rel, follow_links=follow_links) as opened:
+        yield opened
+
+
+@contextmanager
+def open_child_file(root: Path, name: str) -> Iterator[tuple[BinaryIO, os.stat_result]]:
+    """Open direct regular children without resolving the same directory repeatedly."""
+    root = root.resolve()
+    if name and name not in (".", "..", ".git") and "/" not in name and "\0" not in name and ".git" not in root.parts:
+        with _directory_fd(root, root) as parent:
+            try:
+                mode = os.stat(name, follow_symlinks=False, dir_fd=parent).st_mode
+            except OSError:
+                pass
+            else:
+                if stat.S_ISREG(mode):
+                    with _open_regular_file_at(parent, name, checked=True) as opened:
+                        yield opened
+                    return
+    # Resolve in-root symlinks without reselecting a replaced root.
+    with _open_resolved_file(root, name) as opened:
+        yield opened
 
 
 def read_bounded(root: Path, rel: str, cap: int, *, follow_links: bool = True) -> bytes:
