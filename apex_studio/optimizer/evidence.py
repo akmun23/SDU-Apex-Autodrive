@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from datetime import datetime
 import hashlib
 import io
@@ -21,6 +22,18 @@ WITNESS_LIMIT = 2_000_000  # optimizer_variable_witness.load_fixture
 WITNESS = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,119}\.npz")
 LOG_LIMIT = 64 << 10
 ACTIVE = ("running", "queued")
+POLL_BYTES = 4 * TEXT_LIMIT
+INDEX_BYTES = 32 * TEXT_LIMIT
+HISTORY_BYTES = 2 * TEXT_LIMIT
+HISTORY_ROWS = 2048
+RECENT_ATTEMPTS = 128
+PROOF_EVENTS = {"verified_speed", "verified_margin", "verified_distributed_margin", "verified_direct_sidecar"}
+STATUS_GROUPS = {kind: group for group, kinds in {
+    "foreground": ("direct_attempt_start", "direct_attempt_progress"),
+    "sidecar": ("direct_sidecar_start", "direct_sidecar_stage", "direct_sidecar_progress", "direct_sidecar_terminal"),
+    "phase": ("phase", "search_redirect"),
+    "proposal": ("proposal",),
+}.items() for kind in kinds}
 
 
 def witness_line(data):
@@ -112,36 +125,80 @@ class OptimizerObserver:
 
     def __init__(self, workspace: Path, folder: Path):
         self.workspace, self.folder = workspace, folder
-        self.identity = self.stamp = self.logged = None
-        self.offset = 0
-        self.limited = False
-        self.events = []
         self.digests = {}
+        self._reset()
 
-    def _poll(self):
+    def _reset(self):
+        self.identity = self.stamp = self.logged = None
+        self.offset = self.size = 0
+        self.head = self.tail = b""
+        self.skipping = self.history_limited = self.backlog = False
+        self.history_bytes = 0
+        self.history, self.status = [], {}
+        self.recent = deque(maxlen=RECENT_ATTEMPTS)
+
+    def _keep(self, event, size):
+        kind = event.get("event")
+        if not isinstance(kind, str):
+            return
+        row = self.offset, event
+        if kind in STATUS_GROUPS:
+            self.status[STATUS_GROUPS[kind]] = row
+        elif kind == "candidate" and not isinstance(event.get("verified"), dict):
+            self.recent.append(row)
+        elif kind in PROOF_EVENTS or kind in ("candidate", "resume", "direct_sidecar_promoted", "complete"):
+            if len(self.history) >= HISTORY_ROWS or self.history_bytes + size > HISTORY_BYTES:
+                self.history_limited = True
+                # Still show current targets and the terminal outcome without claiming a new proof.
+                if kind == "candidate":
+                    self.recent.append((self.offset, dict(event, verified=None)))
+                elif kind == "complete":
+                    self.status["complete"] = row
+            else:
+                self.history.append(row)
+                self.history_bytes += size
+
+    def _poll(self, max_bytes):
         try:
             with open_file(self.workspace, str(self.folder / "run.jsonl"), follow_links=False) as (stream, info):
                 identity = (info.st_dev, info.st_ino)
-                if (identity != self.identity or info.st_size < self.offset
-                        or (info.st_size == self.offset and self.stamp != info.st_ctime_ns)):
-                    self.events.clear()
-                    self.offset = 0
-                    self.limited = False
-                self.limited |= info.st_size > TEXT_LIMIT
+                unchanged = identity == self.identity and self.stamp == info.st_ctime_ns and self.size == info.st_size
+                if unchanged and not self.backlog:
+                    return
+                if (identity != self.identity or info.st_size < self.size
+                        or (info.st_size == self.size and not unchanged)):
+                    self._reset()
+                elif self.offset and self.stamp != info.st_ctime_ns:
+                    # Detect ordinary truncate-and-regrow without re-reading the whole prefix on append.
+                    head = stream.read(len(self.head))
+                    stream.seek(self.offset - len(self.tail))
+                    if head != self.head or stream.read(len(self.tail)) != self.tail:
+                        self._reset()
                 self.identity, self.stamp, self.logged = identity, info.st_ctime_ns, info.st_mtime
+                self.size = info.st_size
+                index_end = min(self.size, INDEX_BYTES)
+                stop = min(index_end, self.offset + max_bytes)
                 stream.seek(self.offset)
-                data = stream.read(min(info.st_size, TEXT_LIMIT) - self.offset)
-                end = data.rfind(b"\n") + 1
-                self.offset += end
-                for line in data[:end].splitlines():
-                    if len(self.events) >= 1024:
-                        self.limited = True
+                while self.offset < stop:
+                    # Finish a line that starts in this slice, but never allocate an oversized record.
+                    line = stream.readline(min(LOG_LIMIT + 2, index_end - self.offset))
+                    if not line:
                         break
-                    if len(line) <= LOG_LIMIT and (event := _object(line)):
-                        self.events.append(event)
+                    complete = line.endswith(b"\n")
+                    if not complete and len(line) <= LOG_LIMIT and not self.skipping:
+                        break
+                    self.offset += len(line)
+                    if complete and not self.skipping and len(line) <= LOG_LIMIT + 1:
+                        if event := _object(line):
+                            self._keep(event, len(line))
+                    self.skipping = not complete
+                self.backlog = self.offset >= stop and self.offset < index_end
+                stream.seek(0)
+                self.head = stream.read(min(self.offset, 256))
+                stream.seek(max(0, self.offset - 256))
+                self.tail = stream.read(min(self.offset, 256))
         except (ApiError, OSError):
-            self.identity = None
-            self.events.clear()
+            self._reset()
 
     def _files(self):
         with open_directory(self.workspace, str(self.folder), follow_links=False) as (fd, _):
@@ -166,13 +223,15 @@ class OptimizerObserver:
 
     def snapshot(self, job=None, metadata=None, *, witness_name=None):
         metadata = metadata or {}
-        self._poll()
+        # Explicit witness lookups start from fresh on-disk evidence. UI polls
+        # can incrementally catch up and never confer export authority themselves.
+        self._poll(INDEX_BYTES if witness_name is not None else POLL_BYTES)
         summary = receipt(self.workspace, self.folder / "run-summary.json")
         proposal = baseline = target = paid = note = None
         sidecar = foreground = promoted = initial = None
         candidates, proofs, claims = [], [], {}
         sidecar_proofs = {}
-        for event in self.events:
+        for _, event in sorted((*self.history, *self.recent, *self.status.values())):
             kind = event.get("event")
             if kind == "proposal":
                 paid = _number(event.get("paid_s"))
@@ -195,7 +254,7 @@ class OptimizerObserver:
                 if isinstance(event.get("verified"), dict):
                     initial = initial or candidates[-1]
                     claims.clear()
-            elif kind in ("verified_speed", "verified_margin", "verified_distributed_margin", "verified_direct_sidecar"):
+            elif kind in PROOF_EVENTS:
                 proofs.append(dict(_proof(event), paid_s=_number(event.get("paid_s")),
                                    kind=kind, target_ms=_number(event.get("target_ms"))))
                 initial = initial or proofs[-1]
@@ -232,7 +291,8 @@ class OptimizerObserver:
             # One archive's digest cannot affect another's verification.
             # Keep the same bounded directory admission and log checks.
             names = [name for name in names if name == witness_name]
-        self.digests = {name: self.digests[name] for name in names if name in self.digests}
+        else:
+            self.digests = {name: self.digests[name] for name in names if name in self.digests}
         files = {}
         for name in names:
             try:
@@ -272,7 +332,8 @@ class OptimizerObserver:
                     workers=_number(summary.get("workers")) or _number(metadata.get("workers")),
                     map_id=_text(metadata.get("map_id")), map_sha256=_text(metadata.get("map_sha256")),
                     direction=_text(metadata.get("direction")), resume_source=_text(metadata.get("resume_source")),
-                    note=note, logged_at=self.logged, log_limited=self.limited, foreground=foreground, sidecar=sidecar,
+                    note=note, logged_at=self.logged, log_limited=self.history_limited or self.size > INDEX_BYTES or self.backlog, log_backlog=self.backlog,
+                    foreground=foreground, sidecar=sidecar,
                     initial=initial, promoted=promoted, proof_updates=wins,
                     proposal=proposal, baseline=baseline, candidates=candidates, best=best,
                     last_target_ms=_number(summary.get("last_target_ms")) if stop else target,

@@ -346,3 +346,79 @@ def test_custom_direction_is_declared_and_pinned_to_map_bytes(app, tmp_path):
     current = tmp_path / "maps/signed.yaml"
     current.write_text(current.read_text().replace("-3.67", "-3.66"))
     assert request(app, {"map_id": registered["id"]}, status=400)["error"]["code"] == "unknown_direction"
+
+
+def test_long_run_keeps_first_and_late_sidecar_evidence(app, tmp_path, exporter):
+    ident = request(app, INPUT, status=202)["id"]
+    folder = tmp_path / optimizer.ROOT / ident / "output"
+    folder.mkdir()
+    second = dict(PROOF, witness="parallel.npz", lap_s=4.790, paid_s=800.)
+    for row in (PROOF, second):
+        (folder / row["witness"]).write_bytes(DATA)
+    log = folder / "run.jsonl"
+    log.write_text(line(ATTEMPT) + line(dict(event="direct_sidecar_promoted", **second)))
+    assert request(app)["current"]["best"]["lap_s"] == 4.811
+    with log.open("a") as out:
+        out.write(line(dict(event="direct_attempt_progress", stage="projecting", target_ms=4791)) * 1100)
+        out.write(line(dict(event="debug", pad="x" * 8192)) * 150)
+        out.write(line(dict(event="verified_direct_sidecar", **second)).rstrip("\n"))
+    run = request(app)["current"]
+    assert run["promoted"] is None and run["best"]["lap_s"] == 4.811
+    assert run["foreground"]["target_ms"] == 4791
+    with log.open("a") as out:
+        out.write("\n")
+        out.write("x" * 80000 + "\n")  # skip an oversized record and retain framing
+        out.write(line(dict(event="direct_sidecar_promoted", **second)))
+    assert log.stat().st_size > 1024 ** 2
+    run = request(app)["current"]
+    assert not run["log_limited"]
+    assert run["initial"]["lap_s"] == 4.811 and run["best"]["lap_s"] == 4.790
+    assert run["promoted"]["witness"] == second["witness"] and len(run["proof_updates"]) == 1
+    assert export_post(app, ident, {k: second[k] for k in ("witness", "witness_sha")})[0] == 200
+    (folder / second["witness"]).write_bytes(b"changed")
+    assert request(app)["current"]["promoted"] is None
+    assert export_post(app, ident, {k: second[k] for k in ("witness", "witness_sha")})[0] == 409
+
+
+def test_log_reader_catches_up_and_drops_stale_proof_after_rewrite(app, tmp_path, monkeypatch):
+    from apex_studio.optimizer import evidence
+
+    monkeypatch.setattr(evidence, "POLL_BYTES", 512)
+    folder = tmp_path / "cli"
+    folder.mkdir()
+    (folder / FILE).write_bytes(DATA)
+    log = folder / "run.jsonl"
+    old = line(ATTEMPT)
+    log.write_text(old + line(dict(event="debug", pad="x" * 600)) * 3 +
+                   line(dict(event="phase", phase="portfolio")))
+    state = lambda: request(app, query="?run=workspace:cli")["current"]
+    assert state()["log_backlog"]
+    states = [state() for _ in range(5)]
+    assert not states[-1]["log_limited"] and states[-1]["note"]["phase"] == "portfolio"
+    assert states[-1]["best"]["lap_s"] == 4.811
+    with log.open("r+") as out:
+        out.write(" " * (len(old) - 1) + "\n")
+        out.seek(0, 2)
+        out.write(line(dict(event="phase", phase="margin")))
+    assert state()["best"] is None
+
+
+def test_display_and_fresh_witness_share_index_horizon(app, tmp_path, monkeypatch):
+    from apex_studio.optimizer import evidence
+
+    monkeypatch.setattr(evidence, "INDEX_BYTES", 512)
+    monkeypatch.setattr(evidence, "POLL_BYTES", 64)
+    folder = tmp_path / "cli"
+    folder.mkdir()
+    second = dict(PROOF, witness="late.npz", lap_s=4.790)
+    for row in (PROOF, second):
+        (folder / row["witness"]).write_bytes(DATA)
+    (folder / "run.jsonl").write_text(line(ATTEMPT) + line(dict(event="debug", pad="x" * 512))
+                                     + line(dict(event="verified_speed", **second)))
+    for _ in range(10):
+        run = request(app, query="?run=workspace:cli")["current"]
+    assert run["log_limited"] and not run["log_backlog"]
+    assert run["best"]["witness"] == FILE
+    assert app.optimizer.witness("workspace:cli", FILE, PROOF["witness_sha"]) == DATA
+    with pytest.raises(ApiError, match="Witness unavailable"):
+        app.optimizer.witness("workspace:cli", second["witness"], second["witness_sha"])

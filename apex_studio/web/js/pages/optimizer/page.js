@@ -159,7 +159,7 @@ export default function optimizer({ signal, setTitle }) {
   const exported = h('p', { class: 'opt-note', role: 'status', hidden: true });
   const archive = disclosure('Verified files and export', exported, witnesses);
   const diagnostics = disclosure('Technical details and logs', tech, chart.el,
-    card({ title: 'All main attempts · newest first', body: candidates }), output);
+    card({ title: 'Main attempt history · newest first', body: candidates }), output);
   diagnostics.addEventListener('toggle', () => showLog(diagnostics.open ? current?.job_id : null));
   const results = h('div', { class: 'opt-stack', hidden: true }, header, quiet, metrics,
     card({ title: 'Recent activity · newest first', body: recentHost }), racelineCard, archive, diagnostics);
@@ -347,10 +347,10 @@ export default function optimizer({ signal, setTitle }) {
     const status = workStatus(run);
     const approved = approvedDirection(run.map_id);
     const incompatible = Boolean(approved && run.direction && approved !== run.direction);
-    const pendingHandoff = best && (run.proof_updates ?? []).some((row) => row.kind === 'verified_direct_sidecar'
+    const pendingHandoff = !run.log_limited && best && (run.proof_updates ?? []).some((row) => row.kind === 'verified_direct_sidecar'
       && row.witness_sha === best.witness_sha) && best.witness_sha !== run.promoted?.witness_sha;
     reconcile(header, JSON.stringify([id, phase, run.job_state, stopping, best, run.proposal, run.baseline,
-      run.last_target_ms, run.stop, run.failure, status, run.promoted, pendingHandoff, run.log_limited, incompatible]), () => card({ title: 'Search progress',
+      run.last_target_ms, run.stop, run.failure, status, run.promoted, pendingHandoff, run.log_limited, run.log_backlog, incompatible]), () => card({ title: 'Search progress',
       actions: h('div', { class: 'opt-actions' }, badge(phaseLabels[phase], phase === 'failed' ? 'bad' : active ? 'info' : 'neutral'),
         active ? button({ label: stopping === job ? 'Stopping…' : 'Stop', icon: 'stop',
           disabled: stopping === job || run.job_state !== 'running', onclick: () => stop(job) })
@@ -364,7 +364,7 @@ export default function optimizer({ signal, setTitle }) {
         pendingHandoff ? note(active
           ? 'The fastest verified line came from the parallel search. The log does not yet show a handoff.'
           : 'The fastest verified line came from the parallel search. No handoff was recorded.') : null,
-        run.log_limited ? note(`The structured log exceeded the display limit. The latest status or best lap may be missing. See ${job ? 'the raw job log' : 'run.jsonl in the search folder'} for newer events.`) : null) }));
+        run.log_limited ? note(`${run.log_backlog ? 'Studio is catching up with the search log.' : 'The search exceeded the evidence display limit. Some newer results may be missing.'} See ${job ? 'the raw job log' : 'run.jsonl in the search folder'} for newer events.`) : null) }));
     reconcile(tech, JSON.stringify([run.id, run.note, run.proposal, run.baseline, run.last_target_ms, run.stop]),
       () => details(run));
     reconcile(recentHost, JSON.stringify(recentAttempts(run)), () => recent(run));
