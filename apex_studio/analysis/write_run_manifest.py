@@ -22,7 +22,7 @@ GENERATED_UNTRACKED_ROOTS = frozenset({"build_task", "install_task", "log_task"}
 def docker_environment() -> dict[str, str]:
     """Select the same rootless daemon used by the repository launch scripts."""
     environment = os.environ.copy()
-    if environment.get("DOCKER_HOST"):
+    if environment.get("DOCKER_HOST") or environment.get("DOCKER_CONTEXT"):
         return environment
     runtime_dir = Path(environment.get("XDG_RUNTIME_DIR",
                                       f"/run/user/{os.getuid()}"))

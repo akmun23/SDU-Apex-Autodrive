@@ -17,6 +17,7 @@ label="${1:?usage: capture_unity_transport.sh LABEL [SECONDS]}"
 seconds="${2:-60}"
 [[ "$label" =~ ^[A-Za-z0-9_-]+$ && "$seconds" =~ ^[0-9]+$ ]] || { echo 'invalid arguments' >&2; exit 2; }
 repo_root="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "$repo_root/docker/host/select_host_docker_daemon.sh"
 controller="${SDU_APEX_CONTAINER:-sdu_apex_autodrive_competition}"
 out="$repo_root/live_runs/gui_experiments/$(date +%Y%m%d_%H%M%S)_$label"
 mkdir -p "$out"

@@ -59,7 +59,7 @@ RUNNER_EXIT = {73: "Another trial already owns the simulator.", 2: "The trial ru
 
 def select_docker_host() -> None:
     """Use the daemon the trial scripts select (docker/host/select_host_docker_daemon.sh) unless one is chosen explicitly."""
-    if os.environ.get("DOCKER_HOST"):
+    if os.environ.get("DOCKER_HOST") or os.environ.get("DOCKER_CONTEXT"):
         return
     runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
     for socket in (Path(runtime) / "docker.sock", Path("/tmp/apex-rootless/docker.sock")):
