@@ -76,12 +76,21 @@ function rawTopics(run, signal) {
     h('summary', null, 'ROS topics and recording details'),
     h('p', { class: 'secondary' }, 'Open this to inspect individual message streams or plot a recorded field.'),
     h('div'));
-  details.addEventListener('toggle', () => {
-    if (!details.open || signal.aborted || details.dataset.loaded) return;
-    details.dataset.loaded = 'true';
-    loadInto(details.lastChild, api.get(runApi(run.id, '/bag'), { signal }),
-      (info) => bagTopics(run, info, signal), signal, 'ROS topics unavailable');
-  });
+  let loading = false, loaded = false;
+  function load() {
+    if (!details.open || signal.aborted || loading || loaded) return;
+    loading = true;
+    const request = api.get(runApi(run.id, '/bag'), { signal })
+      .then((info) => ({ info }), (error) => ({ error }));
+    return loadInto(details.lastChild, request, ({ info, error }) => {
+      if (error) return unavailable('ROS topics unavailable', error.message,
+        button({ label: 'Retry', onclick: load }));
+      const panel = bagTopics(run, info, signal);
+      loaded = true;
+      return panel;
+    }, signal, 'ROS topics unavailable').finally(() => { loading = false; });
+  }
+  details.addEventListener('toggle', load);
   return details;
 }
 

@@ -108,14 +108,14 @@ def _summary(series, times, *, source, method, xy):
 
 
 def _polyline_distance(vertices, poses):
-    following = np.roll(vertices, -1, axis=0)
-    dx, dy = (following - vertices).T
+    sx, sy = np.ascontiguousarray(vertices.T)
+    dx, dy = np.roll(sx, -1) - sx, np.roll(sy, -1) - sy
     length = dx * dx + dy * dy
-    # Duplicate start/end rows are permitted and still represent the vertex.
+    nonzero = length > 0  # Duplicate endpoints still represent their vertex.
     output = np.empty(len(poses))
-    for i, pose in enumerate(poses):
-        x, y = (pose - vertices).T
-        fraction = np.clip(np.divide(x*dx + y*dy, length, out=np.zeros_like(length), where=length > 0), 0, 1)
+    for i, (px, py) in enumerate(poses):
+        x, y = px - sx, py - sy
+        fraction = np.clip(np.divide(x*dx + y*dy, length, out=np.zeros_like(length), where=nonzero), 0, 1)
         output[i] = math.sqrt(float(np.min((x - fraction*dx)**2 + (y - fraction*dy)**2)))
     return output
 

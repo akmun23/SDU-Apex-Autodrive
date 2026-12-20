@@ -26,8 +26,8 @@ def export(args):
     track_sources = {}
     for source in args.source:
         track, diagnostics, trajectory = source.split(":", 2)
-        if track not in ("practice", "competition"):
-            raise ValueError("track must be practice or competition")
+        if track not in ("practice", "competition", "icra"):
+            raise ValueError("track must be practice, competition or icra")
         track_sources[track] = track_sources.get(track, 0) + 1
         prefix = track if track_sources[track] == 1 else f"{track}_{track_sources[track]}"
         records = []
@@ -86,7 +86,8 @@ def export(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", action="append", required=True)
+    parser.add_argument("--source", action="append", required=True,
+                        help="TRACK:DIAG.jsonl:RACELINE.csv (practice, competition or icra)")
     parser.add_argument("--exporter", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--per-track", type=int, default=30)
