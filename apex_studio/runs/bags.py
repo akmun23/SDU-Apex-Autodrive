@@ -560,11 +560,16 @@ def _read_bag(files, cancel, *, selected=None, table_only=False):
     def message(key,ns,data):
         nonlocal low, high
         if type(ns)!=int or not 0<=ns<2**64: raise BagError('Invalid recorder timestamp.')
-        low=ns if low is None else min(low,ns); high=ns if high is None else max(high,ns)
+        if low is None or ns < low:
+            low = ns
+        if high is None or ns > high:
+            high = ns
         topic=topics[key]; topic.count+=1; budget.count+=1
         if budget.count>MAX_MESSAGES: raise BagError('Message limit exceeded; choose a smaller bag.')
-        topic.first_ns = ns if topic.first_ns is None else min(ns, topic.first_ns)
-        topic.last_ns = ns if topic.last_ns is None else max(ns, topic.last_ns)
+        if topic.first_ns is None or ns < topic.first_ns:
+            topic.first_ns = ns
+        if topic.last_ns is None or ns > topic.last_ns:
+            topic.last_ns = ns
         if (selected is not None and topic.name != selected) or topic.decoder is None:
             return
         limit = MAX_SERIES_SAMPLES if selected is not None else 1 if table_only else MAX_SAMPLES
