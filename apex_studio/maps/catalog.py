@@ -20,7 +20,9 @@ import yaml
 
 from raceline_optimizer.track.ros_map_io import MAX_PGM, MAX_PIXELS, MAX_YAML, decode_pgm, read_ros_yaml
 
-from apex_studio.core.paths import ApiError, IMAGE_LIMIT, display_path, open_file, read_bounded, safe_join
+from apex_studio.core.paths import (
+    ApiError, FileChangedError, FileVersion, IMAGE_LIMIT, display_path, file_version, open_file, read_bounded, safe_join,
+)
 from apex_studio.core.server import Request, Response, Router, StudioServer
 from apex_studio.maps.raceline_analysis import analyze, compare
 from apex_studio.core.telemetry import columns, number
@@ -50,23 +52,23 @@ def _id(name: str) -> str:
     return clean
 
 
-def _signature(root: Path, rel: str) -> tuple[int, int]:
+def _signature(root: Path, rel: str) -> FileVersion:
     with open_file(root, rel) as (_, info):
-        return info.st_mtime_ns, info.st_size
+        return file_version(info)
 
 
 @lru_cache(maxsize=32)
-def _config(root: Path, rel: str, stamp: tuple[int, int]) -> dict:
-    return read_ros_yaml(read_bounded(root, rel, MAX_YAML))
+def _config(root: Path, rel: str, stamp: FileVersion) -> dict:
+    return read_ros_yaml(read_bounded(root, rel, MAX_YAML, expected_version=stamp))
 
 
 @lru_cache(maxsize=16)
-def _pixels(root: Path, rel: str, stamp: tuple[int, int]) -> np.ndarray:
-    return decode_pgm(read_bounded(root, rel, MAX_PGM))[0]
+def _pixels(root: Path, rel: str, stamp: FileVersion) -> np.ndarray:
+    return decode_pgm(read_bounded(root, rel, MAX_PGM, expected_version=stamp))[0]
 
 
 @lru_cache(maxsize=24)
-def _png(root: Path, rel: str, stamp: tuple[int, int], cfg: tuple, theme: str) -> bytes:
+def _png(root: Path, rel: str, stamp: FileVersion, cfg: tuple, theme: str) -> bytes:
     pixels = _pixels(root, rel, stamp)
     negate, occupied, free = cfg
     gray = pixels.astype(np.float32) / 255
@@ -79,8 +81,8 @@ def _png(root: Path, rel: str, stamp: tuple[int, int], cfg: tuple, theme: str) -
 
 
 @lru_cache(maxsize=48)
-def _line(root: Path, rel: str, stamp: tuple[int, int]) -> tuple[dict, dict[str, np.ndarray]]:
-    return parse_raceline(read_bounded(root, rel, MAX_CSV))
+def _line(root: Path, rel: str, stamp: FileVersion) -> tuple[dict, dict[str, np.ndarray]]:
+    return parse_raceline(read_bounded(root, rel, MAX_CSV, expected_version=stamp))
 
 
 def parse_raceline(raw: bytes) -> tuple[dict, dict[str, np.ndarray]]:
@@ -233,12 +235,12 @@ class MapCatalog:
                 for item, *_ in self._maps()]
 
     def optimizer_input(self, ident: str) -> tuple[dict, bytes, bytes]:
-        for item, root, pgm, _, cfg, meta in self._maps():
+        for item, root, pgm, stamp, cfg, meta in self._maps():
             if item["id"] == ident:
                 metadata = read_bounded(root, meta, MAX_YAML)
                 if read_ros_yaml(metadata) != cfg:
                     raise ValueError("Map metadata changed during selection.")
-                image = read_bounded(root, pgm, MAX_PGM)
+                image = read_bounded(root, pgm, MAX_PGM, expected_version=stamp)
                 if decode_pgm(image)[0].shape != (item["height_px"], item["width_px"]):
                     raise ValueError("Map dimensions changed during selection.")
                 return item, image, metadata
@@ -249,7 +251,10 @@ class MapCatalog:
             raise ApiError(400, "invalid_theme", "Choose dark or light.")
         for item, root, rel, stamp, cfg, _ in self._maps():
             if item["id"] == ident:
-                data = _png(root, rel, stamp, tuple(cfg[k] for k in ("negate", "occupied_thresh", "free_thresh")), theme)
+                try:
+                    data = _png(root, rel, stamp, tuple(cfg[k] for k in ("negate", "occupied_thresh", "free_thresh")), theme)
+                except FileChangedError:
+                    continue
                 if len(data) <= IMAGE_LIMIT:
                     return data
         raise ApiError(404, "map_not_found", "Map image is unavailable.")
@@ -260,7 +265,10 @@ class MapCatalog:
         picks = np.linspace(0, len(data["x"]) - 1, min(400, len(data["x"])), dtype=int)
         best, best_share = None, 0.0
         for item, root, image, stamp, cfg, _ in maps:
-            pixels = _pixels(root, image, stamp)
+            try:
+                pixels = _pixels(root, image, stamp)
+            except FileChangedError:
+                continue
             height, width = pixels.shape
             column = np.floor((data["x"][picks] - cfg["origin"][0]) / cfg["resolution"]).astype(int)
             row = height - 1 - np.floor((data["y"][picks] - cfg["origin"][1]) / cfg["resolution"]).astype(int)

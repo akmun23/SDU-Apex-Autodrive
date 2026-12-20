@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import sqlite3
 import subprocess
@@ -19,6 +20,7 @@ from apex_studio.maps.catalog import MapCatalog
 from apex_studio.core.paths import REPO, init_workspace
 from apex_studio.runs.catalog import CYCLES, MAX_LINE, REPORT, Runs
 from apex_studio.core.server import register_all, Router, WEB
+from apex_studio.tests.test_maps_import import line_csv
 from apex_studio.tests.test_server import local_request
 
 
@@ -149,6 +151,24 @@ def test_analysis_preview_command_busy_image_and_artifact_visibility(app, monkey
     assert get(app, "runs/aborted/series?cols=e_y_m")["laps"]
     (app.runs.directory / "aborted" / "run/run_0.db3").unlink()
     assert post(app, "runs/aborted/analyze", 400)["error"]["code"] == "missing_bag"
+
+
+def test_analysis_refuses_a_same_size_edit_to_the_recorded_raceline(app, monkeypatch):
+    record = app.maps.import_raceline({"name": "snapshot", "kind": "accepted", "csv": line_csv()})["raceline"]
+    manifest = app.runs.directory / "finished/run_manifest.json"
+    data = json.loads(manifest.read_bytes())
+    data["runtime"]["trajectory"] = {key: record[key] for key in ("path", "sha256")}
+    manifest.write_text(json.dumps(data))
+    monkeypatch.setattr(analysis, "image_available", Mock(return_value=True))
+    assert get(app, "runs/finished/analyze")["argv_summary"]
+    path = app.maps.workspace / record["path"]
+    old, raw = path.stat(), path.read_bytes()
+    changed = raw.replace(b"0.000000", b"0.001000", 1)
+    assert changed != raw and len(changed) == len(raw)
+    path.write_bytes(changed)
+    os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
+    assert post(app, "runs/finished/analyze", 400)["error"]["code"] == "missing_reference"
+    app.jobs.start.assert_not_called()
 
 
 def test_loopback_serves_run_payloads(app, tmp_path):

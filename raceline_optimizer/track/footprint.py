@@ -147,7 +147,10 @@ def geos_footprint_session(free, resolution, origin, map_yaw, body_limits, *, bi
     if not ctx: raise RuntimeError('GEOS context failed')
     rd=source=area=prep=binary_rd=None
     def polygon(xy):
-        return '(('+','.join(f'{a:.17g} {b:.17g}' for a,b in np.vstack((xy,xy[:1])))+'))'
+        # Close the ring with the identical first pair, without copying the
+        # array or formatting that pair again. Keep the GEOS WKT proof path.
+        points=[f'{a:.17g} {b:.17g}' for a,b in xy.tolist()]
+        return '(('+','.join((*points,points[0]))+'))'
     try:
         rd=create(ctx)
         if not rd: raise RuntimeError('GEOS reader failed')

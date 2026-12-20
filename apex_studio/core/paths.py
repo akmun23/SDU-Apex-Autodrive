@@ -14,6 +14,7 @@ OPTIMIZER_DIR = "optimizer-searches"
 WORKSPACE_DIRS = ("maps", "racelines/accepted", "racelines/candidates", "jobs", "replays", "overlays", "mapping", OPTIMIZER_DIR)
 TEXT_LIMIT = 1024 * 1024
 IMAGE_LIMIT = 16 * 1024 * 1024
+FileVersion = tuple[int, int, int, int, int]
 
 
 class ApiError(Exception):
@@ -24,6 +25,10 @@ class ApiError(Exception):
         self.status = status
         self.code = code
         self.message = message
+
+
+class FileChangedError(ValueError):
+    """The selected file version changed before or during a bounded read."""
 
 
 def display_path(root: Path, raw: object) -> str | None:
@@ -158,13 +163,20 @@ def open_child_file(root: Path, name: str) -> Iterator[tuple[BinaryIO, os.stat_r
         yield opened
 
 
-def read_bounded(root: Path, rel: str, cap: int, *, follow_links: bool = True) -> bytes:
+def file_version(info: os.stat_result) -> FileVersion:
+    """Identify a pinned file even across same-size edits with preserved mtime."""
+    return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mtime_ns, info.st_size
+
+
+def read_bounded(root: Path, rel: str, cap: int, *, follow_links: bool = True,
+                 expected_version: FileVersion | None = None) -> bytes:
     with open_file(root, rel, follow_links=follow_links) as (stream, info):
         if not 0 < info.st_size <= cap:
             raise ValueError("File exceeds its read limit or is empty.")
+        version = file_version(info)
+        if expected_version is not None and version != expected_version:
+            raise FileChangedError("Input file changed during selection. Select a finalized copy.")
         raw = stream.read(cap + 1)
-        end = os.fstat(stream.fileno())
-        if (len(raw) != info.st_size or
-                (info.st_mtime_ns, info.st_ctime_ns) != (end.st_mtime_ns, end.st_ctime_ns)):
-            raise ValueError("Input file changed during read. Select a finalized copy.")
+        if len(raw) != info.st_size or file_version(os.fstat(stream.fileno())) != version:
+            raise FileChangedError("Input file changed during read. Select a finalized copy.")
     return raw
