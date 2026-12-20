@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import time
@@ -203,6 +204,34 @@ def test_live_completed_trial_reports_laps_and_analysis_progress(app, tmp_path):
     assert all(stage["state"] == "done" for stage in live["stages"])
     assert live["analysis"] == {"job_id": "analysis-1", "state": "running"}
     assert live["run_available"] and not live["recording_available"]
+
+
+def test_live_lap_reference_uses_the_sealed_run_csv_not_the_track_default(app, tmp_path):
+    start_trial(app)
+    assert app.sim.live()["reference"] is None
+    target = tmp_path / "live_runs/_inputs/live/raceline.csv"
+    target.parent.mkdir(parents=True)
+    lines = REFERENCE.read_text().splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith("#"):
+            continue
+        row = line.split(",")
+        row[5] = str(0.5 * float(row[5]))
+        lines[i] = ",".join(row)
+    target.write_text("\n".join(lines) + "\n")
+    sha = hashlib.sha256(target.read_bytes()).hexdigest()
+    manifest = {"sealed_before_launch": True, "runtime": {"track": "practice",
+                "trajectory": {"path": str(target), "sha256": sha}}}
+    write(app, tmp_path, "run_manifest.json", json.dumps(manifest))
+    status, _, data = local_request(app, "GET", "/api/sim/live")
+    assert status == 200
+    lap_time = app.sim.options("practice")["tracks"][0]["reference_lap_s"]
+    assert json.loads(data)["reference"]["lap_time_s"] == pytest.approx(2 * lap_time)
+
+    target.write_bytes(REFERENCE.read_bytes())
+    assert app.sim.live()["reference"] is None
+    target.unlink()
+    assert app.sim.live()["reference"] is None
 
 
 def test_replay_links_require_a_finished_recording(app, tmp_path):

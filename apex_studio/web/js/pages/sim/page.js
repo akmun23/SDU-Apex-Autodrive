@@ -43,7 +43,7 @@ function stageList() {
   };
 }
 
-function liveSession({ reference, root, onDismiss, onStop }) {
+function liveSession({ root, onDismiss, onStop }) {
   let current = null, base = 0, baseAt = 0, logName = 'watcher', ticker, resultKey;
   const stages = stageList();
   const title = h('h2', { class: 'section-title' }, 'Live session');
@@ -54,6 +54,7 @@ function liveSession({ reference, root, onDismiss, onStop }) {
   const lapCount = h('span', { class: 'sim-lap-count' });
   const lapTotal = h('span', { class: 'secondary' });
   const chips = h('ul', { class: 'sim-laps', 'aria-label': 'Completed laps' });
+  const referenceNote = h('small', { class: 'secondary' });
   const result = h('div', { class: 'sim-result', hidden: true });
   const output = h('pre', { class: 'log-output sim-log', tabindex: 0, 'aria-label': 'Trial log output' });
   const logTabs = tabs({ items: LOGS.map(([id, label]) => ({ id, label })), active: logName,
@@ -61,7 +62,7 @@ function liveSession({ reference, root, onDismiss, onStop }) {
   const el = h('section', { class: 'card sim-session', 'aria-label': 'Live session' },
     h('header', { class: 'sim-session-head' }, h('div', null, title, runLabel), h('div', { class: 'sim-session-meta' }, pill, timer, stop)),
     stages.el,
-    h('div', { class: 'sim-progress' }, h('div', { class: 'sim-counter', role: 'status' }, lapCount, lapTotal), chips),
+    h('div', { class: 'sim-progress' }, h('div', { class: 'sim-counter', role: 'status' }, lapCount, lapTotal), referenceNote, chips),
     result,
     h('details', { class: 'sim-log-details' }, h('summary', null, 'Trial logs'),
       h('div', { class: 'sim-logs' }, logTabs, output)));
@@ -140,7 +141,11 @@ function liveSession({ reference, root, onDismiss, onStop }) {
       stages.update(live.stages);
       lapCount.textContent = live.lap_count ?? 0;
       lapTotal.textContent = ` of ${live.target_laps} laps`;
-      chips.replaceChildren(...lapChips(live.laps, reference()).map((lap) => h('li', { class: 'sim-lap',
+      const ref = live.reference;
+      referenceNote.textContent = Number.isFinite(ref?.lap_time_s)
+        ? `Compared with recorded raceline: ${ref.name} (${fixed(ref.lap_time_s)} s model estimate)`
+        : 'No verified raceline time to compare.';
+      chips.replaceChildren(...lapChips(live.laps, ref?.lap_time_s).map((lap) => h('li', { class: 'sim-lap',
         dataset: { warmup: lap.warmup, best: lap.best } },
       h('strong', null, `Lap ${lap.lap}`), h('span', { class: 'mono' }, `${fixed(lap.time)} s`),
       lap.warmup ? h('small', null, 'warm-up') : lap.delta == null ? null : h('small', { class: 'mono', dataset: { tone: deltaTone(lap.delta) } },
@@ -175,7 +180,6 @@ export default function sim({ query, signal, setTitle }) {
       h('p', { class: 'secondary' }, 'Choose a track, raceline and laps. Unity runs without a window and saves the recording automatically.')),
     layout);
 
-  const reference = () => state.options?.tracks.find(({ id }) => id === form.track)?.reference_lap_s ?? null;
   const defaultLine = () => state.options?.racelines.find(({ id, map_id }) => id === form.track && map_id === form.track)?.id ?? '';
   const lineIssue = () => {
     if (!form.raceline || !state.options) return '';
@@ -449,7 +453,7 @@ export default function sim({ query, signal, setTitle }) {
     if (visible) {
       if (session?.jobId() !== live.job_id) {
         session?.destroy();
-        session = liveSession({ reference, root, onDismiss: dismiss, onStop: stopTrial });
+        session = liveSession({ root, onDismiss: dismiss, onStop: stopTrial });
         sessionHost.replaceChildren(session.el);
       }
       session.update(live);

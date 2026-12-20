@@ -24,7 +24,7 @@ from apex_studio.sim.params import list_overlays
 from apex_studio.core.paths import ApiError, open_file, safe_join
 from apex_studio.core.server import Request, Response, Router, StudioServer
 from apex_studio.core.system import check
-from apex_studio.runs.catalog import REPORT, watcher_summary
+from apex_studio.runs.catalog import MANIFEST, REPORT, json_object, recorded_reference_sha, watcher_summary
 
 TRACKS = {
     "practice": {"label": "Practice", "image": "simulator_practice"},
@@ -370,6 +370,12 @@ class Sim:
         if state == "finishing" or outcome["kind"] == "complete":
             index = FINISHING
         reason = outcome["text"] or (RUNNER_EXIT.get(job["exit_code"], "") if state == "failed" else "")
+        reference = None
+        manifest = json_object(run_dir, MANIFEST)
+        if manifest.get("sealed_before_launch") is True and (sha := recorded_reference_sha(manifest)):
+            candidate, path = self.app.runs.reference(manifest, known=[])
+            if path is not None and candidate["sha256"] == sha:
+                reference = {"name": candidate["name"], "lap_time_s": candidate["lap_time_s"]}
         analysis = next((j for j in jobs if j["kind"] == "analysis-docker" and j.get("links", {}).get("run_id") == run_id), None)
         run_available = recording_available = False
         if finished and not shutting_down:
@@ -391,7 +397,7 @@ class Sim:
 
         return {
             "active": not finished or shutting_down, "job_id": job["id"], "run_id": run_id,
-            "track": links.get("track"), "state": state, "stage_index": index,
+            "track": links.get("track"), "state": state, "stage_index": index, "reference": reference,
             "run_available": run_available, "recording_available": recording_available,
             "stages": [{"id": ident, "label": label, "state": stage_state(position)}
                        for position, (ident, label) in enumerate(STAGES)],
