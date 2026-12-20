@@ -40,17 +40,22 @@ def load_grid(pgm: Path, cfg: dict) -> MapGrid:
     return MapGrid.from_pixels(image, cfg)
 
 
-def footprint_clearance(grid: MapGrid, x, y, psi):
-    # Same rear-axle origin as Unity GPS, production MPC and exported path.
-    # Include densely sampled edges: do not rely on the four corners alone.
-    pts=_FOOTPRINT_LOCAL
-    c, s = math.cos(psi), math.sin(psi)
-    world = np.column_stack([x + c*pts[:,0] - s*pts[:,1],
-                             y + s*pts[:,0] + c*pts[:,1]])
-    # 1-Lipschitz clearance: half the largest probe spacing is a conservative
-    # bound on unexamined points between perimeter probes.
-    return float(np.min(grid.distance(world)) -
-                 _FOOTPRINT_UNSAMPLED_CORRECTION - DEFAULT_WALL_MARGIN_M)
+def footprint_clearances(grid: MapGrid, poses: np.ndarray) -> np.ndarray:
+    """Conservative rear-axle footprint clearance for (x, y, yaw) poses."""
+    along, side = _FOOTPRINT_LOCAL.T
+    result = np.empty(len(poses), dtype=float)
+    # Bound probe memory without interpolating across poses. Use scalar trig to
+    # preserve the same coordinates and rounding as the original pose check.
+    for start in range(0, len(poses), 256):
+        block = poses[start:start + 256]
+        x, y = block[:, :2].T[:, :, None]
+        c = np.array([math.cos(yaw) for yaw in block[:, 2]])[:, None]
+        s = np.array([math.sin(yaw) for yaw in block[:, 2]])[:, None]
+        world = np.stack((x + c*along - s*side, y + s*along + c*side), axis=-1)
+        result[start:start + len(block)] = (grid.distance(world).min(axis=1)
+                                           - _FOOTPRINT_UNSAMPLED_CORRECTION
+                                           - DEFAULT_WALL_MARGIN_M)
+    return result
 
 
 def skeleton_cycle(free):

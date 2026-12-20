@@ -18,7 +18,7 @@ import numpy as np
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from centerline import (DEFAULT_WALL_MARGIN_M, Track, footprint_clearance, load_grid,  # noqa: E402
+from centerline import (DEFAULT_WALL_MARGIN_M, Track, footprint_clearances, load_grid,  # noqa: E402
                         map_to_track, skeleton_cycle, validated_track)
 from raceline_optimizer.track.authority import MapGrid  # noqa: E402
 
@@ -163,21 +163,17 @@ def _signed_direction(xy: np.ndarray) -> str:
 def _dense_footprint_check(grid: MapGrid, track: Track) -> dict:
     # Check poses no farther apart than one third of a map cell. Subtract a
     # motion bound between poses (translation plus corner rotation), in addition
-    # to the conservative correction between the footprint probes of centerline.footprint_clearance.
+    # to the conservative correction between the footprint probes.
     ds = min(.02, grid.resolution / 3.)
     count = max(1, int(math.ceil(track.length / ds)))
     query_s = np.arange(count, dtype=float) * (track.length / count)
     pose = np.asarray([track.at(float(s)) for s in query_s])
-    xy = pose[:, :2]
     heading = pose[:, 2]
     pose_step = track.length / count
     next_heading = np.roll(heading, -1)
     yaw_step = np.abs((next_heading - heading + math.pi) % (2. * math.pi) - math.pi)
     motion_bound = .5 * (pose_step + .5 * np.max(yaw_step))
-    clearance = np.asarray([
-        footprint_clearance(grid, float(x), float(y), float(yaw))
-        for (x, y), yaw in zip(xy, heading)
-    ]) - motion_bound
+    clearance = footprint_clearances(grid, pose) - motion_bound
     min_clearance = float(np.min(clearance))
     if not math.isfinite(min_clearance) or min_clearance < 0.:
         raise ValueError(
