@@ -236,17 +236,17 @@ def _simple_loops(mask):
     # explicitly report ambiguity rather than silently choose one.
     for block in nx.biconnected_components(graph):
         if len(block)<3: continue  # bridges only
-        g=graph.subgraph(block)
-        if any(deg!=2 for _,deg in g.degree):
+        neighbors={node: [other for other in graph[node] if other in block] for node in block}
+        if any(len(adj)!=2 for adj in neighbors.values()):
             raise ValueError('Map has overlapping closed routes with ambiguous topology; no route was selected.')
         if not 12<=len(block)<=MAX_LOOP_NODES:
             raise ValueError('A closed route is too small or large for supported automatic extraction.')
         first=min(block)
-        prev,cur=first,min(g.neighbors(first))
+        prev,cur=first,min(neighbors[first])
         ordered=[first]
         while cur!=first:
             ordered.append(cur)
-            nxt=next(k for k in g.neighbors(cur) if k!=prev)
+            nxt=next(k for k in neighbors[cur] if k!=prev)
             prev,cur=cur,nxt
         loops.append(np.asarray(ordered))
         if len(loops)>MAX_ROUTES:
@@ -312,11 +312,12 @@ def _gate_plan(grid,xy):
     # Require four well-separated directed gates. Search around each target
     # only within a disjoint window; failed geometry cannot be bypassed.
     for target in np.arange(4)*total/4+total/8:
-        edges=sorted(range(len(xy)),key=lambda i:(abs(stations[i]-target),i))
+        distance=np.abs(stations[:-1]-target)
+        edges=np.argsort(distance,kind='stable')
         gate=None
         for edge in edges[:96]:
-            if abs(stations[edge]-target)>total/12.: break
-            gate=_oriented_gate(grid,xy,edge)
+            if distance[edge]>total/12.: break
+            gate=_oriented_gate(grid,xy,int(edge))
             if gate is not None: break
         if gate is None: return ()
         result.append(gate)
